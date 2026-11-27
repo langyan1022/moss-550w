@@ -3,6 +3,7 @@ import io
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
@@ -11,7 +12,9 @@ from device_status import device_status, parse_device_status
 from directory_tools import DIRECTORY_LIMIT, DIRECTORY_PAGE, list_directory, read_directory
 from file_organization_apply import snapshot_file
 from local_calendar import calendar_followup, calendar_list_window
-from local_overview import parse_local_overview, parse_mcp_overview, run_local_overview
+from local_overview import (
+    parse_local_overview, parse_mcp_overview, read_weather_from_provider, run_local_overview,
+)
 from mcp_configured import parse_configured_mcp, parse_natural_mcp, run_configured_mcp
 from mcp_media import parse_media_mcp, run_media_mcp
 from system_media import run_system_media, system_media_intent
@@ -213,7 +216,27 @@ def confirm_file_plan(intent):
     return None, {"desktop_confirmation":confirmation, "directory_focus":intent["focus"]}
 
 
-async def run_context(intent, *, timers=None, chat_id=None, calendar_read=None, on_progress=None, profile=None, mcp_selector=None):
+async def _default_weather_read(query, *, location=None):
+    provider = sys.modules.get("assistant_brain")
+    if provider is None:
+        try:
+            import assistant_brain as provider
+        except ImportError:
+            provider = None
+    return await read_weather_from_provider(provider, query, location=location)
+
+
+async def run_context(
+    intent,
+    *,
+    timers=None,
+    chat_id=None,
+    calendar_read=None,
+    weather_read=None,
+    on_progress=None,
+    profile=None,
+    mcp_selector=None,
+):
     action = intent["action"]
     if action == "mcp_media":
         return await run_media_mcp(intent), {}
@@ -248,9 +271,14 @@ async def run_context(intent, *, timers=None, chat_id=None, calendar_read=None, 
             windows.append(calendar_list_window(query))
             return text
 
-        reply, metadata = await run_local_overview(intent, timers=timers, chat_id=chat_id,
-                                                  calendar_read=read_calendar if calendar_read else None,
-                                                  on_progress=on_progress)
+        reply, metadata = await run_local_overview(
+            intent,
+            timers=timers,
+            chat_id=chat_id,
+            calendar_read=read_calendar if calendar_read else None,
+            weather_read=weather_read or _default_weather_read,
+            on_progress=on_progress,
+        )
         if windows:
             metadata["_calendar_list_windows"] = windows
         return reply, metadata

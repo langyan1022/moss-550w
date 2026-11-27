@@ -96,3 +96,42 @@ async def answer_image(client, model, image, question, on_text):
     if finish != "stop":
         raise WindowImageError("这次图片分析的回复未完整返回。")
     return answer
+
+
+def draw_som_markers(png_bytes: bytes, marks: list[dict], *, origin_x: int = 0, origin_y: int = 0) -> tuple[bytes, list[dict]]:
+    """Overlay numbered Set-of-Mark (SoM) bounding boxes onto a PNG window capture."""
+    from PIL import ImageDraw
+
+    with Image.open(io.BytesIO(png_bytes)) as src:
+        canvas = src.convert("RGB")
+    w, h = canvas.size
+    draw = ImageDraw.Draw(canvas)
+    normalized: list[dict] = []
+    for idx, item in enumerate((marks or ())[:24], 1):
+        rc = item.get("rect")
+        if not isinstance(rc, (list, tuple)) or len(rc) != 4:
+            continue
+        x1 = max(0, min(w - 2, int(rc[0]) - origin_x))
+        y1 = max(0, min(h - 2, int(rc[1]) - origin_y))
+        x2 = max(x1 + 2, min(w - 1, int(rc[2]) - origin_x))
+        y2 = max(y1 + 2, min(h - 1, int(rc[3]) - origin_y))
+        sid = int(item.get("id") or idx)
+        draw.rectangle((x1, y1, x2, y2), outline=(255, 118, 28), width=2)
+        tag = f"[{sid}]"
+        tag_w = max(24, len(tag) * 7 + 6)
+        by1 = max(0, y1 - 16)
+        draw.rectangle((x1, by1, min(w - 1, x1 + tag_w), min(h - 1, by1 + 15)), fill=(255, 96, 16))
+        draw.text((x1 + 3, by1 + 2), tag, fill=(255, 255, 255))
+        cx = int((rc[0] + rc[2]) // 2)
+        cy = int((rc[1] + rc[3]) // 2)
+        normalized.append({
+            "som_id": sid,
+            "name": str(item.get("name") or "")[:64],
+            "automation_id": str(item.get("automation_id") or "")[:48],
+            "control_type": str(item.get("control_type") or "")[:24],
+            "rect": [int(rc[0]), int(rc[1]), int(rc[2]), int(rc[3])],
+            "center": [cx, cy],
+        })
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG")
+    return buf.getvalue(), normalized

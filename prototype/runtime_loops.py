@@ -23,6 +23,7 @@ def install_runtime_loops(
     """Register periodic telemetry log-tail & autonomous heartbeat/routine/idle-dream loops."""
     log_tail_task: asyncio.Task | None = None
     pulse_task: asyncio.Task | None = None
+    backfill_task: asyncio.Task | None = None
 
     async def tail_logs_loop():
         slot = 0
@@ -143,7 +144,8 @@ def install_runtime_loops(
                 if stopped.is_set():
                     break
                 try:
-                    busy = moss.any_active_turn()
+                    has_pending_only = getattr(moss, "has_thinking_turn", None)
+                    busy = has_pending_only() if callable(has_pending_only) else moss.any_active_turn()
                     if not busy:
                         headless_tick = (headless_tick + 1) % 2
                         has_subs = any(subscribers_by_owner.values()) or bool(backend_log.subscribers)
@@ -160,6 +162,26 @@ def install_runtime_loops(
                                 wx_sample = valid_wx[-1]
                         except Exception:
                             wx_sample = None
+                        media_playing = False
+                        try:
+                            st = moss.state(owner_code=moss.DEFAULT_OWNER)
+                            for tr in reversed((st.get("turns") or ())[-4:]):
+                                if not isinstance(tr, dict):
+                                    continue
+                                if tr.get("system_media_pause") or tr.get("transport"):
+                                    media_playing = False
+                                    break
+                                bp = tr.get("browser_playback")
+                                if isinstance(bp, dict) and bp.get("event") == "started":
+                                    media_playing = True
+                                    break
+                                med = tr.get("media")
+                                if isinstance(med, dict) and (med.get("playing") or med.get("state") in {"playing", "buffering"}):
+                                    media_playing = True
+                                    break
+                        except Exception:
+                            media_playing = False
+                        user_active = (_mono() if False else (perf_counter() - getattr(moss, "_last_activity", perf_counter()))) < 180.0
                         if moss.pulse.config.get("enabled"):
                             try:
                                 moss.pulse.evaluate_tick(
@@ -168,6 +190,8 @@ def install_runtime_loops(
                                     weather_sample=wx_sample,
                                     hw_sensors=moss.iot.hw_sensors,
                                     on_hw_frame=moss.iot.push_hardware_frame,
+                                    media_playing=media_playing,
+                                    user_active=user_active,
                                 )
                             except Exception as exc:
                                 _emit_pulse_err("tick", f"Pulse tick error: {exc}", level="warn")
@@ -272,11 +296,22 @@ def install_runtime_loops(
                         if idle_sec >= 900 and (last_auto_dream[0] == 0.0 or now_t - last_auto_dream[0] >= 3600):
                             dream_ran = False
                             for active_owner in moss.known_owners():
-                                if moss.any_active_turn():
+                                if has_pending_only() if callable(has_pending_only) else moss.any_active_turn():
                                     break
                                 try:
-                                    await moss.consolidator.run_consolidation_async(trigger="idle_sleep", owner_code=active_owner)
+                                    c_res = await moss.consolidator.run_consolidation_async(trigger="idle_sleep", owner_code=active_owner)
                                     await moss.run_rsi_cycle(trigger="idle_sleep", owner_code=active_owner)
+                                    if int((c_res or {}).get("conflicts_found") or 0) > 0:
+                                        first_det = ((c_res.get("world_model") or {}).get("conflicts") or [{}])[0].get("detail", "")
+                                        moss.pulse._emit_alert(
+                                            kind="sleep_conflict",
+                                            level="warn",
+                                            title=f"知识整合检出 {c_res['conflicts_found']} 处潜在冲突",
+                                            body=first_det[:180] or "请在脑中枢核对项目排期或记忆一致性。",
+                                            dedup_key=f"sleep_conflict:{c_res.get('generation_id')}",
+                                            cooldown_sec=3600,
+                                            owner_code=active_owner,
+                                        )
                                     dream_ran = True
                                 except Exception as exc:
                                     _emit_pulse_err(f"dream:{active_owner}", f"Idle sleep/RSI error ({active_owner}): {exc}", level="warn")
@@ -292,7 +327,7 @@ def install_runtime_loops(
             _emit_pulse_err("exit", f"proactive_heartbeat_loop exited unexpectedly: {exc}", level="crit")
 
     async def start_log_tail(_app):
-        nonlocal log_tail_task, pulse_task
+        nonlocal log_tail_task, pulse_task, backfill_task
 
         def _watch_task(name):
             def _done(t):
@@ -305,6 +340,9 @@ def install_runtime_loops(
 
         log_tail_task = asyncio.create_task(tail_logs_loop())
         pulse_task = asyncio.create_task(proactive_heartbeat_loop())
+        if hasattr(moss.sag, "backfill_neural_async"):
+            backfill_task = asyncio.create_task(moss.sag.backfill_neural_async())
+            backfill_task.add_done_callback(_watch_task("sag_backfill_neural_async"))
         log_tail_task.add_done_callback(_watch_task("tail_logs_loop"))
         pulse_task.add_done_callback(_watch_task("proactive_heartbeat_loop"))
 
@@ -316,7 +354,7 @@ def install_runtime_loops(
         for sig_group in (runtime_subscribers, backend_log.snapshot_subscribers(), moss.iot.hw_subscribers, moss.pulse.subscribers):
             for sig in tuple(sig_group):
                 sig.set()
-        for tsk in (log_tail_task, pulse_task):
+        for tsk in (log_tail_task, pulse_task, backfill_task):
             if tsk is not None:
                 tsk.cancel()
                 try:

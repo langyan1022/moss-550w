@@ -1,9 +1,13 @@
 import asyncio
 import json
+import os
 from pathlib import Path
+import tempfile
 
 import aiohttp
 from aiohttp import web
+
+from cognitive_utils import is_sensitive_fs_path
 
 
 def install_brain_iot_routes(
@@ -47,13 +51,44 @@ def install_brain_iot_routes(
     async def sag_status(request):
         return web.json_response(moss.sag.status_snapshot(), headers={"Cache-Control": "no-store"})
 
+    def _validate_sag_ingest_path(raw_path: str) -> Path:
+        raw = str(raw_path or "").strip()
+        if not raw:
+            raise ValueError("需要 file_path 路径")
+        p = Path(raw).expanduser().resolve()
+        if is_sensitive_fs_path(p, block_token_substr=True):
+            raise ValueError("出于安全与隐私保护，拒绝导入敏感凭据或数据库文件。")
+        data_root = moss.drafts.parent.resolve()
+        if p.is_relative_to(data_root / "tls"):
+            raise ValueError("禁止导入 TLS 证书目录文件。")
+        allowed_roots = [
+            data_root,
+            Path(__file__).resolve().parent,
+            Path(__file__).resolve().parent.parent / "docs",
+            Path(tempfile.gettempdir()).resolve(),
+        ]
+        for folder in ("Documents", "Desktop", "Downloads"):
+            allowed_roots.append((Path.home() / folder).resolve())
+        extra_roots = os.environ.get("MOSS_SAG_ALLOWED_ROOTS", "")
+        for seg in extra_roots.split(os.pathsep):
+            if seg.strip():
+                allowed_roots.append(Path(seg.strip()).expanduser().resolve())
+        if not any(p == root or root in p.parents for root in allowed_roots):
+            raise ValueError("出于安全限制，仅允许导入工作区、data 目录、临时目录或个人文档目录下的文件。")
+        if not p.is_file():
+            raise ValueError(f"找不到文件：{p}")
+        if p.stat().st_size > 5 * 1024 * 1024:
+            raise ValueError("单个知识导入文件不得超过 5 MB。")
+        return p
+
     async def sag_ingest(request):
         try:
             body = await request.json()
             if not isinstance(body, dict):
                 raise ValueError("需要 JSON 对象")
             if body.get("file_path"):
-                created = await asyncio.to_thread(moss.sag.ingest_file, Path(str(body["file_path"])))
+                safe_path = _validate_sag_ingest_path(body["file_path"])
+                created = await asyncio.to_thread(moss.sag.ingest_file, safe_path)
                 return web.json_response({"ingested": len(created), "items": created, "status": moss.sag.status_snapshot()},
                                          headers={"Cache-Control": "no-store"})
             ev = moss.sag.upsert_event(
@@ -78,6 +113,7 @@ def install_brain_iot_routes(
                 hops=int(body.get("hops", 1)),
                 touch=False,
                 as_of=str(body.get("as_of") or "").strip() or None,
+                as_of_asserted=str(body.get("as_of_asserted") or "").strip() or None,
                 include_invalidated=bool(body.get("include_invalidated", False)),
             )
             return web.json_response(res, headers={"Cache-Control": "no-store"})
@@ -93,8 +129,10 @@ def install_brain_iot_routes(
             by_id = int(body["invalidated_by_id"]) if body.get("invalidated_by_id") is not None else None
             valid_to = str(body.get("valid_to") or "").strip() or None
             ok = moss.sag.invalidate_event(eid, invalidated_by_id=by_id, valid_to=valid_to)
-            return web.json_response({"invalidated": ok, "sag": moss.sag.status_snapshot()},
-                                     status=200 if ok else 404, headers={"Cache-Control": "no-store"})
+            payload = {"invalidated": ok, "sag": moss.sag.status_snapshot()}
+            if not ok:
+                payload["error"] = f"未找到知识事件 #{eid}"
+            return web.json_response(payload, status=200 if ok else 404, headers={"Cache-Control": "no-store"})
         except (ValueError, TypeError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
 
@@ -228,6 +266,10 @@ def install_brain_iot_routes(
             return web.json_response({"sensors": sensors}, headers={"Cache-Control": "no-store"})
         except (ValueError, TypeError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
+
+    async def hardware_moss_token(request):
+        res = moss.iot.rotate_hw_token()
+        return web.json_response(res, headers={"Cache-Control": "no-store"})
 
     async def hardware_moss_stream(request):
         stream = web.StreamResponse(headers={
@@ -531,6 +573,37 @@ def install_brain_iot_routes(
         res = await moss.webpush.send_async(payload, owner_code=owner)
         return web.json_response(res, headers={"Cache-Control": "no-store"})
 
+    async def push_feedback(request):
+        try:
+            body = await read_json_dict(request)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        try:
+            aid = int(body.get("alert_id") or 0)
+        except (TypeError, ValueError):
+            aid = 0
+        if aid <= 0:
+            return web.json_response({"error": "需要有效的 alert_id"}, status=400)
+        owner = moss.normalize_owner(str(body.get("owner_code") or moss.DEFAULT_OWNER))
+        token = str(body.get("token") or "").strip()
+        ident = request.get("moss_identity")
+        auth_check = request.app.get("moss_auth_check")
+        if not ident and auth_check:
+            ok_auth, resolved_ident = auth_check(request)
+            if ok_auth and isinstance(resolved_ident, dict):
+                ident = resolved_ident
+        if token:
+            if not moss.webpush.verify_action_token(token, aid, owner_code=owner):
+                return web.json_response({"error": "推送反馈签名无效"}, status=403)
+        elif auth_check:
+            ident_owner = moss.normalize_owner(ident.get("code")) if (ident and ident.get("code")) else ""
+            if not ident or (ident.get("role") != "CS" and ident_owner != owner):
+                return web.json_response({"error": "缺少推送反馈签名或匹配操作员会话"}, status=403)
+        accepted = bool(body.get("accepted"))
+        ok = moss.pulse.dismiss_alert(aid, owner_code=owner, accepted=accepted)
+        moss.notify_owner(owner) if hasattr(moss, "notify_owner") else moss._notify(owner)
+        return web.json_response({"dismissed": ok, "accepted": accepted}, headers={"Cache-Control": "no-store"})
+
     async def vision_to_sag(request):
         from window_image import answer_image
         try:
@@ -653,6 +726,38 @@ def install_brain_iot_routes(
         res = await inspect_foreground_uia(max_elements=limit)
         return web.json_response(res, status=200 if res.get("ok") else 422, headers={"Cache-Control": "no-store"})
 
+    async def desktop_som_handler(request):
+        from desktop_uia import build_visual_som_overlay
+
+        max_marks = 20
+        try:
+            if "limit" in request.query:
+                max_marks = max(4, min(24, int(request.query["limit"])))
+        except ValueError:
+            pass
+        res = await build_visual_som_overlay(max_marks=max_marks)
+        return web.json_response(res, status=200 if res.get("ok") else 422, headers={"Cache-Control": "no-store"})
+
+    async def desktop_uia_action_handler(request):
+        from desktop_uia import perform_ui_action
+
+        try:
+            body = await read_json_dict(request)
+            res = await perform_ui_action(
+                action=str(body.get("action") or "invoke"),
+                target_name=str(body.get("target_name") or ""),
+                control_type=str(body.get("control_type") or ""),
+                value=str(body.get("value") or ""),
+                som_id=body.get("som_id"),
+                x=body.get("x"),
+                y=body.get("y"),
+                confirmed=bool(body.get("confirmed")),
+            )
+        except (ValueError, TypeError, OverflowError) as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400, headers={"Cache-Control": "no-store"})
+        status = 200 if res.get("ok") else (403 if res.get("requires_confirmation") else 422)
+        return web.json_response(res, status=status, headers={"Cache-Control": "no-store"})
+
     async def ha_mcp_discover_handler(request):
         url = ""
         try:
@@ -665,6 +770,7 @@ def install_brain_iot_routes(
         return web.json_response(res, status=200 if res.get("ok") else 502, headers={"Cache-Control": "no-store"})
 
     async def hardware_moss_audio_handler(request):
+        import base64 as _b64
         from voice.smart_turn import predict_turn_completion
 
         room = str(request.query.get("room") or "study").strip()[:32]
@@ -683,12 +789,60 @@ def install_brain_iot_routes(
                 with _wave.open(buf, "wb") as w:
                     w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
                     w.writeframes(pcm[-480_000:])
-                transcript = await voice_svc.transcribe(buf.getvalue()) or ""
+                transcript = (await voice_svc.transcribe(buf.getvalue()) or "").strip()
             except Exception:
                 transcript = ""
-        sat = moss.iot.record_satellite_audio(room=room, transcript=transcript, vad_active=True)
-        return web.json_response({"room": sat.get("room"), "transcript": transcript, "turn_check": turn_res, "satellite": sat},
-                                 headers={"Cache-Control": "no-store"})
+        utterance_done = bool(turn_res.get("complete"))
+        sat = moss.iot.record_satellite_audio(
+            room=room,
+            transcript=transcript,
+            vad_active=not utterance_done,
+        )
+        reply_text = ""
+        audio_b64 = ""
+        should_dispatch = utterance_done and bool(transcript) and request.query.get("dispatch", "1") != "0"
+        if should_dispatch:
+            try:
+                turn_id = await moss.message(transcript, owner_code=moss.DEFAULT_OWNER)
+                slot = moss._slot(moss.DEFAULT_OWNER) if hasattr(moss, "_slot") else None
+                job = getattr(slot, "job", None)
+                if job is not None and not job.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(job), timeout=12.0)
+                    except (TimeoutError, Exception):
+                        pass
+                st = moss.state(owner_code=moss.DEFAULT_OWNER)
+                turns = st.get("turns") or []
+                latest_turn = next((t for t in reversed(turns) if t.get("id") == turn_id), None) or {}
+                reply_text = str(latest_turn.get("reply") or "").strip()
+                if reply_text:
+                    moss.iot.push_hardware_frame(
+                        mode="speaking",
+                        screen_headline="MOSS REPLY",
+                        screen_line1=f"Q:{transcript[:42]}",
+                        screen_line2=reply_text[:44],
+                    )
+                    speech_svc = request.app.get("moss_speech_service")
+                    if speech_svc is not None and request.query.get("tts") == "1":
+                        try:
+                            wav_bytes = await speech_svc.render(reply_text, lambda: False, category="reply")
+                            if wav_bytes:
+                                audio_b64 = _b64.b64encode(wav_bytes).decode("ascii")
+                        except Exception:
+                            audio_b64 = ""
+            except Exception:
+                reply_text = ""
+        return web.json_response(
+            {
+                "room": sat.get("room"),
+                "transcript": transcript,
+                "turn_check": turn_res,
+                "satellite": sat,
+                "reply": reply_text,
+                "audio_b64": audio_b64,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     app.add_routes([
         web.get("/api/mcp/servers", mcp_servers_handler),
@@ -722,6 +876,7 @@ def install_brain_iot_routes(
         web.post("/api/push/subscribe", push_subscribe),
         web.post("/api/push/unsubscribe", push_unsubscribe),
         web.post("/api/push/test", push_test),
+        web.post("/api/push/feedback", push_feedback),
         web.post("/api/context/vision-to-sag", vision_to_sag),
         web.get("/api/jobs", jobs_handler),
         web.post("/api/jobs", jobs_handler),
@@ -740,9 +895,12 @@ def install_brain_iot_routes(
         web.get("/api/ha/entities", ha_entities),
         web.post("/api/ha/service", ha_service),
         web.get("/api/hardware/moss/stream", hardware_moss_stream),
+        web.post("/api/hardware/moss/token", hardware_moss_token),
         web.post("/api/hardware/moss/command", hardware_moss_command),
         web.post("/api/hardware/moss/telemetry", hardware_moss_telemetry),
         web.post("/api/hardware/moss/audio", hardware_moss_audio_handler),
         web.post("/api/iot/ha-mcp-discover", ha_mcp_discover_handler),
         web.get("/api/desktop/uia", desktop_uia_handler),
+        web.get("/api/desktop/som", desktop_som_handler),
+        web.post("/api/desktop/uia/action", desktop_uia_action_handler),
     ])

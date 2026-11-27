@@ -1023,16 +1023,121 @@ async def _h_control_physical_moss(ctx: BrainTurnContext, args: dict) -> str:
     )
 
 
+async def _h_ha_mcp_call(ctx: BrainTurnContext, args: dict) -> str:
+    if not ctx.is_host_owner:
+        return "当前为非管理员授权身份，不能调用智能家居原生 MCP。"
+    raw_args = args.get("args_json")
+    parsed_args = {}
+    if isinstance(raw_args, dict):
+        parsed_args = raw_args
+    elif isinstance(raw_args, str) and raw_args.strip():
+        try:
+            obj = json.loads(raw_args)
+            if not isinstance(obj, dict):
+                return "args_json 必须是 JSON 对象。"
+            parsed_args = obj
+        except json.JSONDecodeError as exc:
+            return f"args_json 格式无效（{exc}）。"
+    res = await ctx.moss.iot.ha_mcp_call_tool(str(args.get("tool") or ""), parsed_args)
+    if res.get("entities"):
+        return json.dumps(res["entities"][:15], ensure_ascii=False)
+    return str(res.get("text") or "HA MCP 执行完成。")
+
+
+async def _h_mcp_call_tool(ctx: BrainTurnContext, args: dict) -> str:
+    if not ctx.is_host_owner:
+        return "当前为非管理员授权身份，不能调用主机配置的外部 MCP 服务。"
+    from mcp_configured import MCP_DATA, cached_server_tools, public_servers, run_configured_mcp
+
+    tok = MCP_DATA.set(ctx.moss.drafts.parent)
+    try:
+        mode = str(args.get("mode") or "servers").strip()
+        server = str(args.get("server") or "").strip()
+        if mode == "servers":
+            items = public_servers()
+            if not items:
+                return "当前还没有配置外部 MCP 服务，可在控制台设置 -> MCP 中添加。"
+            return "已配置的外部 MCP 服务：\n" + "\n".join(
+                f"- {s['name']} ({s.get('transport', 'stdio')})：工具 {', '.join((s.get('tools') or {}).keys())}"
+                for s in items
+            )
+        if not server:
+            return "调用或查看 MCP 工具时请提供 server 名称。"
+        if mode == "tools":
+            try:
+                srv_map = {s["name"]: s for s in public_servers()}
+                allowed_names = set(((srv_map.get(server) or {}).get("tools") or {}).keys())
+                tools = await cached_server_tools(server)
+                if allowed_names:
+                    tools = [
+                        t for t in tools
+                        if t.get("name") in allowed_names and t.get("allowed", True) is True
+                    ]
+                return f"「{server}」可用工具（已缓存）：\n" + "\n".join(
+                    f"- {t['name']}（{t.get('label', t['name'])}，{'只读' if t.get('readOnlyHint') else '受控'}）"
+                    for t in tools
+                )
+            except Exception:
+                return await run_configured_mcp({"mode": "tools", "server": server})
+        tool_name = str(args.get("tool") or "").strip()
+        if not tool_name:
+            return "mode=call 时必须指定 tool 工具名。"
+        raw_val = args.get("args_json")
+        if isinstance(raw_val, dict):
+            raw_args = json.dumps(raw_val, ensure_ascii=False)
+        else:
+            raw_args = str(raw_val or "").strip()
+        meta: dict = {}
+        res_txt = await run_configured_mcp({"mode": "call", "server": server, "tool": tool_name, "args": raw_args}, metadata=meta)
+        return res_txt
+    finally:
+        MCP_DATA.reset(tok)
+
+
 async def _h_inspect_desktop_ui(ctx: BrainTurnContext, args: dict) -> str:
     if not ctx.is_host_owner:
         return "当前为非管理员授权身份，不能读取主机桌面窗口 UIA 结构。"
-    from desktop_uia import inspect_foreground_uia
+    from desktop_uia import build_visual_som_overlay, inspect_foreground_uia
 
     limit = max(5, min(50, _safe_int(args.get("max_elements"), 24)))
     res = await inspect_foreground_uia(max_elements=limit)
     if not res.get("ok"):
         return str(res.get("error") or "无法读取前景窗口 UIA 控件树。")
-    return str(res.get("summary_text") or "")
+    summary = str(res.get("summary_text") or "")
+    elements = list(res.get("elements") or ())
+    extra = {
+        "window": {"title": res.get("title"), "process": res.get("process"), "rect": res.get("rect")},
+        "som_fallback_recommended": bool(res.get("som_fallback_recommended")),
+        "elements": elements[:16],
+    }
+    if res.get("som_fallback_recommended"):
+        try:
+            som = await build_visual_som_overlay(max_marks=min(16, limit))
+            if som.get("ok"):
+                extra["som_marks"] = som.get("marks", [])[:12]
+        except Exception:
+            pass
+    return summary + "\n\n【结构化控件 JSON（可供 perform_ui_action 精准引用）】\n" + json.dumps(extra, ensure_ascii=False)
+
+
+async def _h_perform_ui_action(ctx: BrainTurnContext, args: dict) -> str:
+    if not ctx.is_host_owner:
+        return "当前为非管理员授权身份，禁止操控主机桌面界面控件。"
+    from desktop_uia import perform_ui_action
+
+    res = await perform_ui_action(
+        action=str(args.get("action") or "invoke"),
+        target_name=str(args.get("target_name") or ""),
+        control_type=str(args.get("control_type") or ""),
+        value=str(args.get("value") or ""),
+        som_id=args.get("som_id"),
+        x=args.get("x"),
+        y=args.get("y"),
+        confirmed=bool(args.get("confirmed")),
+    )
+    if not res.get("ok"):
+        return str(res.get("error") or "无法执行桌面 UI 动作。")
+    return f"已通过 {res.get('method')} 执行 `{res.get('action')}` → 「{res.get('target')}」 @ ({res['center'][0]}, {res['center'][1]})。"
 
 
 async def _h_list_media_catalog(ctx: BrainTurnContext, args: dict) -> str:
@@ -1281,8 +1386,11 @@ TOOL_HANDLERS: dict[str, Callable[[BrainTurnContext, dict], Any]] = {
     "delete_recurring_task": _h_delete_recurring_task,
     "ha_list_devices": _h_ha_list_devices,
     "ha_control_device": _h_ha_control_device,
+    "ha_mcp_call": _h_ha_mcp_call,
+    "mcp_call_tool": _h_mcp_call_tool,
     "control_physical_moss": _h_control_physical_moss,
     "inspect_desktop_ui": _h_inspect_desktop_ui,
+    "perform_ui_action": _h_perform_ui_action,
     "manage_music_pref": _h_manage_music_pref,
     "set_music_sleep_timer": _h_set_music_sleep_timer,
     "query_calendar": _h_query_calendar,

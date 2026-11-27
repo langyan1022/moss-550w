@@ -245,7 +245,49 @@ def _overview_intent(raw, nearby_location):
     return intent
 
 
-async def run_local_overview(intent, *, timers, chat_id, calendar_read=None, on_progress=None):
+async def read_weather_from_provider(provider, query, *, location=None):
+    """Execute one overview weather query via an injected or facade provider without importing brain.*."""
+    required = (
+        "BROWSER_POSITION_REQUIRED",
+        "WEATHER_CLARIFICATION_LIFETIME",
+        "WEATHER_TEMPORARILY_UNAVAILABLE",
+        "get_weather",
+        "weather_result",
+    )
+    if provider is None or not all(hasattr(provider, name) for name in required):
+        return "天气服务未初始化，暂时无法读取天气。", {}
+    browser_pos_required = getattr(provider, "BROWSER_POSITION_REQUIRED")
+    clarification_lifetime = getattr(provider, "WEATHER_CLARIFICATION_LIFETIME")
+    temp_unavailable = getattr(provider, "WEATHER_TEMPORARILY_UNAVAILABLE")
+    get_weather = getattr(provider, "get_weather")
+    weather_result = getattr(provider, "weather_result")
+
+    place, part, period, focus = (query[key] for key in ("place", "part_of_day", "period", "focus"))
+    if not place and not location:
+        return browser_pos_required, {
+            "weather_clarification": {
+                "period": period,
+                "part_of_day": part,
+                "focus": list(focus),
+                "expires_at": (datetime.now(timezone.utc) + clarification_lifetime).isoformat(),
+            }
+        }
+    try:
+        async with asyncio.timeout(10):
+            reply, forecast = await get_weather(
+                place, period, location=location, part_of_day=part, question="、".join(focus)
+            )
+    except TimeoutError:
+        reply, forecast = temp_unavailable, None
+    metadata = {}
+    if forecast or reply == temp_unavailable:
+        reply, metadata = weather_result(
+            reply, forecast, place, period, location=location, part_of_day=part, focus=focus
+        )
+    return reply, metadata
+
+
+async def run_local_overview(intent, *, timers, chat_id, calendar_read=None, weather_read=None, on_progress=None):
     reminder_lists = sum(query["kind"] == "reminders" and not query["intent"].get("countdown") for query in intent["queries"])
     mcp_slots = asyncio.Semaphore(2)
 
@@ -279,31 +321,13 @@ async def run_local_overview(intent, *, timers, chat_id, calendar_read=None, on_
             elif kind == "weather":
                 if query.get("outside_forecast_range"):
                     return {"kind":kind, "reply":FORECAST_RANGE_REPLY}, {}
-                # Resolve via brain.weather_flow with dynamic assistant_brain test-patch hook (avoids circular import).
-                from brain import weather_flow as _wf
-                _ab = sys.modules.get("assistant_brain")
-                BROWSER_POSITION_REQUIRED = getattr(_ab, "BROWSER_POSITION_REQUIRED", _wf.BROWSER_POSITION_REQUIRED)
-                WEATHER_CLARIFICATION_LIFETIME = getattr(_ab, "WEATHER_CLARIFICATION_LIFETIME", _wf.WEATHER_CLARIFICATION_LIFETIME)
-                WEATHER_TEMPORARILY_UNAVAILABLE = getattr(_ab, "WEATHER_TEMPORARILY_UNAVAILABLE", _wf.WEATHER_TEMPORARILY_UNAVAILABLE)
-                get_weather = getattr(_ab, "get_weather", _wf.get_weather)
-                weather_result = getattr(_ab, "weather_result", _wf.weather_result)
-
-                place, part, period, focus = (query[key] for key in ("place", "part_of_day", "period", "focus"))
                 location = intent.get("weather_location")
-                if not place and not location:
-                    return {"kind":kind, "reply":BROWSER_POSITION_REQUIRED}, {"weather_clarification": {
-                        "period": period, "part_of_day": part, "focus": list(focus),
-                        "expires_at": (datetime.now(timezone.utc) + WEATHER_CLARIFICATION_LIFETIME).isoformat(),
-                    }}
-                try:
-                    async with asyncio.timeout(10):
-                        reply, forecast = await get_weather(place, period, location=location,
-                                                            part_of_day=part, question="、".join(focus))
-                except TimeoutError:
-                    reply, forecast = WEATHER_TEMPORARILY_UNAVAILABLE, None
-                if forecast or reply == WEATHER_TEMPORARILY_UNAVAILABLE:
-                    reply, metadata = weather_result(reply, forecast, place, period, location=location,
-                                                     part_of_day=part, focus=focus)
+                if weather_read is not None:
+                    reply, metadata = await weather_read(query, location=location)
+                else:
+                    reply, metadata = await read_weather_from_provider(
+                        sys.modules.get("assistant_brain"), query, location=location
+                    )
             else:
                 async with asyncio.timeout(2):
                     reply = await device_status(query["intent"])

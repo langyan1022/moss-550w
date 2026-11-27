@@ -780,7 +780,7 @@ class SoulEngine:
         pruned = self.prune_stale_profile_traits(owner_code=owner)
         return {**sync_stats, "beliefs_graduated": graduated, "traits_pruned": pruned, **distilled}
 
-    def build_soul_prompt(
+    def build_soul_sections(
         self,
         question: str,
         *,
@@ -788,25 +788,26 @@ class SoulEngine:
         already_injected_memory_ids: set[str] | None = None,
         owner_code: str = "MOSS",
         max_chars: int = MAX_PROMPT_CHARS,
-    ) -> str:
-        """Build a compact Constitution + Evolved Beliefs + Salience-Weighted User Profile prompt block."""
+    ) -> tuple[str, str]:
+        """Split Soul output into (prefix-stable Constitution+Beliefs, query-ranked User Profile)."""
         owner = self._norm_owner(owner_code)
         budget_chars = max(80, min(MAX_PROMPT_CHARS, int(max_chars or MAX_PROMPT_CHARS)))
-        lines: list[str] = []
+        static_lines: list[str] = []
         beliefs = self.list_beliefs(status="active", limit=16, owner_code=owner)
 
         constitution = [b for b in beliefs if b["scope"] == "constitution"]
         if constitution:
-            lines.append("【550W 核心准则（Soul Constitution）】")
+            static_lines.append("【550W 核心准则（Soul Constitution）】")
             for b in constitution[:3]:
-                lines.append(f"- {b['statement']}")
+                static_lines.append(f"- {b['statement']}")
 
+        profile_lines: list[str] = []
         if allow_personal:
             evolved = [b for b in beliefs if b["scope"] != "constitution"]
             if evolved:
-                lines.append("【长期协作信念（Soul Beliefs）】")
+                static_lines.append("【长期协作信念（Soul Beliefs）】")
                 for b in evolved[:4]:
-                    lines.append(f"- {b['statement']}")
+                    static_lines.append(f"- {b['statement']}")
 
             skip_refs = {f"memory:{mid}" for mid in (already_injected_memory_ids or set())}
             traits = self.list_profile(limit=18, owner_code=owner)
@@ -833,15 +834,16 @@ class SoulEngine:
             ranked.sort(key=lambda pair: -pair[0])
 
             selected_keys: list[str] = []
+            used_chars = sum(len(x) + 1 for x in static_lines)
             if ranked:
                 header = "【用户画像档案（User Profile）】"
-                if sum(len(x) + 1 for x in lines) + len(header) + 12 <= budget_chars:
-                    lines.append(header)
+                if used_chars + len(header) + 12 <= budget_chars:
+                    profile_lines.append(header)
                     for _, trait in ranked[:6]:
                         entry = f"- {trait['key']}: {trait['value']}"
-                        if sum(len(x) + 1 for x in lines) + len(entry) > budget_chars:
+                        if used_chars + sum(len(x) + 1 for x in profile_lines) + len(entry) > budget_chars:
                             break
-                        lines.append(entry)
+                        profile_lines.append(entry)
                         selected_keys.append(trait["key"])
 
             if selected_keys:
@@ -854,7 +856,34 @@ class SoulEngine:
                             (stamp, skey),
                         )
 
-        out = "\n".join(lines)
+        static_out = "\n".join(static_lines)
+        profile_out = "\n".join(profile_lines)
+        if len(static_out) > budget_chars:
+            static_out = static_out[:budget_chars]
+            profile_out = ""
+        elif profile_out and len(static_out) + 1 + len(profile_out) > budget_chars:
+            profile_out = profile_out[: max(0, budget_chars - len(static_out) - 1)]
+        return static_out, profile_out
+
+    def build_soul_prompt(
+        self,
+        question: str,
+        *,
+        allow_personal: bool = True,
+        already_injected_memory_ids: set[str] | None = None,
+        owner_code: str = "MOSS",
+        max_chars: int = MAX_PROMPT_CHARS,
+    ) -> str:
+        """Build a compact Constitution + Evolved Beliefs + Salience-Weighted User Profile prompt block."""
+        static_out, profile_out = self.build_soul_sections(
+            question,
+            allow_personal=allow_personal,
+            already_injected_memory_ids=already_injected_memory_ids,
+            owner_code=owner_code,
+            max_chars=max_chars,
+        )
+        out = "\n".join(filter(None, (static_out, profile_out)))
+        budget_chars = max(80, min(MAX_PROMPT_CHARS, int(max_chars or MAX_PROMPT_CHARS)))
         return out[:budget_chars] if len(out) > budget_chars else out
 
     def export_markdown_bundle(self, *, owner_code: str = "MOSS") -> dict[str, str]:

@@ -46,8 +46,8 @@ def _should_cascade_local_answer(answer: str, *, prompt_text: str, ran_tools: bo
 async def run_holo(*, client, provider_id, model, system, history, text, tools, dispatch, on_text=None,
                    required_tool=None, terminal_tools=(), finish_after_tool=None, stream_prose=False,
                    parallel_tools=(), idempotent_tools=None, on_tool_trace=None, failover_clients=(),
-                   cascade_clients=(), on_failover=None, health_tracker=None, cancellation_token=None,
-                   temperature=None, local_wake_fn=None, on_usage=None):
+                   cascade_clients=(), cascade_context_fn=None, on_failover=None, health_tracker=None,
+                   cancellation_token=None, temperature=None, local_wake_fn=None, on_usage=None):
     from openai import APIConnectionError, APIStatusError, APITimeoutError
 
     active_provider = [provider_id, model, client]
@@ -73,18 +73,26 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
         elif pid == "aliyun":
             options["extra_body"] = {"enable_thinking": False}
         elif pid == "local":
-            options["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+            options["extra_body"] = {
+                "chat_template_kwargs": {"enable_thinking": False},
+                "cache_prompt": True,
+                "id_slot": 0,
+            }
             options["temperature"] = float(temperature) if (temperature is not None and not schemas) else 0
         return options
 
+    last_recorded_failure_pid: str | None = None
+
     async def stream_once(messages, schemas, required):
-        if health_tracker is not None and (failover_clients or (active_provider[0] == "local" and cascade_clients)):
-            alt_pool = tuple(failover_clients or ()) + (tuple(cascade_clients or ()) if active_provider[0] == "local" else ())
+        nonlocal last_recorded_failure_pid
+        use_failover = bool(health_tracker is not None and failover_clients and active_provider[0] != "local")
+        if use_failover:
+            alt_pool = tuple(failover_clients or ())
             candidates, bypassed_primary = health_tracker.rank_candidates(tuple(active_provider), alt_pool)
         else:
             bypassed_primary = False
             candidates = [tuple(active_provider)]
-            alt_pool = tuple(failover_clients or ()) + (tuple(cascade_clients or ()) if active_provider[0] == "local" else ())
+            alt_pool = tuple(failover_clients or ()) if active_provider[0] != "local" else ()
             for alt in alt_pool:
                 if alt and alt[0] != active_provider[0]:
                     candidates.append(alt)
@@ -156,6 +164,7 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                             if not tail_deadline.expired():
                                 raise
                     if health_tracker is not None:
+                        last_recorded_failure_pid = None
                         health_tracker.record_success(pid, (perf_counter() - started) * 1000)
                     return
                 except APITimeoutError as exc:
@@ -163,6 +172,7 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                     last_err.__cause__ = exc
                     if health_tracker is not None:
                         health_tracker.record_failure(pid, "APITimeoutError")
+                        last_recorded_failure_pid = pid
                     if meaningful_yielded > 0:
                         raise last_err from exc
                     if attempt + 1 < max_attempts:
@@ -177,6 +187,7 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                     last_err.__cause__ = exc
                     if health_tracker is not None:
                         health_tracker.record_failure(pid, "APIConnectionError")
+                        last_recorded_failure_pid = pid
                     if meaningful_yielded > 0:
                         raise last_err from exc
                     if attempt + 1 < max_attempts:
@@ -191,12 +202,13 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                     code = getattr(exc, "status_code", None)
                     if health_tracker is not None:
                         health_tracker.record_failure(pid, f"HTTP {code}", status_code=code)
+                        last_recorded_failure_pid = pid
                     if meaningful_yielded > 0:
                         raise
                     if code in TRANSIENT_HTTP_STATUS and attempt + 1 < max_attempts:
                         await asyncio.sleep(CLOUD_RETRY_BACKOFF_SECONDS)
                         continue
-                    if pid != "local" and code in FAILOVER_HTTP_STATUS and idx + 1 < len(candidates):
+                    if (pid != "local" and code in FAILOVER_HTTP_STATUS or (pid == "local" and cascade_clients)) and idx + 1 < len(candidates):
                         break
                     raise
             if pid == "local" and not cascade_clients:
@@ -216,40 +228,70 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                   tool_budget_chars=local_budget if provider_id == "local" else 7200,
                   compact_tools=(provider_id == "local"))
 
-    async def _run_cascade(cpid, cmdl, ccli, reason):
+    async def _run_cascade(reason):
         nonlocal active_provider
-        active_provider[:] = [cpid, cmdl, ccli]
-        if preview_cb is not None and streamed_preview:
-            preview_cb("")
-        if on_failover:
+        pool = list(cascade_clients or ())
+        if not pool:
+            raise RuntimeError("未配置可用的云端级联候选模型")
+        if health_tracker is not None and len(pool) > 1:
+            ranked, _ = health_tracker.rank_candidates(pool[0], tuple(pool[1:]))
+            pool = list(ranked)
+        last_cascade_err = None
+        for c_idx, (cpid, cmdl, ccli) in enumerate(pool):
+            if cancellation_token and getattr(cancellation_token, "cancelled", False):
+                raise asyncio.CancelledError("turn cancelled")
+            active_provider[:] = [cpid, cmdl, ccli]
+            if preview_cb is not None and streamed_preview:
+                preview_cb("")
+            if on_failover:
+                try:
+                    on_failover("local", cpid, cmdl, reason)
+                except Exception:
+                    pass
+            c_system, c_tools = (
+                cascade_context_fn(cpid, cmdl)
+                if cascade_context_fn is not None
+                else (system, tools)
+            )
+            c_brain = Brain(c_system, history, c_tools, stream_once, dispatch,
+                            parallel_tools=parallel_tools, idempotent_tools=idempotent_tools,
+                            on_tool_trace=on_tool_trace, cancellation_token=cancellation_token,
+                            tool_budget_chars=7200, compact_tools=False)
+            last_recorded_failure_pid = None
             try:
-                on_failover("local", cpid, cmdl, reason)
-            except Exception:
-                pass
-        c_brain = Brain(system, history, tools, stream_once, dispatch,
-                        parallel_tools=parallel_tools, idempotent_tools=idempotent_tools,
-                        on_tool_trace=on_tool_trace, cancellation_token=cancellation_token,
-                        tool_budget_chars=7200, compact_tools=False)
-        return await c_brain.ask_stream(text, on_text=preview_cb, required_tool=required_tool,
-                                        terminal_tools=terminal_tools,
-                                        finish_after_tool=finish_after_tool, stream_prose=stream_prose)
+                return await c_brain.ask_stream(text, on_text=preview_cb, required_tool=required_tool,
+                                                terminal_tools=terminal_tools,
+                                                finish_after_tool=finish_after_tool, stream_prose=stream_prose)
+            except (ValueError, RuntimeError, APIStatusError, APITimeoutError, APIConnectionError) as exc:
+                last_cascade_err = exc
+                if health_tracker is not None and last_recorded_failure_pid != cpid:
+                    health_tracker.record_failure(cpid, str(exc)[:120], status_code=getattr(exc, "status_code", None))
+                if cancellation_token and getattr(cancellation_token, "cancelled", False):
+                    raise
+                if c_idx + 1 < len(pool):
+                    continue
+                raise
+        if last_cascade_err is not None:
+            raise last_cascade_err
 
     try:
+        if provider_id == "local" and active_provider[0] == "local" and cascade_clients and health_tracker is not None:
+            _, bypassed_local = health_tracker.rank_candidates(tuple(active_provider), tuple(cascade_clients))
+            if bypassed_local:
+                return await _run_cascade("local_health_cooldown")
         local_reply = await brain.ask_stream(text, on_text=preview_cb, required_tool=required_tool,
                                              terminal_tools=terminal_tools,
                                              finish_after_tool=finish_after_tool, stream_prose=stream_prose)
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, APIStatusError, APITimeoutError, APIConnectionError) as exc:
         if provider_id == "local" and active_provider[0] == "local" and cascade_clients and not (
             cancellation_token and getattr(cancellation_token, "cancelled", False)
         ):
-            cpid, cmdl, ccli = cascade_clients[0]
-            return await _run_cascade(cpid, cmdl, ccli, f"local_cascade:{type(exc).__name__}")
+            return await _run_cascade(f"local_cascade:{type(exc).__name__}")
         raise
 
-    if provider_id == "local" and active_provider[0] == "local" and cascade_clients and not (stream_prose and streamed_preview):
+    if provider_id == "local" and active_provider[0] == "local" and cascade_clients:
         ran_tools = any(m.get("role") == "tool" for m in getattr(brain, "_messages", ()))
         esc_reason = _should_cascade_local_answer(local_reply, prompt_text=text, ran_tools=ran_tools, had_tools=bool(tools))
         if esc_reason:
-            cpid, cmdl, ccli = cascade_clients[0]
-            return await _run_cascade(cpid, cmdl, ccli, f"local_cascade:{esc_reason}")
+            return await _run_cascade(f"local_cascade:{esc_reason}")
     return local_reply

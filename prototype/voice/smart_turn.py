@@ -139,6 +139,17 @@ def _get_session():
         return _SESSION, _MODEL_PATH
 
 
+def suggest_silence_ms(prob: float, *, threshold: float = DEFAULT_THRESHOLD) -> int:
+    """Map Smart-Turn completion probability to an adaptive endpointing silence budget (ms)."""
+    if prob >= 0.72:
+        return 380
+    if prob >= threshold:
+        return 480
+    if prob >= 0.42:
+        return 1200
+    return 2200
+
+
 def predict_turn_completion(pcm_or_samples: bytes | bytearray | np.ndarray, *, threshold: float | None = None) -> dict:
     """Predict whether the speaker has semantically completed their turn."""
     thresh = DEFAULT_THRESHOLD if threshold is None else float(threshold)
@@ -155,6 +166,7 @@ def predict_turn_completion(pcm_or_samples: bytes | bytearray | np.ndarray, *, t
             "available": False,
             "complete": False,
             "probability": 0.5,
+            "suggested_silence_ms": 1550,
             "inference_ms": 0.0,
             "model": "unavailable",
         }
@@ -168,6 +180,7 @@ def predict_turn_completion(pcm_or_samples: bytes | bytearray | np.ndarray, *, t
                 "available": True,
                 "complete": False,
                 "probability": 0.0,
+                "suggested_silence_ms": 1550,
                 "inference_ms": 0.0,
                 "model": model_path.stem if model_path else "smart-turn-v3",
             }
@@ -185,6 +198,7 @@ def predict_turn_completion(pcm_or_samples: bytes | bytearray | np.ndarray, *, t
         "available": True,
         "complete": prob >= thresh,
         "probability": round(prob, 4),
+        "suggested_silence_ms": suggest_silence_ms(prob, threshold=thresh),
         "inference_ms": ms,
         "model": model_path.stem if model_path else "smart-turn-v3",
     }

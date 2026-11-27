@@ -1,9 +1,11 @@
 """Generate local, reference-conditioned Mandarin speech with VoiceStudio's OmniVoice."""
 
 import argparse
+import base64
 from collections import OrderedDict
 import gc
 import hashlib
+import io
 import json
 import math
 import os
@@ -582,6 +584,7 @@ class VoiceSession:
                             if len(waveforms) != len(args.line):
                                 raise RuntimeError("批量生成返回了错误的音频数量")
                             mode = "batch"
+                    memory_out = getattr(args, "memory_out", None)
                     for index, (sentence, output) in enumerate(args.line):
                         if cancel_file is not None:
                             check_interrupt()
@@ -593,9 +596,12 @@ class VoiceSession:
                             pcm = smooth_conversational_pauses(
                                 pcm, self.model.sampling_rate, warm=getattr(args, "warm_voice", False)
                             )
-                        path = Path(output)
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        sf.write(path, pcm, self.model.sampling_rate, subtype="PCM_16")
+                        if memory_out is not None:
+                            memory_out.append((pcm, int(self.model.sampling_rate)))
+                        else:
+                            path = Path(output)
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            sf.write(path, pcm, self.model.sampling_rate, subtype="PCM_16")
         finally:
             self._step_hook = None
         decoder = self.model.audio_tokenizer.device.type if device == "cuda" else "cpu"
@@ -626,7 +632,9 @@ def run(args, session):
                 raise
             fallback = "out-of-memory"
     if fallback == "out-of-memory":
-        # Drop both resident weights and the failed inference traceback before a retry.
+        # Drop both resident weights, any partial memory audio, and the failed traceback before a retry.
+        if getattr(args, "memory_out", None) is not None:
+            args.memory_out.clear()
         session.clear(release_cuda=True)
         if args.device != "auto":
             raise SystemExit(75)
@@ -642,9 +650,16 @@ def load_room_renderer():
     return apply_room, perf_counter() - started
 
 
+def load_memory_room_renderer():
+    started = perf_counter()
+    from omni_room import apply_room_pcm
+    return apply_room_pcm, perf_counter() - started
+
+
 def worker_loop(args, session):
     background_room = os.environ.get("MOSS_SPEECH_OVERLAP_ROOM", "1") == "1"
     room_future = None
+    mem_room_future = None
     for line in sys.stdin:
         request_id = None
         preload_refused = False
@@ -658,13 +673,25 @@ def worker_loop(args, session):
             args.flow_smooth = request.get("flow_smooth", False)
             args.opening = request.get("opening", False)
             args.prime = request.get("prime", True)
-            args.batch = "lines" in request
-            if args.batch:
-                args.line = request["lines"]
-                if len(args.line) != 2:
+            memory_transport = bool(request.get("memory_transport"))
+            if request.get("prepare"):
+                args.batch = False
+                args.line = []
+            elif memory_transport and "lines_text" in request:
+                texts = [str(t) for t in request["lines_text"]]
+                args.batch = len(texts) > 1
+                if args.batch and len(texts) != 2:
                     raise ValueError("需要两个播报文本段")
+                args.line = [(t, "") for t in texts]
             else:
-                args.line = [] if request.get("prepare") else [(request["text"], request["output"])]
+                args.batch = "lines" in request
+                if args.batch:
+                    args.line = request["lines"]
+                    if len(args.line) != 2:
+                        raise ValueError("需要两个播报文本段")
+                else:
+                    args.line = [(request["text"], request["output"])]
+            args.memory_out = [] if (memory_transport and args.line) else None
             args.cancel_file = Path(request["cancel_file"]) if "cancel_file" in request else None
             if args.cancel_file and args.cancel_file.is_file():
                 raise InterruptedError()
@@ -682,11 +709,39 @@ def worker_loop(args, session):
             if render_room and background_room and session.device == "cuda" and args.device != "cpu":
                 # Overlap the import with GPU generation after the weights are loaded.
                 with_room = ThreadPoolExecutor(max_workers=1, thread_name_prefix="moss-room-import")
-                room_future = with_room.submit(load_room_renderer)
+                if memory_transport:
+                    mem_room_future = with_room.submit(load_memory_room_renderer)
+                else:
+                    room_future = with_room.submit(load_room_renderer)
                 with_room.shutdown(wait=False)
                 background_room = False
             reply = {"code": 0, "info": run(args, session)}
-            if render_room:
+            if args.memory_out is not None:
+                wav_blobs = []
+                if render_room:
+                    room_started = perf_counter()
+                    if args.cancel_file and args.cancel_file.is_file():
+                        raise InterruptedError()
+                    try:
+                        apply_room_pcm, room_import = mem_room_future.result() if mem_room_future else load_memory_room_renderer()
+                    finally:
+                        mem_room_future = None
+                    reply["info"]["room_import_s"] = round(room_import, 3)
+                    reply["info"]["room_wait_s"] = round(perf_counter() - room_started, 3)
+                    for pcm, sr in args.memory_out:
+                        if args.cancel_file and args.cancel_file.is_file():
+                            raise InterruptedError()
+                        wav_blobs.append(apply_room_pcm(pcm, sr, room_amount / 100))
+                    reply["info"]["room_s"] = round(perf_counter() - room_started, 3)
+                else:
+                    for pcm, sr in args.memory_out:
+                        if args.cancel_file and args.cancel_file.is_file():
+                            raise InterruptedError()
+                        buf = io.BytesIO()
+                        sf.write(buf, pcm, sr, format="WAV", subtype="PCM_16")
+                        wav_blobs.append(buf.getvalue())
+                reply["audios_b64"] = [base64.b64encode(wb).decode("ascii") for wb in wav_blobs]
+            elif render_room:
                 room_started = perf_counter()
                 if args.cancel_file and args.cancel_file.is_file():
                     raise InterruptedError()
@@ -713,6 +768,9 @@ def worker_loop(args, session):
         except Exception as error:
             traceback.print_exc()
             reply = {"code": 1, "detail": str(error)}
+        finally:
+            room_future = None
+            mem_room_future = None
         if request_id is not None:
             reply["request_id"] = request_id
         print(json.dumps(reply, ensure_ascii=False), file=reply_stream, flush=True)

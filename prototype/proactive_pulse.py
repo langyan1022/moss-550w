@@ -14,6 +14,7 @@ from datetime import date, datetime, time as dt_time, timedelta, timezone
 import json
 import random
 import sqlite3
+import threading
 from time import monotonic, time
 
 from cognitive_utils import normalize_owner_code
@@ -44,16 +45,19 @@ def _now_iso() -> str:
 class ProactivePulseEngine:
     """Bounded, respectful ambient sentinel and briefing generator for MOSS."""
 
-    def __init__(self, db: sqlite3.Connection, on_log=None):
+    def __init__(self, db: sqlite3.Connection, *, db_lock: threading.RLock | None = None, on_log=None):
         self.db = db
+        self._db_lock = db_lock or threading.RLock()
         self.on_log = on_log
         self.alerts = deque(maxlen=40)
         self.subscribers: set = set()
         self._cooldowns: dict[str, float] = {}
         self._last_nudge_at = 0.0
+        self._last_nudge_by_owner: dict[str, float] = {}
         self._last_eval_at = 0.0
         self._alert_seq = 0
         self._deferred_alerts: list[dict] = []
+        self._quiet_digest: list[dict] = []
         self._last_presence: bool | None = None
         self._dismiss_streak: int = 0
         self.on_push = None
@@ -62,7 +66,7 @@ class ProactivePulseEngine:
         self.config = self._load_config()
 
     def _init_schema(self):
-        with self.db:
+        with self._db_lock, self.db:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS proactive_config (
                     id INTEGER PRIMARY KEY CHECK(id=1),
@@ -92,14 +96,36 @@ class ProactivePulseEngine:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (kind, context_key)
                 );
+                CREATE TABLE IF NOT EXISTS pulse_quiet_digest (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_code TEXT NOT NULL DEFAULT 'MOSS',
+                    dedup_key TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE (owner_code, dedup_key)
+                );
             """)
             cols = {row[1] for row in self.db.execute("PRAGMA table_info(proactive_alerts)").fetchall()}
             if "owner_code" not in cols:
                 self.db.execute("ALTER TABLE proactive_alerts ADD COLUMN owner_code TEXT NOT NULL DEFAULT 'MOSS'")
+            if "context_key" not in cols:
+                self.db.execute("ALTER TABLE proactive_alerts ADD COLUMN context_key TEXT NOT NULL DEFAULT ''")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_proactive_alerts_owner ON proactive_alerts(owner_code, id DESC)")
+            try:
+                rows = self.db.execute(
+                    "SELECT owner_code, dedup_key, kind, title FROM pulse_quiet_digest ORDER BY id ASC LIMIT 24"
+                ).fetchall()
+                self._quiet_digest = [
+                    {"owner_code": normalize_owner_code(r[0]), "dedup_key": r[1], "kind": r[2], "title": r[3]}
+                    for r in rows
+                ]
+            except sqlite3.OperationalError:
+                pass
 
     def _load_config(self) -> dict:
-        row = self.db.execute("SELECT doc FROM proactive_config WHERE id=1").fetchone()
+        with self._db_lock:
+            row = self.db.execute("SELECT doc FROM proactive_config WHERE id=1").fetchone()
         if row:
             try:
                 saved = json.loads(row[0])
@@ -124,7 +150,7 @@ class ProactivePulseEngine:
             if key in patch and isinstance(patch[key], (int, float)):
                 merged[key] = max(1, min(3600, int(patch[key])))
         self.config = merged
-        with self.db:
+        with self._db_lock, self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO proactive_config(id, doc) VALUES (1, ?)",
                 (json.dumps(merged, ensure_ascii=False),),
@@ -170,33 +196,35 @@ class ProactivePulseEngine:
         return f"{period}:{act}"
 
     def _bandit_stats(self, kind: str, ctx_key: str) -> tuple[float, float, int, int]:
-        row = self.db.execute(
-            "SELECT alpha, beta, accepts, dismisses FROM pulse_bandit_stats WHERE kind=? AND context_key=?",
-            (kind, ctx_key),
-        ).fetchone()
+        with self._db_lock:
+            row = self.db.execute(
+                "SELECT alpha, beta, accepts, dismisses FROM pulse_bandit_stats WHERE kind=? AND context_key=?",
+                (kind, ctx_key),
+            ).fetchone()
         if not row:
             return 2.0, 1.0, 0, 0
         return float(row[0]), float(row[1]), int(row[2]), int(row[3])
 
     def record_bandit_outcome(self, kind: str, ctx_key: str, *, accepted: bool) -> dict:
-        alpha, beta, acc, dis = self._bandit_stats(kind, ctx_key)
-        if accepted:
-            alpha = min(50.0, alpha + 1.0)
-            acc += 1
-        else:
-            beta = min(50.0, beta + 1.25)
-            dis += 1
-        now = _now_iso()
-        with self.db:
-            self.db.execute(
-                """INSERT INTO pulse_bandit_stats(kind, context_key, alpha, beta, accepts, dismisses, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(kind, context_key) DO UPDATE SET
-                     alpha=excluded.alpha, beta=excluded.beta,
-                     accepts=excluded.accepts, dismisses=excluded.dismisses,
-                     updated_at=excluded.updated_at""",
-                (kind, ctx_key, alpha, beta, acc, dis, now),
-            )
+        with self._db_lock:
+            alpha, beta, acc, dis = self._bandit_stats(kind, ctx_key)
+            if accepted:
+                alpha = min(50.0, alpha + 1.0)
+                acc += 1
+            else:
+                beta = min(50.0, beta + 1.25)
+                dis += 1
+            now = _now_iso()
+            with self.db:
+                self.db.execute(
+                    """INSERT INTO pulse_bandit_stats(kind, context_key, alpha, beta, accepts, dismisses, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(kind, context_key) DO UPDATE SET
+                         alpha=excluded.alpha, beta=excluded.beta,
+                         accepts=excluded.accepts, dismisses=excluded.dismisses,
+                         updated_at=excluded.updated_at""",
+                    (kind, ctx_key, alpha, beta, acc, dis, now),
+                )
         return {"kind": kind, "context_key": ctx_key, "alpha": round(alpha, 2), "beta": round(beta, 2), "accepts": acc, "dismisses": dis}
 
     def bandit_cooldown_mul(self, kind: str, ctx_key: str, *, deterministic: bool = False) -> float:
@@ -218,9 +246,28 @@ class ProactivePulseEngine:
         if dedup_key in self._cooldowns and now_m - self._cooldowns[dedup_key] < cooldown_sec * bandit_mul:
             return None
         interval_mul = max(bandit_mul, 1.0 + 0.5 * min(2, self._dismiss_streak))
-        if not bypass_budget and self._last_nudge_at and now_m - self._last_nudge_at < self.config["min_interval_seconds"] * interval_mul:
+        last_nudge = self._last_nudge_at if norm_owner == "MOSS" else self._last_nudge_by_owner.get(norm_owner, 0.0)
+        if not bypass_budget and last_nudge and now_m - last_nudge < self.config["min_interval_seconds"] * interval_mul:
             return None
         if (self.config["dnd"] or ((respect_quiet or not bypass_budget) and self._is_quiet_hour(_hour))) and level != "crit":
+            if self._is_quiet_hour(_hour) and not self.config["dnd"] and kind != "morning_digest":
+                with self._db_lock, self.db:
+                    self.db.execute(
+                        """INSERT INTO pulse_quiet_digest(owner_code, dedup_key, kind, title, created_at)
+                           VALUES (?, ?, ?, ?, ?)
+                           ON CONFLICT(owner_code, dedup_key) DO UPDATE SET
+                             kind=excluded.kind, title=excluded.title, created_at=excluded.created_at""",
+                        (norm_owner, dedup_key, kind, title[:60], _now_iso()),
+                    )
+                    self.db.execute(
+                        "DELETE FROM pulse_quiet_digest WHERE owner_code=? AND id NOT IN "
+                        "(SELECT id FROM pulse_quiet_digest WHERE owner_code=? ORDER BY id DESC LIMIT 6)",
+                        (norm_owner, norm_owner),
+                    )
+                self._quiet_digest = [
+                    *[x for x in self._quiet_digest if not (x["dedup_key"] == dedup_key and x.get("owner_code", "MOSS") == norm_owner)][-5:],
+                    {"kind": kind, "title": title[:60], "dedup_key": dedup_key, "owner_code": norm_owner},
+                ]
             return None
         if is_away and level != "crit":
             self._cooldowns[dedup_key] = now_m
@@ -231,13 +278,16 @@ class ProactivePulseEngine:
             return None
 
         self._cooldowns[dedup_key] = now_m
-        self._last_nudge_at = now_m
+        if norm_owner == "MOSS":
+            self._last_nudge_at = now_m
+        else:
+            self._last_nudge_by_owner[norm_owner] = now_m
         self._alert_seq += 1
         created = _now_iso()
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute(
-                "INSERT INTO proactive_alerts(kind, level, title, body, dismissed, owner_code, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
-                (kind, level, title[:80], body[:360], norm_owner, created),
+                "INSERT INTO proactive_alerts(kind, level, title, body, dismissed, owner_code, context_key, created_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+                (kind, level, title[:80], body[:360], norm_owner, ctx_key, created),
             )
             aid = cur.lastrowid
         alert = {
@@ -246,8 +296,10 @@ class ProactivePulseEngine:
             "level": level,
             "title": title[:80],
             "body": body[:360],
+            "dedup_key": dedup_key,
             "dismissed": False,
             "owner_code": norm_owner,
+            "context_key": ctx_key,
             "created_at": created,
             "ts": int(time() * 1000),
         }
@@ -273,41 +325,54 @@ class ProactivePulseEngine:
         return alert
 
     def dismiss_alert(self, alert_id: int, *, owner_code: str | None = None, accepted: bool = False) -> bool:
-        if owner_code is not None:
-            norm_owner = normalize_owner_code(owner_code)
-            with self.db:
-                cur = self.db.execute(
-                    "UPDATE proactive_alerts SET dismissed=1 WHERE id=? AND COALESCE(owner_code, 'MOSS')=?",
-                    (alert_id, norm_owner),
-                )
-        else:
-            with self.db:
-                cur = self.db.execute("UPDATE proactive_alerts SET dismissed=1 WHERE id=?", (alert_id,))
-        matched_kind = None
+        with self._db_lock:
+            row_meta = self.db.execute(
+                "SELECT kind, COALESCE(context_key, ''), COALESCE(dismissed, 0) FROM proactive_alerts WHERE id=?",
+                (alert_id,),
+            ).fetchone()
+            if owner_code is not None:
+                norm_owner = normalize_owner_code(owner_code)
+                with self.db:
+                    cur = self.db.execute(
+                        "UPDATE proactive_alerts SET dismissed=1 WHERE id=? AND COALESCE(owner_code, 'MOSS')=?",
+                        (alert_id, norm_owner),
+                    )
+            else:
+                with self.db:
+                    cur = self.db.execute("UPDATE proactive_alerts SET dismissed=1 WHERE id=?", (alert_id,))
+        matched_kind = row_meta[0] if row_meta else None
+        matched_ctx = (row_meta[1] if row_meta and row_meta[1] else "")
+        already_dismissed = bool(row_meta and row_meta[2])
         for item in self.alerts:
             if item["id"] == alert_id and (owner_code is None or item.get("owner_code", "MOSS") == normalize_owner_code(owner_code)):
                 item["dismissed"] = True
-                matched_kind = item.get("kind")
-        if cur.rowcount > 0:
+                matched_kind = item.get("kind") or matched_kind
+                matched_ctx = item.get("context_key") or matched_ctx
+        if cur.rowcount > 0 and not already_dismissed:
             pair = self._bandit_ctx_by_alert.pop(alert_id, None)
             if pair is not None:
                 self.record_bandit_outcome(pair[0], pair[1], accepted=accepted)
             elif matched_kind:
-                self.record_bandit_outcome(matched_kind, self.context_bucket(), accepted=accepted)
+                self.record_bandit_outcome(matched_kind, matched_ctx or self.context_bucket(), accepted=accepted)
             if not accepted:
                 self._dismiss_streak = min(4, self._dismiss_streak + 1)
+            elif self._dismiss_streak > 0:
+                self._dismiss_streak = max(0, self._dismiss_streak - 1)
+            for sig in tuple(self.subscribers):
+                sig.set()
         return cur.rowcount > 0
 
     def alerts_for(self, *, owner_code: str = "MOSS", active_only: bool = True, limit: int = 12) -> list[dict]:
         norm_owner = normalize_owner_code(owner_code)
         only_flag = 1 if active_only else 0
-        rows = self.db.execute(
-            """SELECT id, kind, level, title, body, dismissed, COALESCE(owner_code, 'MOSS'), created_at
-               FROM proactive_alerts
-               WHERE COALESCE(owner_code, 'MOSS')=? AND (? = 0 OR COALESCE(dismissed, 0) = 0)
-               ORDER BY id DESC LIMIT ?""",
-            (norm_owner, only_flag, max(1, int(limit))),
-        ).fetchall()
+        with self._db_lock:
+            rows = self.db.execute(
+                """SELECT id, kind, level, title, body, dismissed, COALESCE(owner_code, 'MOSS'), created_at
+                   FROM proactive_alerts
+                   WHERE COALESCE(owner_code, 'MOSS')=? AND (? = 0 OR COALESCE(dismissed, 0) = 0)
+                   ORDER BY id DESC LIMIT ?""",
+                (norm_owner, only_flag, max(1, int(limit))),
+            ).fetchall()
         out = [
             {
                 "id": r[0], "kind": r[1], "level": r[2], "title": r[3],
@@ -326,12 +391,56 @@ class ProactivePulseEngine:
         weather_sample: dict | None = None,
         hw_sensors: dict | None = None,
         on_hw_frame=None,
+        media_playing: bool = False,
+        user_active: bool = False,
     ) -> list[dict]:
         """Run one lightweight non-blocking causal sentinel pass (hardware, presence, calendar, weather)."""
         self._last_eval_at = time()
         if not self.config["enabled"] or is_busy:
             return []
         emitted: list[dict] = []
+
+        if not self._is_quiet_hour() and not self.config["dnd"]:
+            with self._db_lock:
+                q_rows = self.db.execute(
+                    "SELECT owner_code, title FROM pulse_quiet_digest ORDER BY id ASC"
+                ).fetchall()
+            by_owner: dict[str, list[str]] = {}
+            for q_own, q_title in q_rows:
+                norm_q = normalize_owner_code(q_own)
+                by_owner.setdefault(norm_q, []).append(str(q_title))
+            for item in self._quiet_digest:
+                if not q_rows:
+                    norm_q = normalize_owner_code(item.get("owner_code") or "MOSS")
+                    by_owner.setdefault(norm_q, []).append(str(item.get("title") or ""))
+            flushed_owners: set[str] = set()
+            for q_own, digest_titles in by_owner.items():
+                if not digest_titles:
+                    continue
+                titles = "、".join(digest_titles[:4])
+                digest_al = self._emit_alert(
+                    kind="morning_digest",
+                    level="info",
+                    title=f"早间夜间摘要（{len(digest_titles)} 项）",
+                    body=f"夜间安静时段延后通知：{titles}",
+                    dedup_key=f"morning_digest:{q_own}:{date.today().isoformat()}",
+                    cooldown_sec=43200,
+                    bypass_budget=True,
+                    owner_code=q_own,
+                    media_playing=media_playing,
+                    user_active=user_active,
+                    on_hw_frame=on_hw_frame,
+                )
+                if digest_al:
+                    emitted.append(digest_al)
+                    flushed_owners.add(q_own)
+                    with self._db_lock, self.db:
+                        self.db.execute("DELETE FROM pulse_quiet_digest WHERE owner_code=?", (q_own,))
+            if flushed_owners:
+                self._quiet_digest = [
+                    x for x in self._quiet_digest
+                    if normalize_owner_code(x.get("owner_code") or "MOSS") not in flushed_owners
+                ]
 
         has_presence_sensor = isinstance(hw_sensors, dict) and "person_present" in hw_sensors and hw_sensors.get("person_present") is not None
         is_away = bool(has_presence_sensor and hw_sensors.get("person_present") is False)
@@ -366,6 +475,8 @@ class ProactivePulseEngine:
                     cooldown_sec=900,
                     bypass_budget=True,
                     is_away=is_away,
+                    media_playing=media_playing,
+                    user_active=user_active,
                     on_hw_frame=on_hw_frame,
                 )
                 if al:
@@ -383,6 +494,8 @@ class ProactivePulseEngine:
                     cooldown_sec=900,
                     bypass_budget=True,
                     is_away=is_away,
+                    media_playing=media_playing,
+                    user_active=user_active,
                     on_hw_frame=on_hw_frame,
                 )
                 if al:
@@ -416,6 +529,8 @@ class ProactivePulseEngine:
                     dedup_key="ram_low",
                     cooldown_sec=1200,
                     is_away=is_away,
+                    media_playing=media_playing,
+                    user_active=user_active,
                     on_hw_frame=on_hw_frame,
                 )
                 if al:
@@ -432,6 +547,8 @@ class ProactivePulseEngine:
                     dedup_key="disk_low",
                     cooldown_sec=3600,
                     is_away=is_away,
+                    media_playing=media_playing,
+                    user_active=user_active,
                     on_hw_frame=on_hw_frame,
                 )
                 if al:
@@ -443,7 +560,8 @@ class ProactivePulseEngine:
         win_start = int(now_local.timestamp())
         win_end = int((now_local + lead).timestamp())
         try:
-            events = list_events(self.db, {"start": win_start, "end": win_end, "detail": "即将开始"})
+            with self._db_lock:
+                events = list_events(self.db, {"start": win_start, "end": win_end, "detail": "即将开始"})
         except Exception:
             events = []
         for ev in events:
@@ -452,7 +570,8 @@ class ProactivePulseEngine:
             if start_epoch is None:
                 continue
             ev_key = f"cal:{ev_id}:{start_epoch}"
-            already = self.db.execute("SELECT 1 FROM proactive_notified WHERE key=?", (ev_key,)).fetchone()
+            with self._db_lock:
+                already = self.db.execute("SELECT 1 FROM proactive_notified WHERE key=?", (ev_key,)).fetchone()
             if already:
                 continue
             start_dt = datetime.fromtimestamp(start_epoch).astimezone()
@@ -466,10 +585,12 @@ class ProactivePulseEngine:
                 cooldown_sec=86400,
                 bypass_budget=True,
                 is_away=is_away,
+                media_playing=media_playing,
+                user_active=user_active,
                 on_hw_frame=on_hw_frame,
             )
             if al:
-                with self.db:
+                with self._db_lock, self.db:
                     self.db.execute("INSERT OR IGNORE INTO proactive_notified(key, notified_at) VALUES (?, ?)", (ev_key, _now_iso()))
                 emitted.append(al)
 
@@ -480,7 +601,8 @@ class ProactivePulseEngine:
                 today_end = int(datetime.combine(now_local.date() + timedelta(days=1), dt_time.min).astimezone().timestamp())
                 commute_end = max(today_end, win_start + 6 * 3600)
                 try:
-                    rem_today = list_events(self.db, {"start": win_start, "end": commute_end, "detail": "今日"})
+                    with self._db_lock:
+                        rem_today = list_events(self.db, {"start": win_start, "end": commute_end, "detail": "今日"})
                 except Exception:
                     rem_today = []
                 if rem_today:
@@ -490,7 +612,9 @@ class ProactivePulseEngine:
                     ev_date = datetime.fromtimestamp(first_start, tz=timezone.utc).astimezone().date().isoformat()
                     ev_id = first.get("operation_id") or first.get("id") or ev_date
                     w_key = f"weather_commute:{ev_date}:{ev_id}"
-                    if not self.db.execute("SELECT 1 FROM proactive_notified WHERE key=?", (w_key,)).fetchone():
+                    with self._db_lock:
+                        w_already = self.db.execute("SELECT 1 FROM proactive_notified WHERE key=?", (w_key,)).fetchone()
+                    if not w_already:
                         al = self._emit_alert(
                             kind="weather_commute",
                             level="info",
@@ -500,10 +624,12 @@ class ProactivePulseEngine:
                             cooldown_sec=43200,
                             bypass_budget=True,
                             is_away=is_away,
+                            media_playing=media_playing,
+                            user_active=user_active,
                             on_hw_frame=on_hw_frame,
                         )
                         if al:
-                            with self.db:
+                            with self._db_lock, self.db:
                                 self.db.execute("INSERT OR IGNORE INTO proactive_notified(key, notified_at) VALUES (?, ?)", (w_key, _now_iso()))
                             emitted.append(al)
 
@@ -595,11 +721,15 @@ class ProactivePulseEngine:
 
     def status_snapshot(self, *, owner_code: str = "MOSS") -> dict:
         norm_owner = normalize_owner_code(owner_code)
-        rows = self.db.execute(
-            """SELECT id, kind, level, title, body, dismissed, COALESCE(owner_code, 'MOSS'), created_at
-               FROM proactive_alerts WHERE COALESCE(owner_code, 'MOSS')=? ORDER BY id DESC LIMIT 12""",
-            (norm_owner,),
-        ).fetchall()
+        with self._db_lock:
+            rows = self.db.execute(
+                """SELECT id, kind, level, title, body, dismissed, COALESCE(owner_code, 'MOSS'), created_at
+                   FROM proactive_alerts WHERE COALESCE(owner_code, 'MOSS')=? ORDER BY id DESC LIMIT 12""",
+                (norm_owner,),
+            ).fetchall()
+            bandit_rows = self.db.execute(
+                "SELECT kind, context_key, alpha, beta, accepts, dismisses FROM pulse_bandit_stats ORDER BY (accepts + dismisses) DESC LIMIT 12"
+            ).fetchall()
         alerts = [
             {
                 "id": r[0], "kind": r[1], "level": r[2], "title": r[3],
@@ -608,9 +738,6 @@ class ProactivePulseEngine:
             for r in rows
         ]
         active_alerts = [a for a in alerts if not a["dismissed"]]
-        bandit_rows = self.db.execute(
-            "SELECT kind, context_key, alpha, beta, accepts, dismisses FROM pulse_bandit_stats ORDER BY (accepts + dismisses) DESC LIMIT 12"
-        ).fetchall()
         bandit_stats = [
             {
                 "kind": r[0], "context_key": r[1],

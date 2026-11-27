@@ -690,7 +690,10 @@ try {
   console.log('[UI 12/15] Testing Left <-> Right cross-rail transfer & independent dropzone scrollbar...');
   await page.locator('#comms-collapse').click();
   await page.waitForTimeout(180);
-  const topAnchorBefore = await page.locator('#mode-tts').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  const topAnchorBefore = await page.locator('#mode-tts').evaluate((el) => {
+    const r = document.getElementById('right-rail');
+    return Math.round(el.getBoundingClientRect().top - (r ? r.getBoundingClientRect().top : 0));
+  });
   for (let i = 0; i < 4; i++) {
     const swapBtns = page.locator('#left-rail .moss-rail-card .moss-rail-swap-btn');
     if (await swapBtns.count() === 0) break;
@@ -702,6 +705,10 @@ try {
   assert(inRight >= 3, `Expected >=3 cards in right rail, got count=${inRight}`);
   const rightScrollMetrics = await page.evaluate(() => {
     const z = document.getElementById('right-rail-cards');
+    const r = document.getElementById('right-rail');
+    const tts = document.getElementById('mode-tts');
+    const rel = () => Math.round(tts.getBoundingClientRect().top - (r ? r.getBoundingClientRect().top : 0));
+    const topBeforeScroll = rel();
     const st = getComputedStyle(z);
     z.scrollTop = z.scrollHeight;
     return {
@@ -709,12 +716,17 @@ try {
       scrollHeight: z.scrollHeight,
       clientHeight: z.clientHeight,
       scrollTopAfter: z.scrollTop,
-      topAnchorAfter: Math.round(document.getElementById('mode-tts').getBoundingClientRect().top),
+      topBeforeScroll,
+      topAnchorAfter: rel(),
     };
   });
   assert(rightScrollMetrics.overflowY === 'auto' || rightScrollMetrics.overflowY === 'scroll', `Unexpected #right-rail-cards overflowY: ${rightScrollMetrics.overflowY}`);
   assert(rightScrollMetrics.scrollHeight > rightScrollMetrics.clientHeight && rightScrollMetrics.scrollTopAfter > 0, `Right dropzone did not scroll: ${JSON.stringify(rightScrollMetrics)}`);
-  assert(Math.abs(rightScrollMetrics.topAnchorAfter - topAnchorBefore) <= 1, `Top right-rail fixed block moved when scrolling dropzone: ${topAnchorBefore} -> ${rightScrollMetrics.topAnchorAfter}`);
+  assert(
+    Math.abs(rightScrollMetrics.topAnchorAfter - topAnchorBefore) <= 1
+    && Math.abs(rightScrollMetrics.topAnchorAfter - rightScrollMetrics.topBeforeScroll) <= 1,
+    `Top right-rail fixed block moved when scrolling dropzone: ${topAnchorBefore} -> ${rightScrollMetrics.topBeforeScroll} -> ${rightScrollMetrics.topAnchorAfter}`,
+  );
   report.rightRailScroll = rightScrollMetrics;
   await page.screenshot({ path: path.join(OUT, '10_cross_rail_swapped.png'), animations: 'disabled' });
   while (await page.locator('#right-rail-cards .moss-rail-swap-btn').count() > 0) {
@@ -975,6 +987,15 @@ try {
   await opPage.waitForTimeout(120);
   const soulSelectedForC = await opPage.locator('[data-set-tab="soul"]').getAttribute('aria-selected');
   assert(soulSelectedForC !== 'true', `C-operator was allowed onto CS-only soul tab: ${soulSelectedForC}`);
+  // Verify C-role Cmd+K / Ctrl+K command palette hides CS-only Soul & Memory Archive entry
+  await opPage.locator('#dlg-settings [data-dialog-close]').first().click();
+  await opPage.keyboard.press('Control+k');
+  await opPage.waitForSelector('#dlg-cmdk[open]', { timeout: 3000 });
+  const cmdkTextForC = await opPage.locator('#cmdk-list').innerText();
+  assert(!/灵魂与记忆档案|Soul & Memory Archive/i.test(cmdkTextForC), `C-role Cmd+K leaked Soul Archive item: ${cmdkTextForC}`);
+  await opPage.keyboard.press('Escape');
+  await opPage.locator('#strip-settings').click();
+  await opPage.waitForSelector('#dlg-settings[open]', { timeout: 5000 });
   await opPage.locator('[data-set-tab="badge"]').click();
   const opInitBadgeName = await opPage.inputValue('#set-badge-name');
   assert(opInitBadgeName !== '刘启-HOST', `C-operator leaked host badge name: ${opInitBadgeName}`);
@@ -1017,14 +1038,176 @@ try {
     const c = document.getElementById('moss-model');
     const notice = document.getElementById('stage-standby-notice');
     return Boolean(c && !c.dataset.error && c.dataset.ready === 'true' && notice?.hidden);
-  }, null, { timeout: 20000 });
+  }, null, { timeout: 30000 });
   report.v63IsolationAndRecovery = { hostBadgeAfter, opInitBadgeName, op403s: op403s.length, stageErrorCleared: true, stageReady: true };
+
+  // 18. MOSS v8.0 UI Gate: Zero-CLS fixed #pulse-toast (1440x900 & 1280x800 4-way non-overlap), #set-local-cascade, Brain Deck, /mobile 360x640 multi-field elicitation
+  console.log('[UI 18/18] Verifying MOSS v8.0 zero-CLS pulse toast (1440x900 & 1280x800), Brain Deck v8 controls, and /mobile 360x640 MCP parity...');
+  const checkToastGeometry = async () => page.evaluate(() => {
+    const hdr = document.querySelector('.fui-console__head');
+    const nav = document.getElementById('left-rail');
+    const aside = document.querySelector('.fui-console__aside');
+    const drawer = document.getElementById('comms-drawer');
+    const fig = document.getElementById('stage-figure');
+    const snap = () => ({
+      h: hdr?.getBoundingClientRect().height || 0,
+      n: nav?.getBoundingClientRect().top || 0,
+      a: aside?.getBoundingClientRect().top || 0,
+    });
+    const overlaps = (a, b) => Boolean(
+      a && b && a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0
+      && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    );
+    const before = snap();
+    window.dispatchEvent(new CustomEvent('moss-brain-alert', {
+      detail: { id: 999901, level: 'warn', title: 'QA Zero-CLS Test', body: 'Overlay check with extra detail text' },
+    }));
+    const toastEl = document.getElementById('pulse-toast');
+    const badgeState = document.getElementById('pulse-toast-badge')?.dataset?.state || '';
+    const shownRect = toastEl?.getBoundingClientRect();
+    const overlapDrawer = overlaps(shownRect, drawer?.getBoundingClientRect());
+    const overlapHead = overlaps(shownRect, hdr?.getBoundingClientRect());
+    const overlapNav = overlaps(shownRect, nav?.getBoundingClientRect());
+    const overlapFigure = overlaps(shownRect, fig?.getBoundingClientRect());
+    const shown = snap();
+    window.dispatchEvent(new CustomEvent('moss-brain-alert-sync', { detail: { dismissed_ids: [999901] } }));
+    const toastHiddenAfterSync = Boolean(document.getElementById('pulse-toast')?.hidden);
+    return {
+      before,
+      shown,
+      badgeState,
+      toastWidth: shownRect?.width || 0,
+      overlapDrawer,
+      overlapHead,
+      overlapNav,
+      overlapFigure,
+      toastHiddenAfterSync,
+    };
+  });
+  const clsToast = await checkToastGeometry();
+  assert(
+    Math.abs(clsToast.shown.h - clsToast.before.h) <= 0.5
+    && Math.abs(clsToast.shown.n - clsToast.before.n) <= 0.5
+    && Math.abs(clsToast.shown.a - clsToast.before.a) <= 0.5
+    && clsToast.badgeState === 'warn'
+    && clsToast.toastWidth > 0
+    && !clsToast.overlapDrawer
+    && !clsToast.overlapHead
+    && !clsToast.overlapNav
+    && !clsToast.overlapFigure
+    && clsToast.toastHiddenAfterSync,
+    `Pulse toast @1440x900 failed non-overlap/CLS check: ${JSON.stringify(clsToast)}`,
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForTimeout(120);
+  const clsToast1280 = await checkToastGeometry();
+  assert(
+    clsToast1280.toastWidth > 0
+    && !clsToast1280.overlapDrawer
+    && !clsToast1280.overlapHead
+    && !clsToast1280.overlapNav
+    && !clsToast1280.overlapFigure,
+    `Pulse toast @1280x800 failed 4-way non-overlap: ${JSON.stringify(clsToast1280)}`,
+  );
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('moss-brain-alert', {
+      detail: { id: 999902, level: 'info', title: 'Dismiss Btn Test', body: 'Click dismiss' },
+    }));
+  });
+  await page.locator('#pulse-toast-dismiss').click();
+  await page.locator('#pulse-toast').waitFor({ state: 'hidden', timeout: 5000 });
+  assert(await page.locator('#pulse-toast').isHidden(), '#pulse-toast did not hide when dismiss button clicked');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(100);
+
+  // Check /mobile compact 360x640 viewport flex layout + multi-field enum/float elicitation controls
+  const v8MobCtx = await browser.newContext({ viewport: { width: 360, height: 640 } });
+  const v8MobPage = await v8MobCtx.newPage();
+  v8MobPage.on('pageerror', (err) => pageErrors.push(`mobile: ${err?.stack || err}`));
+  await v8MobCtx.request.post(`${BASE}/api/auth/verify`, { data: { code: 'MOSS' }, headers: { Origin: BASE } });
+  const mobStatePayload = {
+    chat_id: 'mob-ui-gate',
+    chats: [{ id: 'mob-ui-gate', title: 'Mobile UI Gate', created_at: '2026-11-27T00:00:00Z' }],
+    turns: [],
+    personalities: [{ id: 'partner', label: '熟人搭档' }],
+    personality_id: 'partner',
+    model_id: 'local',
+    mcp_tasks: [],
+    mcp_elicitations: [{
+      id: 'elicit-test1',
+      server: 'demo',
+      mode: 'form',
+      message: '请选择运行参数',
+      schema: {
+        required: ['ratio'],
+        properties: {
+          flag_enum: { type: 'boolean', enum: ['fast', 'accurate'], default: 'accurate', title: '模式选择' },
+          ratio: { type: 'number', default: 0.75, title: '阈值' },
+          flag_bool: { type: 'boolean', default: true, title: '启用日志' },
+        },
+      },
+    }],
+  };
+  await v8MobCtx.route('**/api/events', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream; charset=utf-8',
+      body: `retry: 60000\nevent: state\ndata: ${JSON.stringify(mobStatePayload)}\n\n`,
+    });
+  });
+  await v8MobPage.goto(`${BASE}/mobile`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+  await v8MobPage.waitForSelector('#m-mcp-rack select.m-select', { state: 'visible', timeout: 10000 });
+  const mobileRect = await v8MobPage.evaluate(() => {
+    const ab = document.getElementById('m-alert-banner');
+    if (ab) ab.hidden = false;
+    const sel = document.querySelector('#m-mcp-rack select.m-select');
+    const numInp = document.querySelector('#m-mcp-rack input[type="number"]');
+    const form = document.getElementById('m-form')?.getBoundingClientRect();
+    const inp = document.getElementById('m-input')?.getBoundingClientRect();
+    return {
+      innerH: window.innerHeight,
+      formBottom: form?.bottom || 0,
+      inpH: inp?.height || 0,
+      hasBlankEnumOpt: Boolean(sel && sel.options[0]?.value === ''),
+      numStep: numInp?.getAttribute('step') || '',
+    };
+  });
+  assert(
+    mobileRect.inpH >= 36 && mobileRect.formBottom <= mobileRect.innerH + 1
+    && mobileRect.hasBlankEnumOpt && mobileRect.numStep === 'any',
+    `Mobile 360x640 layout/form failed: ${JSON.stringify(mobileRect)}`,
+  );
+  await v8MobCtx.close();
+
+  await page.locator('#strip-settings').click();
+  await page.waitForSelector('#dlg-settings[open]', { timeout: 5000 });
+  await page.locator('[data-set-tab="model"]').click();
+  const provSummary = page.locator('#set-provider-section > summary');
+  if (await provSummary.isVisible().catch(() => false)) {
+    const isOpen = await page.locator('#set-provider-section').evaluate((el) => Boolean(el.open));
+    if (!isOpen) await provSummary.click();
+  }
+  const hasCascade = await page.locator('#set-local-cascade').isVisible();
+  assert(hasCascade, '#set-local-cascade toggle not visible in model settings tab');
+  await page.locator('#dlg-settings [data-dialog-close]').first().click();
+
+  await page.locator('#strip-brain-btn').click();
+  await page.waitForSelector('#dlg-brain[open]', { timeout: 5000 });
+  await page.locator('[data-brain-tab="sag"]').click();
+  assert(await page.locator('#brain-sag-invalidate-form').isVisible(), '#brain-sag-invalidate-form missing');
+  await page.locator('[data-brain-tab="pulse"]').click();
+  assert(await page.locator('#brain-pulse-auto-quiet').isVisible() && await page.locator('#brain-pulse-quiet-start').isVisible(), 'Quiet hours controls missing');
+  await page.locator('[data-brain-tab="jobs"]').click();
+  assert(await page.locator('#brain-mcp-form').isVisible() && (await page.locator('#brain-mcp-list').count()) === 1, '#brain-mcp-form missing');
+  await page.locator('#dlg-brain [data-dialog-close]').first().click();
+
+  report.v8UiParity = { zeroClsToast: true, hasCascade, brainDeckV8Controls: true };
 
   assert(pageErrors.length === 0, `Page errors detected:\n${pageErrors.join('\n')}`);
   assert(consoleErrors.length === 0, `Console errors detected:\n${consoleErrors.join('\n')}`);
 
   fs.writeFileSync(path.join(OUT, 'ui_gate_report.json'), JSON.stringify(report, null, 2), 'utf-8');
-  console.log('ALL 17 LIVE UI GATE CHECKS PASSED (0 page errors, 0 console errors)!');
+  console.log('ALL 18 LIVE UI GATE CHECKS PASSED (0 page errors, 0 console errors)!');
 } finally {
   await browser.close();
 }

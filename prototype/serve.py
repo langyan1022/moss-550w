@@ -18,30 +18,29 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
-from pydantic import ValidationError
 import msvcrt
 import win32api
 import win32con
 import win32job
 
-from assistant_notes import NoteConflict, NoteUpdate, NoteWrite
 from core import Moss, WINDOW_IMAGE_PROVIDER
-from context_tools import MAX_CAPTURE_BYTES, recognize_capture
+from context_tools import recognize_capture
 from device_status import DEFAULT_DEVICE_CACHE
 from jev_handoff import DRAFT_HANDOFF_ENABLED
 from mcp_configured import MCP_DATA
 from runtime_log import BackendLogHub, RuntimeLog
 from voice_input import LocalVoice
-from voice_output import MossSpeech, SPEECH_RATES, SpeechInputError
+from voice_output import MossSpeech
 from wake_handoff import BrowserWake
 from weather_current import CurrentWeatherCache
 from weather_location import browser_position
-from city_catalog import city_catalog, selected_city
 from window_image import IMAGE_MAX_JSON, prepare_window_image
 from brain_iot_routes import install_brain_iot_routes
 from chat_attachment_routes import install_chat_attachment_routes
+from console_routes import configured_position, install_console_routes
 from online_music_routes import install_online_music_routes
 from runtime_loops import install_runtime_loops
+from voice_routes import install_voice_routes
 
 
 ROOT = Path(__file__).resolve().parent
@@ -272,7 +271,6 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     listen_summary = ", ".join(["127.0.0.1", *lan_host_list])
     backend_log.emit(f"MOSS 550W backend listening {listen_summary}:{port} model={moss.model_id}", source="SYS", level="ok")
     wake = BrowserWake(token)
-    last_dev_log = [0.0]
     last_auto_dream = [0.0]
     boot_monotonic = perf_counter()
     accepted_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", *(f"{h}:{port}" for h in lan_host_list)}
@@ -356,14 +354,14 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/ha/entities", "/api/music/prefs", "/api/skills",
         "/api/hardware/moss/stream", "/api/runtime-log/source",
         "/api/online-music/browse", "/api/mcp/servers", "/api/mcp/elicitations", "/api/mcp/progress",
-        "/api/desktop/uia",
+        "/api/desktop/uia", "/api/desktop/som",
     })
     ADMIN_WRITE_PATHS = frozenset({
         "/api/select-model", "/api/console-settings/providers", "/api/console-settings/library",
         "/api/online-music/config", "/api/online-music/ping", "/api/online-music/scrobble",
         "/api/music/prefs",
         "/api/iot/config", "/api/iot/ha-mcp-discover", "/api/ha/service",
-        "/api/hardware/moss/command", "/api/hardware/moss/telemetry", "/api/hardware/moss/audio",
+        "/api/hardware/moss/command", "/api/hardware/moss/telemetry", "/api/hardware/moss/audio", "/api/hardware/moss/token",
         "/api/proactive/config", "/api/proactive/briefing",
         "/api/watchers", "/api/skills", "/api/sag/ingest", "/api/sag/query", "/api/sag/invalidate",
         "/api/jobs", "/api/rsi/iterate", "/api/rsi/eval",
@@ -371,7 +369,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/soul/distill", "/api/routines", "/api/auth/config", "/api/auth/users",
         "/api/shutdown", "/api/approve", "/api/timer-dismiss", "/api/notes",
         "/api/context/ocr", "/api/context/jev-handoff", "/api/context/vision-to-sag", "/api/prepare-speech",
-        "/api/mcp/servers", "/api/mcp/test",
+        "/api/mcp/servers", "/api/mcp/test", "/api/desktop/uia/action",
     })
     ADMIN_WRITE_PREFIXES = (
         "/api/watchers/", "/api/rsi/lessons/", "/api/skills/", "/api/auth/users/",
@@ -390,12 +388,33 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
             and request.path in {"/api/timer-notification", "/api/shutdown", "/api/wake/activate", "/api/wake/status"}
         )
         needs_auth = (
-            (request.path.startswith(("/api/", "/media/", "/drafts/"))
+            (request.path.startswith(("/api/", "/media/", "/drafts/", "/ws/"))
              or request.path in {"/conversation/runtime-log", "/fui/local-weather"})
-            and request.path not in {"/api/health", "/api/auth/status", "/api/auth/verify", "/api/auth/logout"}
+            and request.path not in {"/api/health", "/api/auth/status", "/api/auth/verify", "/api/auth/logout", "/api/push/feedback"}
             and not is_internal_callback
         )
-        if auth_check and needs_auth:
+        is_hw_device = False
+        if (
+            request.path in {"/api/hardware/moss/stream", "/api/hardware/moss/telemetry", "/api/hardware/moss/audio"}
+            and hasattr(moss, "iot")
+        ):
+            hw_body = b""
+            if request.headers.get("X-MOSS-HW-Sig") and request.method in {"POST", "PUT", "PATCH"}:
+                clen = request.content_length
+                if clen is not None and clen > 2_097_152:
+                    return web.json_response({"error": "硬件请求体过大"}, status=413)
+                hw_body = await request.read()
+                if len(hw_body) > 2_097_152:
+                    return web.json_response({"error": "硬件请求体过大"}, status=413)
+            is_hw_device = moss.iot.verify_hw_request(
+                request.headers,
+                method=request.method,
+                path=request.rel_url.path_qs,
+                body=hw_body,
+            )
+        if is_hw_device:
+            request["moss_identity"] = {"code": moss.DEFAULT_OWNER, "role": "HW", "device": True}
+        elif auth_check and needs_auth:
             authed, ident = auth_check(request)
             if not authed:
                 return web.json_response({"error": "需要输入 4 位 550W 授权码验证身份", "auth_required": True},
@@ -477,9 +496,6 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
                              error=status >= 400)
         return response
 
-    async def state(request):
-        return state_response(owner_code=_req_owner(request), headers={"Cache-Control": "no-store"})
-
     async def jev_handoff(request):
         if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
             raise web.HTTPForbidden()
@@ -495,74 +511,6 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     async def close_handoffs(app):
         await handoffs.close()
 
-    async def health(request):
-        return web.json_response({"app": "moss-local-chat", "pid": os.getpid(), "model": moss.model_name, "model_id": moss.model_id,
-                                  "personality_id": moss.personality_id,
-                                  "agent_mode": "holojarvis", "local_engine": local_engine(),
-                                  "qwen_backend": qwen_backend, "vulkan_device": vulkan_device, "allow_cpu": allow_cpu,
-                                  "speech_standby_seconds": speech_standby_seconds,
-                                  "speech_session_warm": speech_session_warm,
-                                  "speech_session_warm_ready": bool(getattr(speech, "session_warm_ready", False)),
-                                  "provider_health": moss.provider_health.snapshot(),
-                                  "memory_backend": "mem0" if moss.index else "sqlite",
-                                  "memory_url": moss.index.url if moss.index else None})
-
-    async def device_readings(request):
-        sample = await device_status.read()
-        now_t = perf_counter()
-        if backend_log.subscribers and now_t - last_dev_log[0] >= 4.5:
-            last_dev_log[0] = now_t
-            cpu = sample.get("cpu_percent")
-            gpu = sample.get("gpu") or {}
-            mem = sample.get("memory") or {}
-            parts = []
-            if cpu is not None:
-                parts.append(f"CPU {cpu:.0f}%")
-            if gpu.get("percent") is not None:
-                gt = f"/{gpu['temperature_c']:.0f}C" if gpu.get("temperature_c") is not None else ""
-                parts.append(f"GPU {gpu['percent']:.0f}%{gt}")
-            if mem.get("available") is not None and mem.get("total"):
-                parts.append(f"RAM {mem['available']/(1024**3):.1f}/{mem['total']/(1024**3):.0f}G")
-            if parts:
-                backend_log.emit(" · ".join(parts), source="DEV", level="info", write_file=False)
-        return web.json_response(sample, headers={"Cache-Control": "no-store"})
-
-    def configured_position(identifier):
-        entry = selected_city(identifier)
-        if not entry:
-            raise ValueError("找不到所选城市，请重新选择。")
-        return {"name": entry["name"], "latitude": entry["latitude"], "longitude": entry["longitude"],
-                "kind": "configured", "parent": entry["city"] or entry["province"]}
-
-    async def cities(request):
-        if "id" not in request.query:
-            return web.json_response(city_catalog())
-        entry = selected_city(request.query["id"])
-        if not entry:
-            return web.json_response({"error": "找不到所选城市。"}, status=404)
-        return web.json_response({"city": entry})
-
-    async def weather_readings(request):
-        if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
-            raise web.HTTPForbidden()
-        headers = {"Cache-Control": "no-store"}
-        try:
-            body = await request.json()
-            city_request = isinstance(body, dict) and body.keys() == {"city_id"}
-            location = configured_position(body["city_id"]) if city_request else browser_position(body)
-        except ValueError as error:
-            return web.json_response({"error": str(error)}, status=400, headers=headers)
-        try:
-            reading = await current_weather.read(location)
-        except (aiohttp.ClientError, TimeoutError, ValueError, OverflowError):
-            return web.json_response({"error":"当前位置天气暂时无法读取。"}, status=502, headers=headers)
-        if city_request:
-            reading = {**reading, "city_id": body["city_id"]}
-        return web.json_response(reading, headers=headers)
-
-    async def models(request):
-        return web.json_response({"models": moss.model_list(), "selected": moss.model_id})
-
     async def personality_endpoint(request):
         from personality import personality_list
         owner = _req_owner(request)
@@ -576,15 +524,6 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         except (ValueError, KeyError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
         return state_response(owner_code=owner)
-
-    async def ocr(request):
-        try:
-            data = await request.clone(client_max_size=MAX_CAPTURE_BYTES).read()
-            return web.json_response({"text": await recognize_capture(data)}, headers={"Cache-Control": "no-store"})
-        except ValueError as error:
-            return web.json_response({"error": str(error)}, status=400)
-        except (OSError, RuntimeError, TimeoutError):
-            return web.json_response({"error": "本机没有完成文字识别。"}, status=503)
 
     async def image_question(request):
         owner = _req_owner(request)
@@ -648,195 +587,6 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         with moss.db:
             item = moss.timers.notification(key, delivered=delivered, generation=generation)
         return web.json_response({"timer": item})
-
-    async def notes(request):
-        try:
-            if request.method == "GET":
-                archive = request.query.get("archived", "0")
-                before = request.query.get("before", "0")
-                if archive not in {"0", "1"} or not before.isascii() or not before.isdecimal() or len(before) > 19:
-                    raise ValueError("便签列表参数无效。")
-                cursor = int(before)
-                if cursor >= 2**63:
-                    raise ValueError("便签列表参数无效。")
-                result = moss.notes.page(request.query.get("q", ""), archived=archive == "1", before=cursor)
-                return web.json_response(result, headers={"Cache-Control": "no-store"})
-            body = await request.json()
-            note_id = request.match_info.get("note_id")
-            with moss.db:
-                if note_id:
-                    key = int(note_id)
-                    if not 0 < key < 2**63:
-                        raise ValueError("找不到这条便签。")
-                    item = moss.notes.update(key, NoteUpdate.model_validate(body))
-                else:
-                    item = moss.notes.add(NoteWrite.model_validate(body).text)
-            archived = isinstance(body, dict) and bool(note_id) and body.get("action") == "archive"
-            moss.sync_note_sag(item, archived=archived)
-            return web.json_response({"item": item}, status=200 if note_id else 201)
-        except ValidationError:
-            return web.json_response({"error": "请提供有效的便签和操作，正文可填写 1 至 1200 个字符。"}, status=400)
-        except NoteConflict as error:
-            return web.json_response({"error": str(error)}, status=409)
-        except ValueError as error:
-            return web.json_response({"error": str(error)}, status=400)
-
-    async def prepare_voice(request):
-        try:
-            await voice.prepare()
-            return web.Response(status=204)
-        except (ValueError, TimeoutError, OSError) as error:
-            return web.json_response({"error": str(error) or "本机语音识别准备超时"}, status=503)
-
-    async def transcribe(request):
-        try:
-            preview = request.headers.get("X-MOSS-ASR-Preview") == "1"
-            text = await voice.transcribe(await request.read(), preview=preview)
-            return web.json_response({"text": text})
-        except (ValueError, TimeoutError, OSError) as error:
-            return web.json_response({"error": str(error) or "本机语音识别超时"}, status=422)
-
-    async def transcribe_stream_start(request):
-        from uuid import uuid4
-        return web.json_response({"session": uuid4().hex}, headers={"Cache-Control": "no-store"})
-
-    async def transcribe_stream_chunk(request):
-        try:
-            sid = (request.query.get("session") or request.headers.get("X-MOSS-ASR-Session") or "default").strip()[:64]
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
-                raise ValueError("无效语音会话 ID")
-            pcm = await request.read()
-            res = await voice.stream_chunk(sid, pcm)
-            return web.json_response({"session": sid, **res}, headers={"Cache-Control": "no-store"})
-        except (ValueError, TimeoutError, OSError) as error:
-            return web.json_response({"error": str(error) or "流式语音分片失败"}, status=422)
-
-    async def transcribe_stream_commit(request):
-        try:
-            body = await _read_json_dict(request)
-            sid = str(body.get("session") or "default").strip()[:64]
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
-                raise ValueError("无效语音会话 ID")
-            text = await voice.stream_commit(sid, preview=bool(body.get("preview")))
-            return web.json_response({"text": text, "session": sid}, headers={"Cache-Control": "no-store"})
-        except (ValueError, TimeoutError, OSError) as error:
-            return web.json_response({"error": str(error) or "流式语音提交超时"}, status=422)
-
-    async def transcribe_stream_reset(request):
-        try:
-            body = await _read_json_dict(request)
-            sid = str(body.get("session") or "default").strip()[:64]
-            if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
-                await voice.stream_reset(sid)
-            return web.json_response({"ok": True, "session": sid}, headers={"Cache-Control": "no-store"})
-        except (ValueError, TimeoutError, OSError) as error:
-            return web.json_response({"error": str(error) or "流式重置失败"}, status=400)
-
-    async def transcribe_turn_check(request):
-        from voice.smart_turn import predict_turn_completion
-
-        try:
-            pcm = await request.read()
-            if len(pcm) > 640_000:
-                pcm = pcm[-256_000:]
-            res = await asyncio.to_thread(predict_turn_completion, pcm)
-            return web.json_response(res, headers={"Cache-Control": "no-store"})
-        except (ValueError, OSError, RuntimeError) as error:
-            return web.json_response(
-                {"available": False, "complete": False, "probability": 0.5, "error": str(error)},
-                status=200,
-                headers={"Cache-Control": "no-store"},
-            )
-
-    async def stop_speech(app):
-        await speech.close()
-
-    async def close_voice(app):
-        await voice.close()
-
-    async def prepare_speech(request):
-        try:
-            body = await request.json()
-            if body == {}:
-                if speech_prepare:
-                    await speech.prepare_imports()
-            elif isinstance(body, dict) and set(body) in ({"mic"}, {"mic", "release"}):
-                key = body["mic"]
-                if (not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{32}", key)
-                        or ("release" in body and body["release"] is not True)):
-                    raise ValueError("无效的麦克风语音准备请求")
-                if speech_mic_warm:
-                    if body.get("release"):
-                        await speech.release_microphone(key)
-                    elif not speech_mic_warm_on_activity or request.headers.get("X-MOSS-Voice-Activity") == "1":
-                        ready = await speech.prepare_microphone(key, eligible=can_warm_microphone,
-                                                                prime=not speech_mic_warm_on_activity)
-                        if speech_mic_warm_on_activity:
-                            return web.Response(status=204, headers={"X-MOSS-Mic-Prepared": "1" if ready else "0"})
-            elif isinstance(body, dict) and set(body) in ({"session"}, {"session", "release"}):
-                key = body["session"]
-                if (not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{32}", key)
-                        or ("release" in body and body["release"] is not True)):
-                    raise ValueError("无效的会话语音预热请求")
-                if body.get("release"):
-                    if hasattr(speech, "release_session"):
-                        await speech.release_session(key, force_stop=False)
-                elif speech_session_warm and hasattr(speech, "prepare_session"):
-                    ready = await speech.prepare_session(key, eligible=can_warm_microphone, prime=True)
-                    return web.Response(status=204, headers={"X-MOSS-Session-Prepared": "1" if ready else "0"})
-                else:
-                    return web.Response(status=204, headers={"X-MOSS-Session-Prepared": "0"})
-            else:
-                raise ValueError("语音进程准备请求只接受空对象、麦克风标识或会话标识")
-            return web.Response(status=204)
-        except (ValueError, UnicodeDecodeError) as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        except (OSError, RuntimeError):
-            return web.json_response({"error": "未能提前启动语音进程"}, status=503)
-
-    async def speak(request):
-        try:
-            body = await request.json()
-            transport = request.transport
-            if not isinstance(body, dict):
-                raise SpeechInputError("需要播报文本")
-            category = body.get("category", "reply")
-            if not isinstance(category, str) or category not in SPEECH_RATES:
-                return web.json_response({"error": "未知播报语气"}, status=400)
-            room_amount = body.get("room_amount", 100)
-            if type(room_amount) is not int or not 0 <= room_amount <= 150:
-                raise SpeechInputError("空间感需为 0 至 150 的整数百分比")
-            room = {"room_amount": room_amount} if room_amount != 100 else {}
-            headers = {"Cache-Control": "no-store", "X-MOSS-Voice": "OmniVoice", "X-MOSS-Delivery": category}
-            def disconnected():
-                return transport is None or transport.is_closing()
-
-            if request.path == "/api/speak-batch":
-                waves, mode = await speech.render_batch(body.get("texts"), disconnected, category=category, **room)
-                multipart = aiohttp.MultipartWriter("form-data")
-                for index, data in enumerate(waves):
-                    part = multipart.append(data, {"Content-Type": "audio/wav"})
-                    part.set_content_disposition("form-data", name=str(index), filename=f"{index}.wav")
-                headers["X-MOSS-Synthesis"] = mode
-                headers["X-MOSS-Batch-Capable"] = "1" if speech.batch_capable else "0"
-                return web.Response(body=multipart, headers=headers)
-            timings = {}
-            binary = await speech.render(body.get("text"), disconnected, category=category,
-                                         cached_only=category == "media" and body.get("prefer_cached") is True,
-                                         timings=timings, **room)
-            headers["Server-Timing"] = ", ".join(f"{name};dur={duration:.1f}" for name, duration in timings.items())
-            headers["X-MOSS-Batch-Capable"] = "1" if speech.batch_capable else "0"
-            if binary is None:
-                headers.update({"Content-Type": "audio/wav", "X-MOSS-Announcement": "short"})
-                return web.FileResponse(ROOT / "static/music-ack.wav", headers=headers)
-            return web.Response(body=binary, content_type="audio/wav",
-                                headers=headers)
-        except (SpeechInputError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        except ConnectionAbortedError:
-            return web.Response(status=204)
-        except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
-            return web.json_response({"error": str(exc) or "本机语音合成超时"}, status=503)
 
     async def action(request):
         transport_owner = None
@@ -929,173 +679,12 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
             return web.json_response({"error": str(exc)}, status=409)
         return state_response(transport_owner=transport_owner, owner_code=owner)
 
-    async def backend_log_stream(request):
-        stream = web.StreamResponse(headers={"Content-Type": "text/event-stream; charset=utf-8",
-                                             "Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-        await stream.prepare(request)
-        ident = request.get("moss_identity") or {}
-        if ident.get("role") and ident.get("role") != "CS":
-            # Prevent leaking host logs/paths/SAG/RSI/HA telemetry to C-operators while keeping 3D canvas EventSource healthy.
-            anon_frame = json.dumps({
-                "time": int(perf_counter() * 1000),
-                "source": "CORE",
-                "text": "LINK · RESTRICTED C-MODE",
-                "level": "info",
-            }, ensure_ascii=False)
-            try:
-                await stream.write(f"data: {anon_frame}\n\n".encode("utf-8"))
-                while not stopped.is_set():
-                    try:
-                        await asyncio.wait_for(stopped.wait(), 15)
-                    except TimeoutError:
-                        await stream.write(b": keep-alive\n\n")
-            except (ConnectionError, aiohttp.ClientConnectionError):
-                pass
-            return stream
-        signal = asyncio.Event()
-        backend_log.bind_loop()
-        backend_log.subscribe(signal)
-        cursor = backend_log.attach(request.headers.get("Last-Event-ID", ""))
-        try:
-            while not stopped.is_set():
-                signal.clear()
-                for cursor, frame in backend_log.pending(cursor):
-                    await stream.write(frame)
-                try:
-                    await asyncio.wait_for(signal.wait(), 15)
-                except TimeoutError:
-                    await stream.write(b": keep-alive\n\n")
-        except (ConnectionError, aiohttp.ClientConnectionError):
-            pass
-        finally:
-            backend_log.unsubscribe(signal)
-        return stream
-
-    async def runtime_log_source(request):
-        return web.json_response(backend_log.source_info(), headers={"Cache-Control": "no-store"})
-
     async def mobile_page(request):
         if fui_public is not None:
             mfile = fui_public / "mobile.html"
             if mfile.is_file():
                 return web.FileResponse(mfile, headers={"Cache-Control": "no-cache"})
         raise web.HTTPNotFound()
-
-    async def runtime_stream(request):
-        referer_path = urlsplit(request.headers.get("Referer", "")).path
-        if request.query.get("mode") == "tail" or (fui_public is not None and referer_path == "/"):
-            return await backend_log_stream(request)
-        ident = request.get("moss_identity") or {}
-        if ident.get("role") and ident.get("role") != "CS":
-            return web.json_response(
-                {"error": "当前为 C 级普通权限，Runtime 日志流仅 CS 管理员可访问。",
-                 "required_role": "CS", "role": ident.get("role", "C")},
-                status=403, headers={"Cache-Control": "no-store"},
-            )
-        stream = web.StreamResponse(headers={"Content-Type": "text/event-stream; charset=utf-8",
-                                             "Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-        await stream.prepare(request)
-        signal = asyncio.Event()
-        cursor = runtime.attach(request.headers.get("Last-Event-ID", ""))
-        runtime_subscribers.add(signal)
-        try:
-            while not stopped.is_set():
-                signal.clear()
-                for cursor, frame in runtime.pending(cursor):
-                    await stream.write(frame)
-                try:
-                    await asyncio.wait_for(signal.wait(), 15)
-                except TimeoutError:
-                    await stream.write(b": keep-alive\n\n")
-        except (ConnectionError, aiohttp.ClientConnectionError):
-            pass
-        finally:
-            runtime.detach()
-            runtime_subscribers.discard(signal)
-        return stream
-
-    async def event_stream(request):
-        stream_owner = _req_owner(request)
-        stream = web.StreamResponse(headers={"Content-Type": "text/event-stream; charset=utf-8",
-                                             "Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-        await stream.prepare(request)
-        signal = asyncio.Event()
-        owner_subs = subscribers_by_owner.setdefault(stream_owner, set())
-        owner_subs.add(signal)
-        is_host = stream_owner == moss.DEFAULT_OWNER
-        moss.pulse.subscribers.add(signal)
-        sent_alert_ids: set[int] = set()
-        wake_notifications = (
-            request.path == "/api/events"
-            and request.query.get("wake") == "1"
-            and is_host
-        )
-        if wake_notifications:
-            wake.pages[signal] = request.transport
-        previous_wake = None
-        last_sent_rev = None
-        auth_check = request.app.get("moss_auth_check")
-        try:
-            while not stopped.is_set():
-                signal.clear()
-                if auth_check:
-                    authed, cur_ident = auth_check(request)
-                    cur_owner = moss.normalize_owner((cur_ident or {}).get("code"))
-                    if not authed or cur_owner != stream_owner:
-                        await stream.write(b"event: auth-required\ndata: {}\n\n")
-                        break
-                offer = wake.offer if wake_notifications else None
-                if offer and not offer.shown.is_set() and offer.ticket != previous_wake:
-                    await stream.write(f"event: wake-offer\ndata: {offer.ticket}\n\n".encode("ascii"))
-                    previous_wake = offer.ticket
-                pending_alerts = moss.pulse.alerts_for(owner_code=stream_owner, active_only=True, limit=5)
-                if not pending_alerts:
-                    pending_alerts = [
-                        al for al in list(moss.pulse.alerts)
-                        if not al.get("dismissed") and al.get("owner_code", moss.DEFAULT_OWNER) == stream_owner
-                    ][-5:]
-                for al in pending_alerts:
-                    aid = int(al.get("id") or 0)
-                    if aid and aid not in sent_alert_ids:
-                        sent_alert_ids.add(aid)
-                        al_json = json.dumps(al, ensure_ascii=False)
-                        await stream.write(f"event: brain-alert\ndata: {al_json}\n\n".encode("utf-8"))
-                revision, payload = payloads.read(owner_code=stream_owner)
-                if revision != last_sent_rev:
-                    last_sent_rev = revision
-                    await stream.write(f"id: {revision}\nevent: state\ndata: ".encode("ascii") + payload + b"\n\n")
-                try:
-                    await asyncio.wait_for(signal.wait(), 15)
-                except TimeoutError:
-                    await stream.write(b": keep-alive\n\n")
-        except (ConnectionError, aiohttp.ClientConnectionError):
-            pass
-        finally:
-            owner_subs.discard(signal)
-            if not owner_subs:
-                subscribers_by_owner.pop(stream_owner, None)
-            moss.pulse.subscribers.discard(signal)
-            wake.pages.pop(signal, None)
-        return stream
-
-    async def file(request):
-        owner = _req_owner(request)
-        name = request.match_info["name"]
-        if Path(name).name != name:
-            raise web.HTTPNotFound()
-        turn_id = Path(name).stem
-        owner_row = moss.db.execute(
-            "SELECT c.owner_code FROM turns t JOIN chats c ON c.id = t.chat_id WHERE t.id=?",
-            (turn_id,),
-        ).fetchone()
-        if owner_row and moss.normalize_owner(owner_row[0]) != owner:
-            raise web.HTTPForbidden()
-        try:
-            content = moss.read_draft(name)
-        except (KeyError, ValueError, FileNotFoundError):
-            raise web.HTTPNotFound()
-        return web.Response(body=content, content_type="text/plain",
-                            charset="utf-8", headers={"X-Content-Type-Options": "nosniff"})
 
     async def shutdown(request):
         if request.remote not in {"127.0.0.1", "::1"}:
@@ -1125,6 +714,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
 
     app = web.Application(middlewares=[local_requests], client_max_size=16 * 1024 * 1024)
     app["moss_voice_service"] = voice
+    app["moss_speech_service"] = speech
     install_runtime_loops(
         app,
         moss,
@@ -1139,39 +729,62 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         last_auto_dream=last_auto_dream,
     )
     app.on_shutdown.append(close_handoffs)
-    app.on_shutdown.append(stop_speech)
-    app.on_cleanup.append(close_voice)
-    app.add_routes([web.get("/", index), web.get("/api/health", health), web.get("/api/state", state),
-                    web.get("/status", status_page), web.get("/status.html", status_page),
-                    web.get("/mobile", mobile_page), web.get("/mobile.html", mobile_page),
-                    web.get("/api/device-status", device_readings),
-                    web.get("/api/runtime-log/stream", backend_log_stream),
-                    web.get("/api/runtime-log/source", runtime_log_source),
-                    web.get("/api/cities", cities), web.post("/api/weather/current", weather_readings),
-                    web.post("/api/context/ocr", ocr), web.post("/api/context/image-question", image_question),
-                    web.post("/api/context/jev-handoff", jev_handoff),
-                    web.post("/api/timer-dismiss", timer_dismiss),
-                    web.post("/api/timer-notification", timer_notification),
-                    web.get("/api/notes", notes), web.post("/api/notes", notes),
-                    web.post(r"/api/notes/{note_id:[0-9]{1,19}}", notes),
-                    web.get("/api/events", event_stream), web.post("/api/shutdown", shutdown),
-                    web.post(r"/api/wake/{wake_action:activate|status|claim|shown}", wake.handle),
-                    web.get("/api/models", models), web.get("/api/personality", personality_endpoint),
-                    web.post("/api/personality", personality_endpoint), web.post("/api/prepare-voice", prepare_voice),
-                    web.post("/api/transcribe", transcribe),
-                    web.post("/api/transcribe/stream/start", transcribe_stream_start),
-                    web.post("/api/transcribe/stream/chunk", transcribe_stream_chunk),
-                    web.post("/api/transcribe/stream/commit", transcribe_stream_commit),
-                    web.post("/api/transcribe/stream/reset", transcribe_stream_reset),
-                    web.post("/api/transcribe/turn-check", transcribe_turn_check),
-                    web.post("/api/speak", speak),
-                    web.post("/api/speak-batch", speak), web.post("/api/prepare-speech", prepare_speech),
-                    web.post("/api/{verb:message|approve|cancel|remember|forget|new-chat|switch-chat|select-model|select-personality|media-select|media-event|transport-result}", action),
-                    web.get("/drafts/{name}", file), web.get("/media/{media_id}", moss.media.stream),
-                    web.get("/conversation", index), web.get("/conversation/runtime-log", runtime_stream),
-                    web.get("/conversation-assets/moss-view.js", model_view),
-                    web.static("/conversation-assets", ROOT / "static/conversation-assets"),
-                    web.static("/static", ROOT / "static")])
+    app.add_routes([
+        web.get("/", index),
+        web.get("/status", status_page),
+        web.get("/status.html", status_page),
+        web.get("/mobile", mobile_page),
+        web.get("/mobile.html", mobile_page),
+        web.post("/api/context/image-question", image_question),
+        web.post("/api/context/jev-handoff", jev_handoff),
+        web.post("/api/timer-dismiss", timer_dismiss),
+        web.post("/api/timer-notification", timer_notification),
+        web.post("/api/shutdown", shutdown),
+        web.post(r"/api/wake/{wake_action:activate|status|claim|shown}", wake.handle),
+        web.get("/api/personality", personality_endpoint),
+        web.post("/api/personality", personality_endpoint),
+        web.post("/api/{verb:message|approve|cancel|remember|forget|new-chat|switch-chat|select-model|select-personality|media-select|media-event|transport-result}", action),
+        web.get("/media/{media_id}", moss.media.stream),
+        web.get("/conversation", index),
+        web.get("/conversation-assets/moss-view.js", model_view),
+        web.static("/conversation-assets", ROOT / "static/conversation-assets"),
+        web.static("/static", ROOT / "static"),
+    ])
+    install_voice_routes(
+        app,
+        voice=voice,
+        speech=speech,
+        read_json_dict=_read_json_dict,
+        speech_prepare=speech_prepare,
+        speech_mic_warm=speech_mic_warm,
+        speech_mic_warm_on_activity=speech_mic_warm_on_activity,
+        speech_session_warm=speech_session_warm,
+        can_warm_microphone=can_warm_microphone,
+        root_dir=ROOT,
+    )
+    install_console_routes(
+        app,
+        moss,
+        stopped,
+        local_engine=local_engine,
+        qwen_backend=qwen_backend,
+        vulkan_device=vulkan_device,
+        allow_cpu=allow_cpu,
+        speech_standby_seconds=speech_standby_seconds,
+        speech_session_warm=speech_session_warm,
+        speech=speech,
+        device_status=device_status,
+        current_weather=current_weather,
+        backend_log=backend_log,
+        runtime=runtime,
+        runtime_subscribers=runtime_subscribers,
+        subscribers_by_owner=subscribers_by_owner,
+        wake=wake,
+        payloads=payloads,
+        req_owner=_req_owner,
+        state_response=state_response,
+        fui_public=fui_public,
+    )
     install_chat_attachment_routes(
         app,
         moss,

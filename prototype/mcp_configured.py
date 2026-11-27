@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 import hashlib
@@ -8,6 +9,7 @@ import re
 import sys
 from typing import Literal
 import unicodedata
+import weakref
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -18,6 +20,7 @@ from mcp_stdio import ROOT, connect_stdio, connect_streamable_http, validate_mcp
 
 MCP_DATA = ContextVar("mcp_data", default=None)
 NAME = r"[\w\-.]{1,48}"
+TOOL_ALIAS = r"[^\x00-\x1f\x7f]{1,64}"
 HELP = "可以说“列出 MCP 服务”“查看 MCP 时钟的工具”，或“用 MCP 时钟调用 当前时间”。"
 MODEL_INTENT_PROMPT = (
     "判断用户的这一次查询对应哪个已列出的本机只读操作。每个选项只支持示例中的同一操作和范围。"
@@ -248,23 +251,136 @@ async def readonly_tools(session, names, *, read_only_only=True):
     raise ValueError("MCP 工具列表页数超出限制")
 
 
+_TOOL_DISCOVERY_CACHE: dict[tuple[str, int, str], tuple[float, list[dict]]] = {}
+
+
+class _LoopSlotLimiter:
+    """Zero-cycle async slot limiter that holds no strong loop reference when idle."""
+
+    def __init__(self, limit: int = 4):
+        self._avail = int(limit)
+        self._waiters: deque[asyncio.Future] = deque()
+
+    async def acquire(self) -> None:
+        if self._avail > 0 and not self._waiters:
+            self._avail -= 1
+            return
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self._waiters.append(fut)
+        try:
+            await fut
+        except BaseException:
+            try:
+                self._waiters.remove(fut)
+            except ValueError:
+                if fut.done() and not fut.cancelled():
+                    self.release()
+            raise
+
+    def release(self) -> None:
+        while self._waiters:
+            fut = self._waiters.popleft()
+            if not fut.done():
+                fut.set_result(None)
+                return
+        self._avail += 1
+
+    async def __aenter__(self):
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        self.release()
+
+
+_HTTP_MCP_SEMAPHORES: dict[int, tuple[weakref.ref[asyncio.AbstractEventLoop], dict[str, _LoopSlotLimiter]]] = {}
+
+
+def _server_config_mtime() -> int:
+    folder = MCP_DATA.get()
+    if folder is None:
+        return 0
+    try:
+        return int((Path(folder).resolve() / "mcp-servers.json").stat().st_mtime_ns)
+    except OSError:
+        return 0
+
+
+def invalidate_tools_cache(server_name: str | None = None) -> None:
+    if server_name is None:
+        _TOOL_DISCOVERY_CACHE.clear()
+        return
+    for k in [key for key in _TOOL_DISCOVERY_CACHE if key[2] == server_name]:
+        _TOOL_DISCOVERY_CACHE.pop(k, None)
+
+
+def _http_lock_for(url: str) -> _LoopSlotLimiter:
+    key = str(url or "").strip()
+    loop = asyncio.get_running_loop()
+    for lid, (lref, _) in list(_HTTP_MCP_SEMAPHORES.items()):
+        dead_loop = lref()
+        if dead_loop is None or dead_loop.is_closed():
+            _HTTP_MCP_SEMAPHORES.pop(lid, None)
+    loop_id = id(loop)
+    entry = _HTTP_MCP_SEMAPHORES.get(loop_id)
+    if entry is None or entry[0]() is not loop:
+        by_url: dict[str, _LoopSlotLimiter] = {}
+        _HTTP_MCP_SEMAPHORES[loop_id] = (weakref.ref(loop), by_url)
+        try:
+            weakref.finalize(loop, _HTTP_MCP_SEMAPHORES.pop, loop_id, None)
+        except TypeError:
+            pass
+    else:
+        by_url = entry[1]
+    sem = by_url.get(key)
+    if sem is None:
+        sem = _LoopSlotLimiter(4)
+        by_url[key] = sem
+    return sem
+
+
+async def cached_server_tools(name: str, *, ttl_seconds: float = 180.0, force_refresh: bool = False) -> list[dict]:
+    """Return cached allowed tool metadata for a configured MCP server, invalidated on config mtime change."""
+    raw_dir = MCP_DATA.get()
+    folder = str(Path(raw_dir).resolve()) if raw_dir is not None else ""
+    mtime = _server_config_mtime()
+    ckey = (folder, mtime, name)
+    loop = asyncio.get_running_loop()
+    now_m = loop.time()
+    if not force_refresh:
+        hit = _TOOL_DISCOVERY_CACHE.get(ckey)
+        if hit and now_m - hit[0] <= ttl_seconds:
+            return hit[1]
+    res = await probe_server(name)
+    tools_info = list(res.get("tools") or ())
+    if _server_config_mtime() == mtime:
+        _TOOL_DISCOVERY_CACHE[ckey] = (loop.time(), tools_info)
+        if len(_TOOL_DISCOVERY_CACHE) > 32:
+            oldest = min(_TOOL_DISCOVERY_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _TOOL_DISCOVERY_CACHE.pop(oldest, None)
+    return tools_info
+
+
 @asynccontextmanager
 async def open_server_session(name, settings):
+    elicit_timeout = max(float(settings.timeout_seconds), 45.0) if settings.elicitation_mode == "prompt" else float(settings.timeout_seconds)
     elicit_cb = make_elicitation_callback(
         name,
         mode=settings.elicitation_mode,
-        timeout=max(float(settings.timeout_seconds), 20.0),
+        timeout=elicit_timeout,
     )
     if settings.transport == "streamable_http":
-        async with connect_streamable_http(
-            settings.url,
-            headers=settings.headers,
-            timeout=settings.timeout_seconds,
-            expected_name=settings.server_name,
-            allow_remote=bool(settings.allow_remote),
-            elicitation_callback=elicit_cb,
-        ) as session:
-            yield session
+        async with _http_lock_for(settings.url or ""):
+            async with connect_streamable_http(
+                settings.url,
+                headers=settings.headers,
+                timeout=settings.timeout_seconds,
+                expected_name=settings.server_name,
+                allow_remote=bool(settings.allow_remote),
+                elicitation_callback=elicit_cb,
+            ) as session:
+                yield session
         return
     command = local_path(sys.executable if settings.command == "project-python" else settings.command)
     cwd = local_path(settings.cwd) if settings.cwd else ROOT
@@ -310,13 +426,14 @@ def upsert_server(name: str, raw: dict):
     if not isinstance(name, str) or not re.fullmatch(NAME, name):
         raise ValueError("MCP 服务名无效")
     settings = ServerSettings.model_validate(raw)
-    if any(not re.fullmatch(NAME, key) or not re.fullmatch(NAME, alias) for key, alias in settings.tools.items()):
+    if any(not re.fullmatch(NAME, key) or not str(alias or "").strip() or not re.fullmatch(TOOL_ALIAS, str(alias).strip()) for key, alias in settings.tools.items()):
         raise ValueError("MCP 工具名称无效")
     servers = read_servers()
     if name not in servers and len(servers) >= 16:
         raise ValueError("最多配置 16 个 MCP 服务")
     servers[name] = settings.model_dump(exclude_none=True)
     _write_servers(servers)
+    invalidate_tools_cache(name)
     return public_servers()
 
 
@@ -326,6 +443,7 @@ def delete_server(name: str) -> bool:
         return False
     servers.pop(name, None)
     _write_servers(servers)
+    invalidate_tools_cache(name)
     return True
 
 
@@ -445,7 +563,7 @@ async def run_server(name, raw, intent, metadata=None):
     mode = intent["mode"]
     try:
         settings = ServerSettings.model_validate(raw)
-        if any(not re.fullmatch(NAME, key) or not re.fullmatch(NAME, alias) for key, alias in settings.tools.items()):
+        if any(not re.fullmatch(NAME, key) or not str(alias or "").strip() or not re.fullmatch(TOOL_ALIAS, str(alias).strip()) for key, alias in settings.tools.items()):
             raise ValueError("MCP 工具名称无效")
         if settings.transport == "stdio":
             command = local_path(sys.executable if settings.command == "project-python" else settings.command)
@@ -493,6 +611,10 @@ async def run_server(name, raw, intent, metadata=None):
         if not result.isError and metadata is not None:
             metadata["mcp_receipt"] = receipt_key(name, tool, args)
         return content if intent.get("natural") else f"MCP {name} · {settings.tools[tool]}\n{content}"
+    except asyncio.CancelledError:
+        if registry is not None and task_id is not None:
+            registry.finish(task_id, status="cancelled", message="任务已取消")
+        raise
     except TimeoutError:
         if registry is not None and task_id is not None:
             registry.finish(task_id, status="timeout", message="到达调用时限")

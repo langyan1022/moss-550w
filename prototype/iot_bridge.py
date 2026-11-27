@@ -19,17 +19,64 @@ from __future__ import annotations
 import asyncio
 import copy
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import json
 import re
+import secrets
+import socket
 import sqlite3
+import threading
 from time import time
 from urllib.parse import urlsplit
 
 import aiohttp
 
+from mcp_stdio import aresolve_mcp_http_target, avalidate_mcp_http_url, validate_mcp_http_url
 from secret_store import protect_secret, unprotect_secret
 
+
+class _PinnedAiohttpResolver(aiohttp.abc.AbstractResolver):
+    """Pin one already-validated IP inside aiohttp to defeat DNS-rebinding TOCTOU."""
+
+    def __init__(self, expected_host: str, resolved_ip: str):
+        self._expected = (expected_host or "").strip("[]").lower().rstrip(".")
+        self._resolved_ip = resolved_ip
+
+    async def resolve(self, host: str, port: int = 0, family: int = socket.AF_UNSPEC):
+        cand = (host or "").strip("[]").lower().rstrip(".")
+        if cand != self._expected:
+            raise OSError(f"Refusing unpinned DNS resolution for {host}")
+        addr_family = socket.AF_INET6 if ":" in self._resolved_ip else socket.AF_INET
+        return [{
+            "hostname": host,
+            "host": self._resolved_ip,
+            "port": port,
+            "family": addr_family,
+            "proto": socket.IPPROTO_TCP,
+            "flags": socket.AI_NUMERICHOST,
+        }]
+
+    async def close(self) -> None:
+        return None
+
+
+async def _open_pinned_ha_session(url: str, *, total_timeout: float = 5.0) -> tuple[str, aiohttp.ClientSession]:
+    clean_url, host, pinned_ip = await aresolve_mcp_http_target(url, allow_remote=False, require_resolved=True)
+    connector = (
+        aiohttp.TCPConnector(resolver=_PinnedAiohttpResolver(host, pinned_ip))
+        if pinned_ip and host.lower() != pinned_ip.lower()
+        else None
+    )
+    session = aiohttp.ClientSession(
+        connector=connector,
+        timeout=aiohttp.ClientTimeout(total=total_timeout),
+        trust_env=False,
+    )
+    return clean_url, session
+
 _IOT_TOKEN_ENTROPY = "MOSS-550W\0iot\0ha_token"
+_IOT_HW_TOKEN_ENTROPY = "MOSS-550W\0iot\0hw_token"
 
 
 SAFE_HA_DOMAINS = (
@@ -42,11 +89,13 @@ DEFAULT_IOT_CONFIG = {
     "ha_mode": "dry_run",          # "dry_run" | "live"
     "ha_url": "",                  # e.g. "http://homeassistant.local:8123"
     "ha_token": "",                # Long-Lived Access Token (never leaked in full to UI)
+    "ha_token_origin": "",         # Bound origin tuple scheme://host:port for ha_token
     "ha_mcp_path": "/mcp_server/sse",  # Native Home Assistant MCP endpoint path
     "ha_allowed_domains": list(SAFE_HA_DOMAINS),
     "hw_enabled": True,
     "hw_device_name": "MOSS-550W-PHYSICAL-01",
     "hw_webhook_url": "",          # Optional ESP32/Pi HTTP endpoint e.g. "http://192.168.1.50/moss/frame"
+    "hw_token": "",                # Device Bearer/HMAC secret for /api/hardware/moss/*
     "hw_protocol_version": "moss-hw-v2",
     "satellite_room": "study",
 }
@@ -75,23 +124,36 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _validate_local_or_lan_url(url: str) -> str:
+def _origin_key(url: str) -> tuple[str, str, int] | None:
+    parts = urlsplit(str(url or "").strip())
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        return None
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    return (parts.scheme.lower(), parts.hostname.lower(), int(port))
+
+
+def _origin_str(url: str) -> str:
+    key = _origin_key(url)
+    return f"{key[0]}://{key[1]}:{key[2]}" if key is not None else ""
+
+
+def _validate_local_or_lan_url(url: str, *, require_resolved: bool = True) -> str:
     clean = str(url or "").strip().rstrip("/")
     if not clean:
         return ""
-    parts = urlsplit(clean)
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
-        raise ValueError("地址必须是合法的 http:// 或 https:// URL。")
-    return clean
+    return validate_mcp_http_url(clean, allow_remote=False, require_resolved=require_resolved).rstrip("/")
 
 
 class IoTAndHardwareBridge:
     """Unified Home Assistant + Physical 550W Embodiment Bridge."""
 
-    def __init__(self, db: sqlite3.Connection, *, on_log=None, on_alert=None):
+    def __init__(self, db: sqlite3.Connection, *, db_lock: threading.RLock | None = None, on_log=None, on_alert=None):
         self.db = db
+        self._db_lock = db_lock or threading.RLock()
         self.on_log = on_log
         self.on_alert = on_alert
+        self._hw_nonce_lock = threading.Lock()
+        self._seen_hw_nonces: dict[str, int] = {}
         self._init_schema()
         self.config = self._load_config()
         self._demo_states = {e["entity_id"]: json.loads(json.dumps(e)) for e in DEMO_HA_ENTITIES}
@@ -129,7 +191,7 @@ class IoTAndHardwareBridge:
         }
 
     def _init_schema(self):
-        with self.db:
+        with self._db_lock, self.db:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS iot_bridge_config (
                     id INTEGER PRIMARY KEY CHECK(id=1),
@@ -146,7 +208,8 @@ class IoTAndHardwareBridge:
             """)
 
     def _load_config(self) -> dict:
-        row = self.db.execute("SELECT doc FROM iot_bridge_config WHERE id=1").fetchone()
+        with self._db_lock:
+            row = self.db.execute("SELECT doc FROM iot_bridge_config WHERE id=1").fetchone()
         if row:
             try:
                 saved = json.loads(row[0])
@@ -156,10 +219,43 @@ class IoTAndHardwareBridge:
                     if tok_enc:
                         merged["ha_token"] = unprotect_secret(tok_enc, entropy=_IOT_TOKEN_ENTROPY)
                     merged.pop("ha_token_enc", None)
+                    if merged.get("ha_token") and merged.get("ha_url") and not merged.get("ha_token_origin"):
+                        merged["ha_token_origin"] = _origin_str(merged["ha_url"])
+                    hw_enc = str(saved.get("hw_token_enc") or "")
+                    if hw_enc:
+                        merged["hw_token"] = unprotect_secret(hw_enc, entropy=_IOT_HW_TOKEN_ENTROPY)
+                    merged.pop("hw_token_enc", None)
+                    if not merged.get("hw_token"):
+                        merged["hw_token"] = secrets.token_urlsafe(24)
                     return merged
             except json.JSONDecodeError:
                 pass
-        return dict(DEFAULT_IOT_CONFIG)
+        cfg = dict(DEFAULT_IOT_CONFIG)
+        cfg["hw_token"] = secrets.token_urlsafe(24)
+        self._persist_config(cfg)
+        return cfg
+
+    def _persist_config(self, cfg: dict) -> None:
+        to_persist = dict(cfg)
+        raw_tok = str(to_persist.pop("ha_token", "") or "")
+        to_persist["ha_token"] = ""
+        to_persist["ha_token_enc"] = (
+            protect_secret(raw_tok, entropy=_IOT_TOKEN_ENTROPY, description="MOSS-IoT")
+            if raw_tok
+            else ""
+        )
+        raw_hw = str(to_persist.pop("hw_token", "") or "")
+        to_persist["hw_token"] = ""
+        to_persist["hw_token_enc"] = (
+            protect_secret(raw_hw, entropy=_IOT_HW_TOKEN_ENTROPY, description="MOSS-HW-Token")
+            if raw_hw
+            else ""
+        )
+        with self._db_lock, self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO iot_bridge_config(id, doc) VALUES (1, ?)",
+                (json.dumps(to_persist, ensure_ascii=False),),
+            )
 
     def _log(self, text: str, source: str = "IOT", level: str = "info"):
         if self.on_log is not None:
@@ -169,7 +265,7 @@ class IoTAndHardwareBridge:
                 pass
 
     def _record_action(self, target: str, action: str, detail: str, ok: bool = True):
-        with self.db:
+        with self._db_lock, self.db:
             self.db.execute(
                 "INSERT INTO iot_action_log(target, action, detail, ok, created_at) VALUES (?, ?, ?, ?, ?)",
                 (target[:40], action[:80], detail[:240], 1 if ok else 0, _now_iso()),
@@ -177,10 +273,62 @@ class IoTAndHardwareBridge:
 
     def public_config(self) -> dict:
         cfg = dict(self.config)
+        cfg.pop("ha_token_origin", None)
         tok = cfg.pop("ha_token", "")
         cfg["ha_token_configured"] = bool(tok)
         cfg["ha_token_hint"] = f"***{tok[-4:]}" if len(tok) >= 8 else ("***" if tok else "")
+        hwt = cfg.pop("hw_token", "")
+        cfg["hw_token_configured"] = bool(hwt)
+        cfg["hw_token_hint"] = f"***{hwt[-4:]}" if len(hwt) >= 8 else ("***" if hwt else "")
         return cfg
+
+    def rotate_hw_token(self) -> dict:
+        """Rotate the dedicated ESP32/Pi hardware device secret and persist it with DPAPI."""
+        self.config["hw_token"] = secrets.token_urlsafe(24)
+        self._persist_config(self.config)
+        self._log("Rotated ESP32/HW device token", source="HW550W", level="ok")
+        return {"hw_token": self.config["hw_token"], "hint": self.public_config()["hw_token_hint"]}
+
+    def verify_hw_request(self, headers, *, method: str = "GET", path: str = "", body: bytes = b"") -> bool:
+        """Authenticate physical 550W hardware nodes via Bearer token or replay-guarded HMAC-SHA256."""
+        if not self.config.get("hw_enabled", True):
+            return False
+        secret = str(self.config.get("hw_token") or "")
+        if len(secret) < 16:
+            return False
+        secret_b = secret.encode("utf-8")
+        raw_hdr = str(headers.get("X-MOSS-HW-Token") or "").strip()
+        auth_hdr = str(headers.get("Authorization") or "").strip()
+        if not raw_hdr and auth_hdr.lower().startswith("bearer "):
+            raw_hdr = auth_hdr[7:].strip()
+        if raw_hdr and hmac.compare_digest(raw_hdr.encode("utf-8"), secret_b):
+            return True
+        sig = str(headers.get("X-MOSS-HW-Sig") or "").strip().lower()
+        ts_raw = str(headers.get("X-MOSS-HW-Ts") or "").strip()
+        nonce = str(headers.get("X-MOSS-HW-Nonce") or "").strip()
+        if sig and ts_raw and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", nonce) and re.fullmatch(r"[0-9a-f]{64}", sig):
+            try:
+                ts_val = int(ts_raw)
+                now_s = int(time())
+                if abs(now_s - ts_val) <= 60:
+                    body_sha = hashlib.sha256(body or b"").hexdigest()
+                    canonical = f"{str(method or 'GET').upper()}:{path}:{ts_raw}:{nonce}:{body_sha}"
+                    expected = hmac.new(secret_b, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+                    if hmac.compare_digest(sig.encode("utf-8"), expected.encode("utf-8")):
+                        with self._hw_nonce_lock:
+                            expired = [k for k, exp in self._seen_hw_nonces.items() if exp < now_s]
+                            for k in expired:
+                                del self._seen_hw_nonces[k]
+                            if nonce in self._seen_hw_nonces:
+                                return False
+                            self._seen_hw_nonces[nonce] = max(now_s, ts_val) + 65
+                            while len(self._seen_hw_nonces) > 2048:
+                                oldest = next(iter(self._seen_hw_nonces))
+                                del self._seen_hw_nonces[oldest]
+                        return True
+            except (ValueError, TypeError):
+                pass
+        return False
 
     def update_config(self, patch: dict) -> dict:
         merged = dict(self.config)
@@ -188,26 +336,29 @@ class IoTAndHardwareBridge:
             merged["ha_enabled"] = bool(patch["ha_enabled"])
         if "ha_mode" in patch and patch["ha_mode"] in {"dry_run", "live"}:
             merged["ha_mode"] = patch["ha_mode"]
-        prev_url = self.config.get("ha_url", "")
+        prev_token_origin = str(self.config.get("ha_token_origin") or "")
+        if not prev_token_origin and self.config.get("ha_token") and self.config.get("ha_url"):
+            prev_token_origin = _origin_str(self.config["ha_url"])
         if "ha_url" in patch:
-            merged["ha_url"] = _validate_local_or_lan_url(patch["ha_url"])
-        url_changed = bool(
-            merged["ha_url"] and prev_url
-            and (urlsplit(merged["ha_url"]).scheme, urlsplit(merged["ha_url"]).netloc)
-            != (urlsplit(prev_url).scheme, urlsplit(prev_url).netloc)
-        )
+            merged["ha_url"] = _validate_local_or_lan_url(patch["ha_url"], require_resolved=False)
+        new_origin = _origin_str(merged.get("ha_url", ""))
         if patch.get("clear_ha_token") is True:
             merged["ha_token"] = ""
+            merged["ha_token_origin"] = ""
         elif "ha_token" in patch and isinstance(patch["ha_token"], str) and patch["ha_token"].strip():
             merged["ha_token"] = patch["ha_token"].strip()
-        elif url_changed:
+            merged["ha_token_origin"] = new_origin
+        elif prev_token_origin and new_origin and new_origin != prev_token_origin:
             merged["ha_token"] = ""
+            merged["ha_token_origin"] = ""
+        else:
+            merged["ha_token_origin"] = prev_token_origin or new_origin
         if "hw_enabled" in patch:
             merged["hw_enabled"] = bool(patch["hw_enabled"])
         if "hw_device_name" in patch and isinstance(patch["hw_device_name"], str):
             merged["hw_device_name"] = patch["hw_device_name"].strip()[:48] or "MOSS-550W-PHYSICAL-01"
         if "hw_webhook_url" in patch:
-            merged["hw_webhook_url"] = _validate_local_or_lan_url(patch["hw_webhook_url"])
+            merged["hw_webhook_url"] = _validate_local_or_lan_url(patch["hw_webhook_url"], require_resolved=False)
         if "ha_mcp_path" in patch and isinstance(patch["ha_mcp_path"], str):
             p = patch["ha_mcp_path"].strip()
             if p and not p.startswith("/"):
@@ -215,21 +366,11 @@ class IoTAndHardwareBridge:
             merged["ha_mcp_path"] = (p or "/mcp_server/sse")[:128]
         if "satellite_room" in patch and isinstance(patch["satellite_room"], str):
             merged["satellite_room"] = patch["satellite_room"].strip()[:32] or "study"
+        if patch.get("rotate_hw_token") is True or not merged.get("hw_token"):
+            merged["hw_token"] = secrets.token_urlsafe(24)
 
         self.config = merged
-        to_persist = dict(merged)
-        raw_tok = str(to_persist.pop("ha_token", "") or "")
-        to_persist["ha_token"] = ""
-        to_persist["ha_token_enc"] = (
-            protect_secret(raw_tok, entropy=_IOT_TOKEN_ENTROPY, description="MOSS-IoT")
-            if raw_tok
-            else ""
-        )
-        with self.db:
-            self.db.execute(
-                "INSERT OR REPLACE INTO iot_bridge_config(id, doc) VALUES (1, ?)",
-                (json.dumps(to_persist, ensure_ascii=False),),
-            )
+        self._persist_config(merged)
         self._log(
             f"IoT config updated: HA={merged['ha_mode']}/{'on' if merged['ha_enabled'] else 'off'} HW={'on' if merged['hw_enabled'] else 'off'}",
             source="IOT",
@@ -247,9 +388,10 @@ class IoTAndHardwareBridge:
     async def ha_list_entities(self, domain: str = "") -> dict:
         dom = str(domain or "").strip().lower()
         if self.config["ha_mode"] == "live" and self.config["ha_enabled"] and self.config["ha_url"] and self.config["ha_token"]:
-            url = f"{self.config['ha_url']}/api/states"
             try:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5), trust_env=False) as http:
+                base_url, http = await _open_pinned_ha_session(self.config["ha_url"], total_timeout=5.0)
+                url = f"{base_url.rstrip('/')}/api/states"
+                async with http:
                     async with http.get(url, headers=self._ha_headers(), allow_redirects=False) as resp:
                         if resp.status != 200:
                             raise ValueError(f"Home Assistant 返回 HTTP {resp.status}")
@@ -298,9 +440,10 @@ class IoTAndHardwareBridge:
         payload = {**(data or {}), "entity_id": eid}
 
         if self.config["ha_mode"] == "live" and self.config["ha_enabled"] and self.config["ha_url"] and self.config["ha_token"]:
-            url = f"{self.config['ha_url']}/api/services/{domain}/{svc}"
             try:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6), trust_env=False) as http:
+                base_url, http = await _open_pinned_ha_session(self.config["ha_url"], total_timeout=6.0)
+                url = f"{base_url.rstrip('/')}/api/services/{domain}/{svc}"
+                async with http:
                     async with http.post(url, headers=self._ha_headers(), json=payload, allow_redirects=False) as resp:
                         if resp.status not in (200, 201):
                             text = await resp.text()
@@ -393,11 +536,11 @@ class IoTAndHardwareBridge:
 
     async def _post_webhook(self, frame: dict):
         try:
-            url = str(self.config.get("hw_webhook_url") or "").strip()
-            parsed = urlsplit(url)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
+            raw_url = str(self.config.get("hw_webhook_url") or "").strip()
+            if not raw_url:
                 return
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2.5), trust_env=False) as http:
+            url, http = await _open_pinned_ha_session(raw_url, total_timeout=2.5)
+            async with http:
                 await http.post(url, json=frame, allow_redirects=False)
         except Exception:
             pass
@@ -447,18 +590,121 @@ class IoTAndHardwareBridge:
         from mcp_stdio import connect_streamable_http
 
         try:
+            clean_target = await avalidate_mcp_http_url(target_url, allow_remote=False, require_resolved=True)
+            ha_origin = _origin_key(self.config.get("ha_url", ""))
+            send_token = bool(
+                self.config.get("ha_token")
+                and ha_origin is not None
+                and _origin_key(clean_target) == ha_origin
+            )
             async with connect_streamable_http(
-                target_url,
-                headers={"Authorization": f"Bearer {self.config['ha_token']}"} if self.config.get("ha_token") else None,
+                clean_target,
+                headers={"Authorization": f"Bearer {self.config['ha_token']}"} if send_token else None,
                 timeout=12.0,
             ) as session:
-                listed = await session.list_tools()
-                tools = [{"name": t.name, "description": (t.description or "")[:160]} for t in listed.tools]
-            self._record_action("ha:mcp_discover", target_url, f"tools={len(tools)}", ok=True)
-            return {"ok": True, "mode": "live", "mcp_url": target_url, "tools": tools}
+                all_tools = await self._list_ha_mcp_tools(session)
+                tools = [{"name": t.name, "description": (t.description or "")[:160]} for t in all_tools]
+            self._record_action("ha:mcp_discover", clean_target, f"tools={len(tools)}", ok=True)
+            return {"ok": True, "mode": "live", "mcp_url": clean_target, "tools": tools}
         except Exception as exc:
             self._record_action("ha:mcp_discover", target_url, str(exc), ok=False)
             return {"ok": False, "mode": "live_error", "mcp_url": target_url, "error": str(exc), "tools": []}
+
+    def _check_ha_mcp_domain_guard(self, args: dict) -> None:
+        allowed = set(self.config.get("ha_allowed_domains") or SAFE_HA_DOMAINS)
+
+        def _check_source(src: dict) -> None:
+            for eid_key in ("entity_id", "entity_ids"):
+                raw_eid = src.get(eid_key)
+                eids = raw_eid if isinstance(raw_eid, (list, tuple)) else ([raw_eid] if isinstance(raw_eid, str) else [])
+                for item in eids:
+                    text = str(item or "").strip().lower()
+                    if "." in text:
+                        dom = text.split(".", 1)[0]
+                        if dom not in allowed:
+                            raise ValueError(f"安全策略禁止通过 HA MCP 控制域 `{dom}`。")
+            for dom_key in ("domain", "domains"):
+                raw_dom = src.get(dom_key)
+                doms = raw_dom if isinstance(raw_dom, (list, tuple)) else ([raw_dom] if isinstance(raw_dom, str) else [])
+                for d in doms:
+                    dom = str(d or "").strip().lower()
+                    if dom and dom not in allowed:
+                        raise ValueError(f"安全策略禁止通过 HA MCP 控制域 `{dom}`。")
+
+        _check_source(args)
+        if isinstance(args.get("target"), dict):
+            _check_source(args["target"])
+
+    async def _list_ha_mcp_tools(self, session) -> list:
+        all_tools = []
+        cursor = None
+        for _ in range(16):
+            listed = await session.list_tools(cursor=cursor)
+            all_tools.extend(getattr(listed, "tools", ()) or ())
+            cursor = getattr(listed, "nextCursor", None)
+            if cursor is None:
+                return all_tools
+        raise ValueError("Home Assistant MCP 工具分页超出安全上限")
+
+    async def ha_mcp_call_tool(self, tool_name: str, arguments: dict | None = None, *, mcp_url: str = "") -> dict:
+        """Execute a curated Home Assistant native MCP tool with SSRF, domain allowlist, and destructiveHint guard."""
+        name = str(tool_name or "").strip()
+        if not name:
+            raise ValueError("需要指定 Home Assistant MCP 工具名 tool")
+        args = arguments if isinstance(arguments, dict) else {}
+        self._check_ha_mcp_domain_guard(args)
+        if not (self.config.get("ha_enabled") and self.config.get("ha_mode") == "live" and self.config.get("ha_url") and self.config.get("ha_token")):
+            if name in {"HassTurnOn", "HassTurnOff"}:
+                svc = "turn_on" if name == "HassTurnOn" else "turn_off"
+                raw_eid = args.get("entity_id")
+                if not raw_eid and isinstance(args.get("entity_ids"), list) and args["entity_ids"]:
+                    raw_eid = args["entity_ids"][0]
+                if not raw_eid and isinstance(args.get("target"), dict):
+                    raw_eid = args["target"].get("entity_id") or (
+                        args["target"]["entity_ids"][0]
+                        if isinstance(args["target"].get("entity_ids"), list) and args["target"]["entity_ids"]
+                        else ""
+                    )
+                eid = str(raw_eid[0] if isinstance(raw_eid, list) and raw_eid else raw_eid or "")
+                area = str(args.get("area") or args.get("name") or "")
+                if not eid and area:
+                    for cand_id, st in self._demo_states.items():
+                        fname = (st.get("attributes") or {}).get("friendly_name", "")
+                        if area in fname or area.lower() in cand_id:
+                            eid = cand_id
+                            break
+                if eid:
+                    res = await self.ha_call_service(eid, svc, {})
+                    return {"ok": True, "mode": "dry_run", "tool": name, "text": f"HA dry_run 已执行 {name} -> {res['entity_id']}"}
+            if name == "GetLiveContext":
+                listed = await self.ha_list_entities("")
+                return {"ok": True, "mode": "dry_run", "tool": name, "entities": listed.get("entities", [])}
+            return {"ok": True, "mode": "dry_run", "tool": name, "text": f"HA dry_run 演练：工具 `{name}` 参数 {json.dumps(args, ensure_ascii=False)}"}
+
+        target_url = str(mcp_url or "").strip() or (
+            self.config["ha_url"].rstrip("/") + str(self.config.get("ha_mcp_path") or "/mcp_server/sse")
+        )
+        clean_target = await avalidate_mcp_http_url(target_url, allow_remote=False, require_resolved=True)
+        ha_origin = _origin_key(self.config.get("ha_url", ""))
+        send_token = bool(ha_origin is not None and _origin_key(clean_target) == ha_origin)
+        from mcp_configured import result_text
+        from mcp_stdio import connect_streamable_http
+
+        async with connect_streamable_http(
+            clean_target,
+            headers={"Authorization": f"Bearer {self.config['ha_token']}"} if send_token else None,
+            timeout=15.0,
+        ) as session:
+            all_tools = await self._list_ha_mcp_tools(session)
+            spec = next((item for item in all_tools if item.name == name), None)
+            if spec is None:
+                raise ValueError(f"Home Assistant MCP 服务未声明工具 `{name}`。")
+            if getattr(getattr(spec, "annotations", None), "destructiveHint", False):
+                raise ValueError(f"安全策略禁止执行破坏性 HA MCP 工具 `{name}`。")
+            res = await session.call_tool(name, args)
+        txt = result_text(res, natural=True)
+        self._record_action("ha:mcp_call", name, txt[:180], ok=not res.isError)
+        return {"ok": not res.isError, "mode": "live", "tool": name, "text": txt}
 
     def record_satellite_audio(self, *, room: str = "", transcript: str = "", vad_active: bool = False) -> dict:
         sat = self.hw_state.setdefault("satellite", {})
@@ -475,12 +721,13 @@ class IoTAndHardwareBridge:
         return dict(sat)
 
     def status_snapshot(self) -> dict:
-        recent_actions = [
-            dict(zip(("id", "target", "action", "detail", "ok", "created_at"), r))
-            for r in self.db.execute(
-                "SELECT id, target, action, detail, ok, created_at FROM iot_action_log ORDER BY id DESC LIMIT 10"
-            ).fetchall()
-        ]
+        with self._db_lock:
+            recent_actions = [
+                dict(zip(("id", "target", "action", "detail", "ok", "created_at"), r))
+                for r in self.db.execute(
+                    "SELECT id, target, action, detail, ok, created_at FROM iot_action_log ORDER BY id DESC LIMIT 10"
+                ).fetchall()
+            ]
         return {
             "config": self.public_config(),
             "hardware_frame": dict(self.hw_state),

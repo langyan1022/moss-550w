@@ -21,17 +21,33 @@ def _trim_system_slots(sys_prompt: str, max_chars: int) -> str:
 
     # Classify lines from lowest eviction priority (dropped first) to highest (kept last)
     def _tier(ln: str) -> int:
-        if any(tag in ln for tag in ("说话节奏", "语气参考", "请直接给")):
+        s = ln.lstrip()
+        if any(tag in s for tag in ("说话节奏", "语气参考")):
             return 0
-        if ln.startswith(("- [E#", "【SAG", "个人世界模型", "近期关键协作人", "近期核心关注主题")):
+        if s.startswith((
+            "- [E#", "【SAG", "【本机 SAG", "个人世界模型", "近期关键协作人", "近期核心关注主题",
+            "知识图谱聚合主题群", "已检出潜在排期冲突", "待执行提醒", "用户已保存专属技能", "多步核对要求",
+        )):
             return 1
-        if ln.startswith(("- [L#", "历史自我纠错经验")):
+        if s.startswith(("- [L#", "历史自我纠错经验", "【验证纠错示范", "【用户画像")):
             return 2
-        if ln.startswith(("用户画像", "长期协作信念")):
+        if s.startswith(("用户画像", "长期协作信念", "【长期协作信念", "你的当前人格", "当前人格设定为", "本轮是")):
             return 3
-        return 4  # Core MOSS instructions, safety gates, tool-output mandate, user memories
+        return 4  # Token-0 static MOSS rules, Constitution, 【本轮动态上下文】, safety gates, user memories
 
-    indexed = [{"idx": i, "text": ln, "tier": _tier(ln), "drop": False} for i, ln in enumerate(lines)]
+    indexed: list[dict] = []
+    section_tier = 4
+    for i, ln in enumerate(lines):
+        t = _tier(ln)
+        s = ln.lstrip()
+        is_child = ln.startswith((" ", "\t")) or s.startswith(("- ", "* "))
+        if is_child and t == 4 and section_tier < 4:
+            t = section_tier
+        elif not is_child:
+            section_tier = t
+        is_hdr = (not is_child) and (s.endswith(("：", ":")) or (s.startswith("【") and t < 4))
+        indexed.append({"idx": i, "text": ln, "tier": t, "drop": False, "is_hdr": is_hdr})
+
     total = sum(len(x["text"]) + 1 for x in indexed) - 1
     for tier in (0, 1, 2, 3):
         if total <= max_chars:
@@ -39,9 +55,31 @@ def _trim_system_slots(sys_prompt: str, max_chars: int) -> str:
         for item in reversed(indexed):
             if total <= max_chars:
                 break
-            if not item["drop"] and item["tier"] == tier:
+            if not item["drop"] and item["tier"] == tier and not item["is_hdr"]:
                 item["drop"] = True
                 total -= len(item["text"]) + 1
+        # Drop any section headers whose child items were all evicted so no dangling header remains
+        for pos, item in enumerate(indexed):
+            if item["drop"] or item["tier"] != tier or not item["is_hdr"]:
+                continue
+            has_child = False
+            for nxt in indexed[pos + 1:]:
+                if nxt["drop"]:
+                    continue
+                if nxt["text"].startswith((" ", "\t")) or nxt["text"].lstrip().startswith(("- ", "* ")):
+                    has_child = True
+                    break
+                break
+            if not has_child:
+                item["drop"] = True
+                total -= len(item["text"]) + 1
+        if total > max_chars:
+            for item in reversed(indexed):
+                if total <= max_chars:
+                    break
+                if not item["drop"] and item["tier"] == tier:
+                    item["drop"] = True
+                    total -= len(item["text"]) + 1
     kept = "\n".join(x["text"] for x in indexed if not x["drop"])
     if len(kept) <= max_chars:
         return kept
@@ -358,14 +396,16 @@ class Brain:
             )
             if force_synthesis:
                 body_msgs = self._tool_free_messages()
-            elif iteration >= 2 and sum(len(str(m.get("content") or "")) for m in self._messages) > int(self._tool_budget_chars * 1.45):
+            elif iteration >= 3 and sum(len(str(m.get("content") or "")) for m in self._messages) > int(
+                self._tool_budget_chars * (2.6 if self._compact_tools else 1.8)
+            ):
                 body_msgs = self._tool_free_messages()
             else:
                 body_msgs = self._messages
             if self._compact_tools:
                 schema_chars = sum(len(json.dumps(t, ensure_ascii=False)) for t in active_tools)
                 total_chars = len(sys_prompt) + schema_chars + sum(len(str(m.get("content") or "")) for m in body_msgs)
-                char_limit = self._tool_budget_chars * 2
+                char_limit = int(self._tool_budget_chars * 2.8)
                 if total_chars > char_limit:
                     body_msgs = self._tool_free_messages()
                     while len(body_msgs) > 2 and (len(sys_prompt) + schema_chars + sum(len(str(m.get("content") or "")) for m in body_msgs)) > char_limit:

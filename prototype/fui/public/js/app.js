@@ -560,7 +560,7 @@ const api = createMossApi({
     if (tagTurnCodeEl) tagTurnCodeEl.textContent = String(lastTurnCount).padStart(2, '0');
 
     dialogue.renderState(state);
-    renderMcpElicitations(state.mcp_elicitations || []);
+    renderMcpElicitations(state.mcp_elicitations || [], state.mcp_tasks || []);
     telemetry.renderReminders(state.timers || []);
     modals.renderHistory(state);
     modals.renderMemories(state);
@@ -665,23 +665,47 @@ const api = createMossApi({
   },
 });
 
-function renderMcpElicitations(items) {
+function renderMcpElicitations(items, tasks = []) {
   const rack = document.getElementById('comms-elicit-rack');
   if (!rack) return;
   const list = Array.isArray(items) ? items : [];
-  if (!list.length) {
+  const runningTasks = (Array.isArray(tasks) ? tasks : []).filter((tk) => tk && tk.status === 'running');
+  if (!list.length && !runningTasks.length) {
     rack.hidden = true;
     rack.replaceChildren();
     return;
   }
   rack.hidden = false;
-  if (commsDrawer && !commsDrawer.isOpen()) commsDrawer.markUnread();
+  if (list.length && commsDrawer && !commsDrawer.isOpen()) commsDrawer.markUnread();
   const isVisitor = document.body?.dataset?.authRole === 'C';
   const activeIds = new Set(list.map((it) => it.id));
+  const activeTaskIds = new Set(runningTasks.map((tk) => tk.id));
   for (const child of [...rack.children]) {
-    if (!activeIds.has(child.dataset.elicitId)) child.remove();
+    if (child.dataset.mcpTaskId && !activeTaskIds.has(child.dataset.mcpTaskId)) child.remove();
+    else if (child.dataset.elicitId && !activeIds.has(child.dataset.elicitId)) child.remove();
   }
-  const rendered = new Set([...rack.children].map((c) => c.dataset.elicitId));
+  for (const tk of runningTasks) {
+    if (!tk.id) continue;
+    let tCard = rack.querySelector(`[data-mcp-task-id="${CSS.escape(tk.id)}"]`);
+    const pct = tk.total ? Math.max(0, Math.min(100, Math.round((Number(tk.progress || 0) / Math.max(1e-6, Number(tk.total))) * 100))) : 35;
+    if (!tCard) {
+      tCard = document.createElement('div');
+      tCard.className = 'moss-card moss-mcp-task-card';
+      tCard.dataset.state = 'info';
+      tCard.dataset.mcpTaskId = tk.id;
+      tCard.innerHTML = `<div class="moss-card__head"><strong class="moss-card__title"></strong><span class="fui-badge" data-state="info">${t('mcp.task_running')}</span></div>`
+        + `<div class="moss-mcp-bar"><div class="moss-mcp-bar__fill"></div></div>`
+        + `<p class="moss-card__meta"></p>`;
+      rack.prepend(tCard);
+    }
+    const titleEl = tCard.querySelector('.moss-card__title');
+    if (titleEl) titleEl.textContent = `${tk.server || 'MCP'} · ${tk.tool || ''}`;
+    const fillEl = tCard.querySelector('.moss-mcp-bar__fill');
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    const metaEl = tCard.querySelector('.moss-card__meta');
+    if (metaEl) metaEl.textContent = tk.message || (tk.total ? `${tk.progress}/${tk.total} (${pct}%)` : `${pct}%`);
+  }
+  const rendered = new Set([...rack.children].map((c) => c.dataset.elicitId).filter(Boolean));
   for (const item of list) {
     if (!item?.id || rendered.has(item.id)) continue;
     const card = document.createElement('form');
@@ -714,42 +738,54 @@ function renderMcpElicitations(items) {
       formGrid.className = 'moss-elicit-form';
       for (const [key, spec] of Object.entries(props)) {
         const s = spec && typeof spec === 'object' ? spec : {};
+        const isReq = reqSet.has(key);
         const wrap = document.createElement('label');
-        wrap.className = s.type === 'boolean' ? 'moss-check' : 'moss-field';
+        const isBool = s.type === 'boolean' && !(Array.isArray(s.enum) && s.enum.length);
+        wrap.className = isBool ? 'moss-check' : 'moss-field';
         const lbl = document.createElement('span');
         lbl.className = 'fui-label';
         lbl.textContent = s.title || key;
         let ctrl;
-        if (s.type === 'boolean') {
-          ctrl = document.createElement('input');
-          ctrl.type = 'checkbox';
-          ctrl.checked = Boolean(s.default);
-          wrap.append(ctrl, lbl);
-        } else if (Array.isArray(s.enum) && s.enum.length) {
+        if (Array.isArray(s.enum) && s.enum.length) {
           ctrl = document.createElement('select');
           ctrl.className = 'fui-dialog__input';
+          if (!isReq) {
+            const blankOpt = document.createElement('option');
+            blankOpt.value = '';
+            blankOpt.textContent = '— 可选留空 —';
+            if (s.default === undefined) blankOpt.selected = true;
+            ctrl.append(blankOpt);
+          }
           for (const optVal of s.enum) {
             const opt = document.createElement('option');
             opt.value = String(optVal);
             opt.textContent = String(optVal);
-            if (s.default === optVal) opt.selected = true;
+            if (s.default !== undefined && String(s.default) === String(optVal)) opt.selected = true;
             ctrl.append(opt);
           }
+          ctrl.required = isReq;
           wrap.append(lbl, ctrl);
+        } else if (s.type === 'boolean') {
+          ctrl = document.createElement('input');
+          ctrl.type = 'checkbox';
+          ctrl.checked = Boolean(s.default);
+          wrap.append(ctrl, lbl);
         } else {
           ctrl = document.createElement('input');
           ctrl.className = 'fui-dialog__input';
           ctrl.type = s.type === 'number' || s.type === 'integer'
             ? 'number'
             : /secret|token|password|key/i.test(key) ? 'password' : 'text';
+          if (s.type === 'number') ctrl.step = 'any';
+          else if (s.type === 'integer') ctrl.step = '1';
           if (s.default !== undefined) ctrl.value = String(s.default);
           if (s.description) ctrl.placeholder = String(s.description);
-          ctrl.required = reqSet.has(key);
+          ctrl.required = isReq;
           wrap.append(lbl, ctrl);
         }
         ctrl.disabled = isVisitor;
         formGrid.append(wrap);
-        fieldRefs.push({ key, spec: s, ctrl });
+        fieldRefs.push({ key, spec: s, ctrl, required: isReq });
       }
       card.append(formGrid);
     }
@@ -776,11 +812,34 @@ function renderMcpElicitations(items) {
         for (const b of actions.querySelectorAll('button')) b.disabled = true;
         const content = {};
         if (action === 'accept') {
-          for (const { key, spec, ctrl } of fieldRefs) {
-            if (spec.type === 'boolean') content[key] = Boolean(ctrl.checked);
-            else if (spec.type === 'integer') content[key] = Number.parseInt(ctrl.value || '0', 10);
-            else if (spec.type === 'number') content[key] = Number(ctrl.value || '0');
-            else content[key] = ctrl.value;
+          for (const { key, spec, ctrl, required } of fieldRefs) {
+            if (Array.isArray(spec.enum) && spec.enum.length) {
+              const rawSel = String(ctrl.value ?? '');
+              if (rawSel === '' && !required) continue;
+              const matchedEnum = spec.enum.find((v) => String(v) === rawSel);
+              content[key] = matchedEnum !== undefined ? matchedEnum : rawSel;
+            } else if (spec.type === 'boolean') {
+              content[key] = Boolean(ctrl.checked);
+            } else if (spec.type === 'integer' || spec.type === 'number') {
+              const raw = String(ctrl.value ?? '').trim();
+              if (!raw) {
+                if (!required) continue;
+                telemetry.addLog({ time: Date.now(), source: 'MCP', text: `${spec.title || key} 不能为空`, level: 'warn' });
+                for (const b of actions.querySelectorAll('button')) b.disabled = false;
+                return;
+              }
+              const parsed = spec.type === 'integer' ? Number.parseInt(raw, 10) : Number(raw);
+              if (!Number.isFinite(parsed) || (spec.type === 'integer' && !Number.isInteger(Number(raw)))) {
+                telemetry.addLog({ time: Date.now(), source: 'MCP', text: `${spec.title || key} 须为有效数字`, level: 'warn' });
+                for (const b of actions.querySelectorAll('button')) b.disabled = false;
+                return;
+              }
+              content[key] = parsed;
+            } else {
+              const strVal = String(ctrl.value ?? '');
+              if (strVal === '' && !required) continue;
+              content[key] = strVal;
+            }
           }
         }
         try {
@@ -1500,12 +1559,10 @@ function buildCmdkItems() {
     { group: L('陪伴语气', 'TONE'), label: L('陪伴语气 · 550W 绝对理性', 'Tone · 550W Rational'), run: () => void api.postAction('select-personality', { id: 'rational' }).then(() => authPrefs?.savePrefs({ personality_id: 'rational' })).catch(reportFailure) },
     { group: L('陪伴语气', 'TONE'), label: L('陪伴语气 · 鲜活热络', 'Tone · Lively & Warm'), run: () => void api.postAction('select-personality', { id: 'lively' }).then(() => authPrefs?.savePrefs({ personality_id: 'lively' })).catch(reportFailure) },
     { group: L('陪伴语气', 'TONE'), label: L('陪伴语气 · 傲娇嘴硬', 'Tone · Cheeky & Snarky'), run: () => void api.postAction('select-personality', { id: 'sassy' }).then(() => authPrefs?.savePrefs({ personality_id: 'sassy' })).catch(reportFailure) },
-    { group: L('控制台入口', 'PANEL'), label: L('打开灵魂与记忆档案 (USER / BELIEFS / .md)', 'Open Soul & Memory Archive'), run: () => modals.open('settings', { tab: 'soul' }) },
     { group: L('机位视角', 'CAM'), label: L('切换下一个 550W 机位视角', 'Cycle Next 550W Camera Angle'), run: () => stage.cycleCamera() },
     { group: L('机位视角', 'CAM'), label: L('复位 550W 主视角', 'Reset 550W Main View'), run: () => stage.resetCamera() },
     { group: L('机位视角', 'CAM'), label: L('开启 / 关闭手势视觉交互（Alt+G）', 'Toggle Hand Gesture Control (Alt+G)'), run: () => document.getElementById('stage-gesture-btn')?.click() },
     { group: L('控制台入口', 'PANEL'), label: L('打开历史对话全文检索与导出 MD', 'Open History Search & Export MD'), run: () => modals.open('history') },
-    { group: L('控制台入口', 'PANEL'), label: L('打开 550W 大脑中枢（RSI / SAG / 脉搏 / 技能）', 'Open 550W Brain Hub'), run: () => document.getElementById('strip-brain-btn')?.click() },
     { group: L('控制台入口', 'PANEL'), label: L('打开控制台设置', 'Open Settings'), run: () => modals.open('settings') },
     { group: L('控制台入口', 'PANEL'), label: L('切换 4 位身份授权码（CS / C）', 'Switch 4-Char Identity Code (CS / C)'), run: () => authPrefs?.openGate({ switchMode: true }) },
     { group: L('快捷指令', 'ACTION'), label: L('生成当前时刻态势简报', 'Generate Situational Briefing'), run: () => { commsDrawer.open(); void dialogue.fillComposer('请给我一份当前时刻的态势简报', { submit: true }); } },
@@ -1514,6 +1571,16 @@ function buildCmdkItems() {
     { group: L('快捷指令', 'ACTION'), label: L('音乐 30 分钟后睡眠停播', 'Set 30m Music Sleep Timer'), run: () => hudPopups.setSleepTimer(30) },
   ];
   if (authPrefs?.isAdmin()) {
+    items.unshift({
+      group: L('控制台入口 (CS)', 'PANEL (CS)'),
+      label: L('打开 550W 大脑中枢（RSI / SAG / 脉搏 / 技能）', 'Open 550W Brain Hub'),
+      run: () => document.getElementById('strip-brain-btn')?.click(),
+    });
+    items.splice(1, 0, {
+      group: L('控制台入口 (CS)', 'PANEL (CS)'),
+      label: L('打开灵魂与记忆档案 (USER / BELIEFS / .md)', 'Open Soul & Memory Archive'),
+      run: () => modals.open('settings', { tab: 'soul' }),
+    });
     for (const m of (latestModels?.models || [])) {
       if (m.available !== false) {
         items.push({

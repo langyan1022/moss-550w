@@ -1,8 +1,8 @@
-import { openBestMicStream } from '/js/mic-selector.js';
 import { escapeHtml } from '/js/hud/utils.js';
 import { safeCopyText } from '/js/safe-web.js';
 import { renderSafeMarkdown } from '/js/dialogue.js';
 import { renderGenerativeWidget } from '/js/brain-deck.js';
+import { createMobileVoiceBridge } from './mobile/voice-bridge.js';
 
 const feed = document.getElementById('m-feed');
 const form = document.getElementById('m-form');
@@ -19,6 +19,7 @@ const alertBadge = document.getElementById('m-alert-badge');
 const alertTitle = document.getElementById('m-alert-title');
 const alertBody = document.getElementById('m-alert-body');
 const alertDismiss = document.getElementById('m-alert-dismiss');
+const mcpRack = document.getElementById('m-mcp-rack');
 const mediaBar = document.getElementById('m-media-bar');
 const mediaCover = document.getElementById('m-media-cover');
 const mediaBadge = document.getElementById('m-media-badge');
@@ -148,12 +149,7 @@ let chatId = '';
 let latestMobileState = null;
 let visibleLimit = 20;
 let firstRenderDone = false;
-let ttsOn = (() => { try { return localStorage.getItem('moss-mobile.tts') === '1'; } catch { return false; } })();
 let lastSpokenTurn = '';
-if (ttsBtn) {
-  ttsBtn.setAttribute('aria-pressed', String(ttsOn));
-  ttsBtn.textContent = ttsOn ? '播报 开' : '播报 关';
-}
 let activeAlertId = null;
 let activeMediaId = '';
 let activeMediaProvider = '';
@@ -165,20 +161,7 @@ let mobileSleepEnd = 0;
 let mobileSleepTick = 0;
 let mobileScrobbledStart = false;
 let mobileScrobbledDone = false;
-let micStream = null;
-let micCtx = null;
-let micNodeSrc = null;
-let micNodeProc = null;
-let micNodeGain = null;
-let micChunks = [];
-let openingMic = false;
-let stoppingMic = false;
-let micOpenGen = 0;
-let preMicAudioVol = null;
 let seekingMedia = false;
-let activeSpeakAudio = null;
-let activeSpeakUrl = '';
-let activeSpeakAbort = null;
 let isAdminRole = true;
 let activeOwnerCode = 'MOSS';
 let authRequiredMode = true;
@@ -262,7 +245,7 @@ alertBanner?.addEventListener('click', (ev) => {
   const curId = activeAlertId;
   activeAlertId = null;
   alertBanner.hidden = true;
-  if (curId) {
+  if (curId && isAdminRole) {
     void postJson(`/api/proactive/alerts/${encodeURIComponent(curId)}/dismiss`, { accepted: true });
   }
 });
@@ -319,10 +302,16 @@ pushBtn?.addEventListener('click', async () => {
       return;
     }
     const perm = typeof Notification !== 'undefined' ? await Notification.requestPermission() : 'denied';
-    if (perm !== 'granted') return;
+    if (perm !== 'granted') {
+      flashLinkError('PUSH DENY');
+      return;
+    }
     const keyRes = await fetch('/api/push/vapid-key', { cache: 'no-store' });
     const keyData = await keyRes.json().catch(() => ({}));
-    if (!keyData?.publicKey) return;
+    if (!keyRes.ok || !keyData?.publicKey) {
+      flashLinkError(keyData?.error || `HTTP ${keyRes.status}`);
+      return;
+    }
     const sub = await swRegistration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: _urlBase64ToUint8Array(keyData.publicKey),
@@ -335,125 +324,26 @@ pushBtn?.addEventListener('click', async () => {
     if (saveRes.ok) {
       pushBtn.setAttribute('aria-pressed', 'true');
       pushBtn.textContent = '推送 开';
+    } else {
+      const errData = await saveRes.json().catch(() => ({}));
+      await sub.unsubscribe().catch(() => {});
+      flashLinkError(errData?.error || `PUSH ${saveRes.status}`);
     }
-  } catch { /* ignore */ } finally {
+  } catch (err) {
+    flashLinkError(err?.message || 'PUSH ERR');
+  } finally {
     pushBtn.disabled = false;
   }
 });
 
-function stopSpeakAudio() {
-  if (activeSpeakAbort) {
-    activeSpeakAbort.abort();
-    activeSpeakAbort = null;
-  }
-  if (activeSpeakAudio) {
-    activeSpeakAudio.pause();
-    activeSpeakAudio = null;
-  }
-  if (activeSpeakUrl) {
-    URL.revokeObjectURL(activeSpeakUrl);
-    activeSpeakUrl = '';
-  }
-}
-
-function splitSpeakSegments(text) {
-  const clean = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!clean) return [];
-  if (clean.length <= 140) return [clean];
-  const parts = clean.match(/[^。！？!?；;\n]+[。！？!?；;]?/gu) || [clean];
-  const segs = [];
-  let buf = '';
-  for (const part of parts) {
-    const piece = part.trim();
-    if (!piece) continue;
-    if (buf && buf.length + piece.length > 135) {
-      segs.push(buf.slice(0, 145).trim());
-      buf = piece;
-      if (segs.length >= 5) break;
-    } else {
-      buf = buf ? `${buf} ${piece}` : piece;
-    }
-  }
-  if (buf && segs.length < 6) {
-    let rem = buf.trim();
-    while (rem && segs.length < 6) {
-      segs.push(rem.slice(0, 145).trim());
-      rem = rem.slice(145).trim();
-    }
-  }
-  return segs.filter(Boolean);
-}
-
-async function playSpeakBlob(blob, signal) {
-  if (signal.aborted || !blob || !blob.size) return;
-  const url = URL.createObjectURL(blob);
-  const player = new Audio(url);
-  activeSpeakAudio = player;
-  activeSpeakUrl = url;
-  await new Promise((resolve) => {
-    const finish = () => {
-      signal.removeEventListener('abort', onAbort);
-      URL.revokeObjectURL(url);
-      if (activeSpeakUrl === url) activeSpeakUrl = '';
-      if (activeSpeakAudio === player) activeSpeakAudio = null;
-      resolve();
-    };
-    const onAbort = () => {
-      try { player.pause(); } catch { /* ignore */ }
-      finish();
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    player.addEventListener('ended', finish, { once: true });
-    player.addEventListener('error', finish, { once: true });
-    player.play().catch(finish);
-  });
-}
-
-async function speakReply(text, { force = false } = {}) {
-  if ((!ttsOn && !force) || !text || micStream) return;
-  stopSpeakAudio();
-  const aborter = new AbortController();
-  activeSpeakAbort = aborter;
-  const segs = splitSpeakSegments(text);
-  if (!segs.length) return;
-  try {
-    for (let i = 0; i < segs.length; i += 2) {
-      if (aborter.signal.aborted) break;
-      const pair = segs.slice(i, i + 2);
-      if (pair.length === 2) {
-        const resp = await fetch('/api/speak-batch', {
-          method: 'POST',
-          signal: aborter.signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ texts: pair, category: 'reply', room_amount: 100 }),
-        });
-        if (resp.ok) {
-          const form = await resp.formData();
-          const b0 = form.get('0');
-          const b1 = form.get('1');
-          if (b0 instanceof Blob && b1 instanceof Blob && b0.size > 44 && b1.size > 44) {
-            await playSpeakBlob(b0, aborter.signal);
-            await playSpeakBlob(b1, aborter.signal);
-            continue;
-          }
-        }
-      }
-      for (const seg of pair) {
-        if (aborter.signal.aborted) break;
-        const resp = await fetch('/api/speak', {
-          method: 'POST',
-          signal: aborter.signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: seg, category: 'reply', room_amount: 100 }),
-        });
-        if (!resp.ok) break;
-        await playSpeakBlob(await resp.blob(), aborter.signal);
-      }
-    }
-  } catch { /* ignore */ } finally {
-    if (activeSpeakAbort === aborter) activeSpeakAbort = null;
-  }
-}
+const voiceBridge = createMobileVoiceBridge({
+  micBtn,
+  ttsBtn,
+  audioEl,
+  onSendText: (text) => sendText(text),
+  onFlashError: flashLinkError,
+  onAuthRequired: (msg) => openAuthPrompt(msg),
+});
 
 function syncMobileSleepBtn() {
   const rem = mobileSleepEnd ? Math.max(0, Math.ceil((mobileSleepEnd - Date.now()) / 60000)) : 0;
@@ -670,12 +560,202 @@ function buildExtrasHtml(turn) {
   return tags;
 }
 
+function renderMobileMcpRack(items, tasks = []) {
+  if (!mcpRack) return;
+  const list = Array.isArray(items) ? items : [];
+  const runningTasks = (Array.isArray(tasks) ? tasks : []).filter((tk) => tk && tk.status === 'running');
+  if (!list.length && !runningTasks.length) {
+    mcpRack.hidden = true;
+    mcpRack.replaceChildren();
+    return;
+  }
+  mcpRack.hidden = false;
+  const activeIds = new Set(list.map((it) => it.id));
+  const activeTaskIds = new Set(runningTasks.map((tk) => tk.id));
+  for (const child of [...mcpRack.children]) {
+    if (child.dataset.mcpTaskId && !activeTaskIds.has(child.dataset.mcpTaskId)) child.remove();
+    else if (child.dataset.elicitId && !activeIds.has(child.dataset.elicitId)) child.remove();
+  }
+  for (const tk of runningTasks) {
+    if (!tk.id) continue;
+    let card = mcpRack.querySelector(`[data-mcp-task-id="${CSS.escape(tk.id)}"]`);
+    const pct = tk.total ? Math.max(0, Math.min(100, Math.round((Number(tk.progress || 0) / Math.max(1e-6, Number(tk.total))) * 100))) : 35;
+    if (!card) {
+      card = document.createElement('div');
+      card.className = 'm-elicit-card';
+      card.dataset.kind = 'task';
+      card.dataset.mcpTaskId = tk.id;
+      card.innerHTML = `<div style="display:flex;justify-content:space-between;gap:6px"><strong class="m-mcp-title"></strong><span class="fui-badge" data-state="info">MCP</span></div>`
+        + `<div class="m-mcp-bar"><div class="m-mcp-bar__fill"></div></div><span class="fui-num m-mcp-meta"></span>`;
+      mcpRack.prepend(card);
+    }
+    const tEl = card.querySelector('.m-mcp-title');
+    if (tEl) tEl.textContent = `${tk.server || 'MCP'} · ${tk.tool || ''}`;
+    const fEl = card.querySelector('.m-mcp-bar__fill');
+    if (fEl) fEl.style.width = `${pct}%`;
+    const mEl = card.querySelector('.m-mcp-meta');
+    if (mEl) mEl.textContent = tk.message || `${pct}%`;
+  }
+  const rendered = new Set([...mcpRack.children].map((c) => c.dataset.elicitId).filter(Boolean));
+  for (const item of list) {
+    if (!item?.id || rendered.has(item.id)) continue;
+    const card = document.createElement('form');
+    card.className = 'm-elicit-card';
+    card.dataset.elicitId = item.id;
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;gap:6px;align-items:center';
+    const title = document.createElement('strong');
+    title.textContent = `${item.server || 'MCP'} (${String(item.mode || 'form').toUpperCase()})`;
+    const badge = document.createElement('span');
+    badge.className = 'fui-badge';
+    badge.dataset.state = 'warn';
+    badge.textContent = 'ELICIT';
+    head.append(title, badge);
+    const msg = document.createElement('p');
+    msg.style.margin = '0';
+    msg.textContent = item.message || '';
+    card.append(head, msg);
+    const fieldRefs = [];
+    const props = item.schema?.properties;
+    if (item.mode !== 'url' && props && typeof props === 'object') {
+      const reqSet = new Set(Array.isArray(item.schema.required) ? item.schema.required : []);
+      const formGrid = document.createElement('div');
+      formGrid.className = 'm-elicit-form';
+      for (const [key, spec] of Object.entries(props)) {
+        const s = spec && typeof spec === 'object' ? spec : {};
+        const wrap = document.createElement('label');
+        wrap.style.cssText = s.type === 'boolean' ? 'display:flex;align-items:center;gap:6px' : 'display:grid;gap:3px';
+        const lbl = document.createElement('span');
+        lbl.className = 'fui-label';
+        lbl.textContent = s.title || key;
+        let ctrl;
+        const isReq = reqSet.has(key);
+        if (Array.isArray(s.enum) && s.enum.length) {
+          ctrl = document.createElement('select');
+          ctrl.className = 'm-select';
+          if (!isReq) {
+            const blankOpt = document.createElement('option');
+            blankOpt.value = '';
+            blankOpt.textContent = '— 可选留空 —';
+            if (s.default === undefined) blankOpt.selected = true;
+            ctrl.append(blankOpt);
+          }
+          for (const optVal of s.enum) {
+            const opt = document.createElement('option');
+            opt.value = String(optVal);
+            opt.textContent = String(optVal);
+            if (s.default !== undefined && String(s.default) === String(optVal)) opt.selected = true;
+            ctrl.append(opt);
+          }
+          ctrl.required = isReq;
+          wrap.append(lbl, ctrl);
+        } else if (s.type === 'boolean') {
+          ctrl = document.createElement('input');
+          ctrl.type = 'checkbox';
+          ctrl.checked = Boolean(s.default);
+          wrap.append(ctrl, lbl);
+        } else {
+          ctrl = document.createElement('input');
+          ctrl.className = 'm-input';
+          ctrl.type = s.type === 'number' || s.type === 'integer' ? 'number' : /secret|token|password|key/i.test(key) ? 'password' : 'text';
+          if (s.type === 'number') ctrl.step = 'any';
+          else if (s.type === 'integer') ctrl.step = '1';
+          if (s.default !== undefined) ctrl.value = String(s.default);
+          ctrl.required = isReq;
+          wrap.append(lbl, ctrl);
+        }
+        ctrl.disabled = !isAdminRole;
+        formGrid.append(wrap);
+        fieldRefs.push({ key, spec: s, ctrl, required: reqSet.has(key) });
+      }
+      card.append(formGrid);
+    }
+    if (item.mode === 'url' && typeof item.url === 'string' && /^https?:\/\//i.test(item.url)) {
+      const link = document.createElement('a');
+      link.className = 'fui-btn fui-btn--primary';
+      link.href = item.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = '打开授权页';
+      card.append(link);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'm-elicit-actions';
+    if (!isAdminRole) {
+      const note = document.createElement('span');
+      note.className = 'fui-label';
+      note.textContent = '仅 CS 管理员可确认此交互';
+      actions.append(note);
+    } else {
+      const sendDecision = async (action) => {
+        for (const b of actions.querySelectorAll('button')) b.disabled = true;
+        const content = {};
+        if (action === 'accept') {
+          for (const { key, spec, ctrl, required } of fieldRefs) {
+            if (Array.isArray(spec.enum) && spec.enum.length) {
+              const rawSel = String(ctrl.value ?? '');
+              if (rawSel === '' && !required) continue;
+              const matchedEnum = spec.enum.find((v) => String(v) === rawSel);
+              content[key] = matchedEnum !== undefined ? matchedEnum : rawSel;
+            } else if (spec.type === 'boolean') {
+              content[key] = Boolean(ctrl.checked);
+            } else if (spec.type === 'integer' || spec.type === 'number') {
+              const raw = String(ctrl.value ?? '').trim();
+              if (!raw) {
+                if (!required) continue;
+                flashLinkError(`${spec.title || key} 不能为空`);
+                for (const b of actions.querySelectorAll('button')) b.disabled = false;
+                return;
+              }
+              const parsed = spec.type === 'integer' ? Number.parseInt(raw, 10) : Number(raw);
+              if (!Number.isFinite(parsed) || (spec.type === 'integer' && !Number.isInteger(Number(raw)))) {
+                flashLinkError(`${spec.title || key} 须为数字`);
+                for (const b of actions.querySelectorAll('button')) b.disabled = false;
+                return;
+              }
+              content[key] = parsed;
+            } else {
+              const strVal = String(ctrl.value ?? '');
+              if (strVal === '' && !required) continue;
+              content[key] = strVal;
+            }
+          }
+        }
+        const ok = await postJson(`/api/mcp/elicitations/${encodeURIComponent(item.id)}`, action === 'accept' ? { action, content } : { action });
+        if (ok) {
+          card.remove();
+          if (!mcpRack.children.length) mcpRack.hidden = true;
+        } else {
+          for (const b of actions.querySelectorAll('button')) b.disabled = false;
+        }
+      };
+      const okBtn = document.createElement('button');
+      okBtn.type = 'submit';
+      okBtn.className = 'fui-btn fui-btn--primary';
+      okBtn.textContent = '确认';
+      const decBtn = document.createElement('button');
+      decBtn.type = 'button';
+      decBtn.className = 'fui-btn';
+      decBtn.textContent = '拒绝';
+      decBtn.addEventListener('click', () => void sendDecision('decline'));
+      card.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        void sendDecision('accept');
+      });
+      actions.append(okBtn, decBtn);
+    }
+    card.append(actions);
+    mcpRack.append(card);
+  }
+}
+
 function render(state) {
   const prevChat = chatId;
   chatId = state.chat_id || '';
   latestMobileState = state;
   if (prevChat && chatId && prevChat !== chatId) visibleLimit = 20;
   syncChatSwitcher(state);
+  renderMobileMcpRack(state.mcp_elicitations || [], state.mcp_tasks || []);
   if (Array.isArray(state.personalities) && state.personalities.length && persSel.options.length !== state.personalities.length) {
     persSel.replaceChildren();
     for (const item of state.personalities) {
@@ -846,7 +926,7 @@ function render(state) {
         spk.type = 'button';
         spk.className = 'fui-btn';
         spk.textContent = '朗读';
-        spk.addEventListener('click', () => void speakReply(turn.reply, { force: true }));
+        spk.addEventListener('click', () => void voiceBridge.speakReply(turn.reply, { force: true }));
         const rty = document.createElement('button');
         rty.type = 'button';
         rty.className = 'fui-btn';
@@ -871,9 +951,9 @@ function render(state) {
     lastSpokenTurn = latest?.id || '';
     return;
   }
-  if (ttsOn && !micStream && latest && latest.status === 'replied' && latest.reply && latest.id !== lastSpokenTurn) {
+  if (voiceBridge.shouldAutoSpeak() && latest && latest.status === 'replied' && latest.reply && latest.id !== lastSpokenTurn) {
     lastSpokenTurn = latest.id;
-    void speakReply(latest.reply);
+    void voiceBridge.speakReply(latest.reply);
   }
 }
 
@@ -911,13 +991,6 @@ modelSel.addEventListener('change', async () => {
   const prev = latestMobileState?.model_id || '';
   const r = await postJson('/api/select-model', { id: modelSel.value });
   if (!r && prev) modelSel.value = prev;
-});
-ttsBtn.addEventListener('click', () => {
-  ttsOn = !ttsOn;
-  try { localStorage.setItem('moss-mobile.tts', ttsOn ? '1' : '0'); } catch { /* ignore */ }
-  if (!ttsOn) stopSpeakAudio();
-  ttsBtn.setAttribute('aria-pressed', String(ttsOn));
-  ttsBtn.textContent = ttsOn ? '播报 开' : '播报 关';
 });
 mediaToggle.addEventListener('click', () => {
   if (audioEl.paused) {
@@ -1021,269 +1094,14 @@ newChatBtn.addEventListener('click', () => {
     });
 });
 
-function resamplePcm16(floatBuf, inRate) {
-  const ratio = inRate / 16000;
-  const outLen = Math.max(1, Math.floor(floatBuf.length / ratio));
-  const pcm = new Int16Array(outLen);
-  for (let i = 0; i < outLen; i++) {
-    const s = Math.max(-1, Math.min(1, floatBuf[Math.floor(i * ratio)] || 0));
-    pcm[i] = s < 0 ? s * 32768 : s * 32767;
-  }
-  return pcm;
-}
-
-function encodeWav16k(floatBuf, inRate) {
-  const pcm = resamplePcm16(floatBuf, inRate);
-  const wav = new ArrayBuffer(44 + pcm.byteLength);
-  const view = new DataView(wav);
-  const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
-  writeStr(0, 'RIFF'); view.setUint32(4, 36 + pcm.byteLength, true); writeStr(8, 'WAVE');
-  writeStr(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-  view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  writeStr(36, 'data'); view.setUint32(40, pcm.byteLength, true);
-  new Int16Array(wav, 44).set(pcm);
-  return wav;
-}
-
-let liveStreamSession = null;
-let liveStreamChain = Promise.resolve();
-let liveStreamFailed = false;
-let micLockRelease = null;
-
-function startMobileStreamSession() {
-  liveStreamSession = null;
-  liveStreamFailed = false;
-  liveStreamChain = fetch('/api/transcribe/stream/start', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-  })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((d) => {
-      if (d?.session) liveStreamSession = d.session;
-      else liveStreamFailed = true;
-    })
-    .catch(() => { liveStreamFailed = true; });
-}
-
-function enqueueMobileStreamChunk(floatChunk, rate) {
-  if (liveStreamFailed) return;
-  const pcm = resamplePcm16(floatChunk, rate);
-  const raw = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-  if (!raw.byteLength) return;
-  liveStreamChain = liveStreamChain.then(async () => {
-    if (liveStreamFailed || !liveStreamSession) return;
-    const resp = await fetch(`/api/transcribe/stream/chunk?session=${encodeURIComponent(liveStreamSession)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: raw,
-    });
-    if (!resp.ok) liveStreamFailed = true;
-  }).catch(() => { liveStreamFailed = true; });
-}
-
-async function resetMobileStreamSession(sid) {
-  if (!sid) return;
-  await fetch('/api/transcribe/stream/reset', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: sid }),
-  }).catch(() => {});
-}
-
-async function transcribeMobileAudio(merged, rate) {
-  try {
-    await liveStreamChain;
-  } catch { /* ignore */ }
-  const sid = liveStreamSession;
-  liveStreamSession = null;
-  if (sid && !liveStreamFailed) {
-    try {
-      const fin = await fetch('/api/transcribe/stream/commit', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: sid }),
-      });
-      if (fin.status === 401) {
-        await resetMobileStreamSession(sid);
-        return { status: 401 };
-      }
-      if (fin.ok) return { status: 200, data: await fin.json() };
-    } catch { /* fallback below */ }
-    await resetMobileStreamSession(sid);
-  } else if (sid) {
-    await resetMobileStreamSession(sid);
-  }
-  const resp = await fetch('/api/transcribe', {
-    method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: encodeWav16k(merged, rate),
-  });
-  if (resp.status === 401) return { status: 401 };
-  if (!resp.ok) return { status: resp.status };
-  return { status: 200, data: await resp.json() };
-}
-
-async function releaseMicResources() {
-  if (preMicAudioVol !== null) {
-    audioEl.volume = preMicAudioVol;
-    preMicAudioVol = null;
-  }
-  if (micStream) {
-    micStream.getTracks().forEach((t) => t.stop());
-    micStream = null;
-  }
-  try { micNodeSrc?.disconnect(); } catch { /* ignore */ }
-  try { micNodeGain?.disconnect(); } catch { /* ignore */ }
-  const proc = micNodeProc;
-  micNodeSrc = null; micNodeProc = null; micNodeGain = null;
-  if (proc) {
-    try { proc.port?.postMessage('flush'); } catch { /* ignore */ }
-    if (proc.port) await new Promise((resolve) => setTimeout(resolve, 35));
-    if (proc.port) proc.port.onmessage = null;
-    proc.onaudioprocess = null;
-    try { proc.disconnect(); } catch { /* ignore */ }
-  }
-  const ctx = micCtx;
-  micCtx = null;
-  if (ctx) await ctx.close?.().catch(() => {});
-  if (micLockRelease) {
-    try { micLockRelease(); } catch { /* ignore */ }
-    micLockRelease = null;
-  }
-}
-
-micBtn.addEventListener('click', async () => {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    const httpsPort = Number(location.port) === 18221 ? 18443 : location.port;
-    const hint = !window.isSecureContext
-      ? `手机/局域网访问麦克风需要 HTTPS 安全上下文：请改用 https://${location.hostname}:${httpsPort}/mobile 并在浏览器中信任自签名证书。`
-      : '当前浏览器环境暂不支持麦克风采集。';
-    flashLinkError(!window.isSecureContext ? 'HTTPS REQ' : 'NO MIC');
-    micBtn.title = hint;
-    micBtn.textContent = !window.isSecureContext ? '需HTTPS' : '无麦';
-    return;
-  }
-  if (openingMic || stoppingMic) return;
-  if (micStream) {
-    stoppingMic = true;
-    micBtn.disabled = true;
-    micBtn.textContent = '识别中';
-    const rate = micCtx?.sampleRate || 48000;
-    try {
-      await releaseMicResources();
-      const total = micChunks.reduce((n, b) => n + b.length, 0);
-      const merged = new Float32Array(total);
-      let off = 0;
-      for (const c of micChunks) { merged.set(c, off); off += c.length; }
-      micChunks = [];
-      const res = await transcribeMobileAudio(merged, rate);
-      if (res.status === 401) {
-        openAuthPrompt('需要重新验证 4 位授权码');
-      } else if (res.status === 200) {
-        if (res.data?.text) await sendText(res.data.text);
-      } else {
-        flashLinkError(`HTTP ${res.status}`);
-      }
-    } catch {
-      flashLinkError('ASR ERR');
-    } finally {
-      stoppingMic = false;
-      micBtn.disabled = false;
-      micBtn.textContent = '语音';
-    }
-    return;
-  }
-  openingMic = true;
-  const myGen = ++micOpenGen;
-  stopSpeakAudio();
-  if (!audioEl.paused && audioEl.volume > 0.25) {
-    preMicAudioVol = audioEl.volume;
-    audioEl.volume = 0.2;
-  }
-  try {
-    if (navigator.locks?.request) {
-      let acquired = false;
-      await new Promise((resolve) => {
-        void navigator.locks.request('moss-microphone', { ifAvailable: true }, (lock) => {
-          if (!lock) {
-            resolve();
-            return;
-          }
-          acquired = true;
-          return new Promise((relLock) => {
-            micLockRelease = relLock;
-            resolve();
-          });
-        });
-      });
-      if (!acquired || myGen !== micOpenGen) {
-        if (myGen !== micOpenGen) await releaseMicResources();
-        else flashLinkError('MIC BUSY');
-        openingMic = false;
-        return;
-      }
-    }
-    const { stream } = await openBestMicStream({
-      baseAudio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
-    if (myGen !== micOpenGen) {
-      stream?.getTracks().forEach((t) => t.stop());
-      await releaseMicResources();
-      return;
-    }
-    micStream = stream;
-    micCtx = new AudioContext();
-    micNodeSrc = micCtx.createMediaStreamSource(micStream);
-    micChunks = [];
-    startMobileStreamSession();
-    const rate = micCtx.sampleRate || 48000;
-    const silentGain = micCtx.createGain();
-    silentGain.gain.value = 0;
-    if (micCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
-      await micCtx.audioWorklet.addModule('/static/voice-capture.js');
-      if (myGen !== micOpenGen || !micCtx) {
-        await releaseMicResources();
-        return;
-      }
-      const worklet = new AudioWorkletNode(micCtx, 'moss-voice-capture');
-      worklet.port.onmessage = (ev) => {
-        if (ev.data instanceof Float32Array) {
-          const copy = new Float32Array(ev.data);
-          micChunks.push(copy);
-          enqueueMobileStreamChunk(copy, rate);
-        }
-      };
-      micNodeSrc.connect(worklet);
-      worklet.connect(silentGain);
-      silentGain.connect(micCtx.destination);
-      micNodeProc = worklet;
-      micNodeGain = silentGain;
-    } else {
-      const proc = micCtx.createScriptProcessor(4096, 1, 1);
-      proc.onaudioprocess = (ev) => {
-        const copy = new Float32Array(ev.inputBuffer.getChannelData(0));
-        micChunks.push(copy);
-        enqueueMobileStreamChunk(copy, rate);
-      };
-      micNodeSrc.connect(proc);
-      proc.connect(silentGain);
-      silentGain.connect(micCtx.destination);
-      micNodeProc = proc;
-      micNodeGain = silentGain;
-    }
-    micBtn.textContent = '结束';
-  } catch {
-    await resetMobileStreamSession(liveStreamSession);
-    liveStreamSession = null;
-    micChunks = [];
-    await releaseMicResources();
-    micBtn.textContent = '无麦';
-  } finally {
-    openingMic = false;
-  }
-});
-
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && !audioEl.paused && !audioEl.ended) startVizLoop();
 });
 window.addEventListener('pagehide', () => {
-  micOpenGen += 1;
+  voiceBridge.teardown();
   clearInterval(mobileSleepTick);
   mobileSleepTick = 0;
   if (mobileLrcAbort) { mobileLrcAbort.abort(); mobileLrcAbort = null; }
-  void releaseMicResources();
-  stopSpeakAudio();
   if (es) { es.close(); es = null; }
 });
 
@@ -1309,6 +1127,16 @@ function connectLive() {
   });
   es.addEventListener('brain-alert', (ev) => {
     try { showMobileAlert(JSON.parse(ev.data)); } catch { /* ignore */ }
+  });
+  es.addEventListener('brain-alert-sync', (ev) => {
+    try {
+      const data = JSON.parse(ev.data);
+      const ids = Array.isArray(data?.dismissed_ids) ? data.dismissed_ids : [];
+      if (activeAlertId && ids.includes(activeAlertId)) {
+        activeAlertId = null;
+        if (alertBanner) alertBanner.hidden = true;
+      }
+    } catch { /* ignore */ }
   });
   es.addEventListener('auth-required', () => {
     openAuthPrompt('授权已变更，请重新验证 4 位授权码');
@@ -1338,8 +1166,14 @@ function applyRole(info) {
     chatId = '';
     firstRenderDone = false;
     lastSpokenTurn = '';
+    activeAlertId = null;
+    if (alertBanner) alertBanner.hidden = true;
+    if (mcpRack) { mcpRack.replaceChildren(); mcpRack.hidden = true; }
     feed.replaceChildren();
     syncMedia([]);
+  } else if (!isAdminRole && mcpRack) {
+    mcpRack.replaceChildren();
+    mcpRack.hidden = true;
   }
   if (authChip) {
     authChip.textContent = `${isAdminRole ? 'CS' : 'C'} · ${activeOwnerCode}`;

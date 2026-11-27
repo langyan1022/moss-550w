@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-from threading import Event as ThreadEvent
+from threading import Event as ThreadEvent, RLock
 from time import perf_counter
 from typing import Literal
 from urllib.parse import urlsplit
@@ -43,7 +43,7 @@ from webpush_service import WebPushService
 from background_jobs import BackgroundJobManager
 from iot_bridge import IoTAndHardwareBridge
 from proactive_pulse import ProactivePulseEngine
-from rsi_engine import RSIEngine, _infer_scope, detect_correction_signal, detect_positive_signal
+from rsi_engine import RSIEngine
 from sag_knowledge import SAGKnowledgeBase
 from sleep_consolidator import SleepConsolidator
 from soul_memory import SoulEngine
@@ -55,9 +55,10 @@ from window_image import WindowImageError, answer_image
 from jev_contacts import handoff_alias
 from jev_handoff import CONTACT_HANDOFF_ACTION, JevHandoffs
 from jev_reply import MISSING as MISSING_REPLY_CONTEXT, parse_reply_request, parse_reply_revision, pasted_reply_request
-from media_transport import parse_transport, prepare_transport, transport_reply
+from media_transport import parse_transport
 from media_chat import MediaChat, NEGATION, QUESTION, classify, context_summary, followup_song, media_reference, music_guess, recover_artist_request, track_label, verified_media_answer, version_label
 from local_media.library import compact, song_title_key
+from core_cognitive_mixin import _MossCognitiveMixin
 from core_media_mixin import RESUME_READINGS, _MossMediaMixin
 from model_catalog import ProviderHealthTracker, before_model_request, profiles, request_json
 from mcp_configured import MODEL_INTENT_PROMPT
@@ -240,7 +241,7 @@ def _raise_draft_retry(message: str):
     raise ModelRetry(message)
 
 
-class Moss(_MossMediaMixin):
+class Moss(_MossMediaMixin, _MossCognitiveMixin):
     DEFAULT_OWNER = "MOSS"
 
     @staticmethod
@@ -323,42 +324,6 @@ class Moss(_MossMediaMixin):
     def _track_resume_stop(self, value):
         self._slot(self.DEFAULT_OWNER).track_resume_stop = value
 
-    def sync_note_sag(self, item: dict | None, *, archived: bool = False):
-        """Domain SSoT: keep SAG knowledge synced whenever a host note is created/updated/archived."""
-        if not item or not item.get("id"):
-            return
-        try:
-            ref = f"note:{item['id']}"
-            if archived:
-                self.sag.delete_by_source_ref("note", ref)
-            else:
-                text = str(item.get("text") or "").strip()
-                if text:
-                    self.sag.upsert_event(content=text, title=text[:40], source="note", source_ref=ref)
-        except Exception:
-            pass
-
-    def sync_calendar_sag(self, receipt: dict | None):
-        """Domain SSoT: keep SAG knowledge synced whenever a host calendar event is created/moved/cancelled."""
-        if not receipt or not receipt.get("operation_id"):
-            return
-        try:
-            ref = f"calendar:{receipt['operation_id']}"
-            if receipt.get("action") == "calendar_cancel":
-                self.sag.delete_by_source_ref("calendar", ref)
-            else:
-                title = str(receipt.get("title") or "日程").strip()
-                slot_str = str(receipt.get("slot") or "").strip()[:64]
-                self.sag.upsert_event(
-                    content=f"本机日程：{title}，时间 {slot_str}" if slot_str else f"本机日程：{title}",
-                    title=f"日程 {title[:36]}",
-                    source="calendar",
-                    source_ref=ref,
-                    pointer_ref=ref,
-                )
-        except Exception as exc:
-            self.sag._log(f"sync_calendar_sag failed: {exc}", level="warn")
-
     def chat_owner(self, chat_id: str) -> str | None:
         row = self.db.execute("SELECT owner_code FROM chats WHERE id=?", (chat_id,)).fetchone()
         return self.normalize_owner(row[0]) if row else None
@@ -431,14 +396,14 @@ class Moss(_MossMediaMixin):
         owner = self.normalize_owner(owner_code)
         if owner == self.DEFAULT_OWNER:
             if preset_id != self.personality_id:
-                with self.db:
+                with self._db_lock, self.db:
                     self.db.execute("UPDATE personality_selection SET preset=? WHERE id=1", (preset_id,))
                     self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
                 self.personality_id = preset_id
                 self._notify(owner)
             return preset_id
         now_s = datetime.now().isoformat(timespec="seconds")
-        with self.db:
+        with self._db_lock, self.db:
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS console_prefs(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)"
             )
@@ -459,7 +424,8 @@ class Moss(_MossMediaMixin):
             raise ValueError("写入等待时间不能小于零")
         self.drafts = Path(data_dir).resolve() / "drafts"
         self.drafts.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.drafts.parent / "session.sqlite3", timeout=5.0)
+        self.db = sqlite3.connect(self.drafts.parent / "session.sqlite3", timeout=5.0, check_same_thread=False)
+        self._db_lock = RLock()
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.execute("PRAGMA busy_timeout=5000")
@@ -467,19 +433,19 @@ class Moss(_MossMediaMixin):
         self.chat_id = install_schema(self.db)
         self.timers = TimerStore(self.db)
         self.notes = NoteStore(self.db)
-        self.rsi = RSIEngine(self.db, self.drafts.parent)
-        self.sag = SAGKnowledgeBase(self.db)
+        self.rsi = RSIEngine(self.db, self.drafts.parent, db_lock=self._db_lock)
+        self.sag = SAGKnowledgeBase(self.db, db_lock=self._db_lock)
         self.soul = SoulEngine(self.db, self.sag)
-        self.pulse = ProactivePulseEngine(self.db)
-        self.consolidator = SleepConsolidator(self.db, self.sag, soul=self.soul)
-        self.jobs = BackgroundJobManager(self.db, self.sag, on_alert=self.pulse._emit_alert)
-        self.iot = IoTAndHardwareBridge(self.db, on_alert=self.pulse._emit_alert)
+        self.pulse = ProactivePulseEngine(self.db, db_lock=self._db_lock)
+        self.consolidator = SleepConsolidator(self.db, self.sag, soul=self.soul, db_lock=self._db_lock)
+        self.jobs = BackgroundJobManager(self.db, self.sag, db_lock=self._db_lock, on_alert=self.pulse._emit_alert)
+        self.iot = IoTAndHardwareBridge(self.db, db_lock=self._db_lock, on_alert=self.pulse._emit_alert)
         self.routines = RecurringTaskStore(self.db)
         self.music_prefs = MusicPrefsStore(self.db)
         self.online_music = OnlineMusicHub(self.drafts.parent)
         self.mcp_broker = McpElicitationBroker(on_change=self._notify)
         self.mcp_progress = McpProgressRegistry(on_change=self._notify)
-        self.webpush = WebPushService(self.db)
+        self.webpush = WebPushService(self.db, db_lock=self._db_lock)
         self._push_tasks: set[asyncio.Task] = set()
         self.pulse.on_push = self._schedule_webpush
         self._last_activity = perf_counter()
@@ -610,7 +576,7 @@ class Moss(_MossMediaMixin):
         if not self.model_available(key):
             raise ValueError("该模型未配置可用的本机凭据")
         if key != self.model_id:
-            with self.db:
+            with self._db_lock, self.db:
                 self.db.execute("UPDATE model_selection SET provider=? WHERE id=1", (key,))
                 self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
             self.model_id, self.agent = key, None
@@ -642,33 +608,6 @@ class Moss(_MossMediaMixin):
                 and not (NO_PLAY.search(target_q) or NEGATION.search(target_q) or QUESTION.search(target_q))):
             _raise_draft_retry("用户已要求播放。请按用户条件选一个匹配的候选，调用 play_audio，然后报告结果。")
         return verified_media_answer(answer, media)
-
-    def _reminder_media(self, timer, player, chat_id=None):
-        label = timer.get("label", "")
-        match = re.search(r"(?:这|刚才那)(?:一)?(首|段|个)(歌曲?|音乐|曲子|视频|影片|片段)?", label)
-        if not match or (match[1] != "首" and not match[2]):
-            return None
-        kind = "audio" if match[1] == "首" or match[2] in {"歌", "歌曲", "音乐", "曲子"} else "video"
-        target_chat = chat_id or self.chat_id
-        if player and player.get("state") != "idle" and self.page_playback(player, chat_id=target_chat):
-            turn = self._get(player["turn_id"])
-            selected = self.playback_item(turn, player["media_id"])
-        else:
-            row = self.db.execute("""SELECT doc FROM turns WHERE chat_id=? AND json_type(doc,'$.media')='object'
-                                  AND json_extract(doc,'$.status') NOT IN ('cancelled','error')
-                                  ORDER BY rowid DESC LIMIT 1""", (target_chat,)).fetchone()
-            if not row:
-                return None
-            turn = json.loads(row[0])
-            selected = (turn.get("media") or {}).get("selected")
-        if not selected or selected.get("kind") != kind:
-            return None
-        for i, item in enumerate((turn.get("media") or {}).get("items") or (), 1):
-            if (item.get("media_id") == selected.get("media_id") and item.get("subtitle") == selected.get("subtitle")
-                    and item.get("source_kind") in {"local", "nas"}):
-                return {"chat_id": target_chat, "turn_id": turn["id"], "media_id": item["media_id"],
-                        "index": i, "title": item["title"]}
-        return None
 
     async def _prepare_search(self, ctx, definition):
         turn = self._get(ctx.deps)
@@ -776,11 +715,12 @@ class Moss(_MossMediaMixin):
 
     def _state_metadata(self, owner_code=None):
         owner = self.normalize_owner(owner_code)
-        active_chat = self.active_chat_for(owner)
-        revision, = self.db.execute("SELECT revision FROM state WHERE id=1").fetchone()
-        chats = [{"id": key, "title": title, "created_at": date} for key, title, date in
-                 self.db.execute("SELECT id,title,created_at FROM chats WHERE COALESCE(owner_code,'MOSS')=? ORDER BY rowid DESC", (owner,))]
-        items = self.list_memories(owner)
+        with self._db_lock:
+            active_chat = self.active_chat_for(owner)
+            revision, = self.db.execute("SELECT revision FROM state WHERE id=1").fetchone()
+            chats = [{"id": key, "title": title, "created_at": date} for key, title, date in
+                     self.db.execute("SELECT id,title,created_at FROM chats WHERE COALESCE(owner_code,'MOSS')=? ORDER BY rowid DESC", (owner,))]
+            items = self.list_memories(owner)
         return {"revision": revision, "owner_code": owner, "chats": chats, "chat_id": active_chat,
                 "memories": items, "memory_limits": limits(items), "model_id": self.model_id, "model": self.model_name,
                 "personality_id": self.owner_personality(owner), "personalities": personality_list(),
@@ -796,14 +736,16 @@ class Moss(_MossMediaMixin):
                 "memory_index_error": self.index.error if self.index else None}
 
     def state(self, *, transport_owner=None, owner_code=None):
-        snapshot = self._state_metadata(owner_code=owner_code)
-        chat_id = snapshot["chat_id"]
-        snapshot["turns"] = [self._public_turn(doc, counts, transport_owner, chat_id=chat_id)
-                             for _, doc, counts in self._turn_rows(chat_id)]
+        with self._db_lock:
+            snapshot = self._state_metadata(owner_code=owner_code)
+            chat_id = snapshot["chat_id"]
+            snapshot["turns"] = [self._public_turn(doc, counts, transport_owner, chat_id=chat_id)
+                                 for _, doc, counts in self._turn_rows(chat_id)]
         return snapshot
 
     def list_memories(self, owner_code=None):
-        return memories(self.db, owner_code=self.normalize_owner(owner_code))
+        with self._db_lock:
+            return memories(self.db, owner_code=self.normalize_owner(owner_code))
 
     def _memory_provenance(self, turn, version_field="_memory_versions", owner_code=None):
         versions = turn.get(version_field, turn.get("_memory_versions"))
@@ -819,7 +761,7 @@ class Moss(_MossMediaMixin):
         previous_error = self.timers.windows_error
         await self.timers.sync_windows()
         if previous_error != self.timers.windows_error:
-            with self.db:
+            with self._db_lock, self.db:
                 self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
             self._notify()
 
@@ -831,142 +773,6 @@ class Moss(_MossMediaMixin):
         elif self.on_change:
             self.on_change()
 
-    def cascade_forget_memory(self, mem_id: str, mem_text: str = "", extra_keyword: str = "", *, owner_code: str = "MOSS"):
-        """Cascade memory removal/supersession to SAG events, distilled profile traits, and stale episodes."""
-        owner = self.normalize_owner(owner_code)
-        try:
-            self.sag.delete_by_source_ref("memory", f"memory:{mem_id}", owner_code=owner)
-        except Exception as exc:
-            self.sag._log(f"cascade_forget_memory sag cleanup failed ({mem_id}): {exc}", level="warn")
-        try:
-            if getattr(self, "soul", None) is not None:
-                needles = [n.casefold() for n in (mem_text, extra_keyword) if n and len(n.strip()) >= 2]
-                if needles:
-                    for tr in self.soul.list_profile(limit=48, owner_code=owner):
-                        if tr.get("source") == "distill":
-                            t_blob = f"{tr['key']} {tr['value']}".casefold()
-                            if any(n in t_blob or (len(tr["value"]) >= 2 and tr["value"].casefold() in " ".join(needles)) for n in needles):
-                                self.soul.delete_profile(tr["key"], owner_code=owner)
-                    for needle in needles:
-                        self.soul.invalidate_episodes_matching(needle, owner_code=owner)
-                self.soul.sync_memories_to_sag_and_profile(owner_code=owner)
-        except Exception as exc:
-            self.sag._log(f"cascade_forget_memory soul cleanup failed ({mem_id}): {exc}", level="warn")
-
-    def _index_failed(self, reason):
-        self.index.error = reason
-        self._indexed_memories = None
-        self._index_retry_after = asyncio.get_running_loop().time() + MEMORY_RETRY_SECONDS
-        self._publish_index_status()
-
-    def _publish_index_status(self):
-        if self.index.error != self._published_index_error:
-            with self.db:
-                self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
-            self._notify()
-
-    async def _sync_index_worker(self, owner_code: str = "MOSS"):
-        owner = self.normalize_owner(owner_code)
-        if owner != self.DEFAULT_OWNER:
-            try:
-                await self.index.request("sync", lambda o=owner: self.list_memories(o), owner_code=owner)
-            except ValueError as exc:
-                self._index_failed(str(exc))
-            return
-        while not self.closing:
-            snapshot = tuple((item["id"], item["text"]) for item in self.list_memories())
-            try:
-                await self.index.request("sync", self.list_memories)
-            except ValueError as exc:
-                self._index_failed(str(exc))
-                return
-            self._indexed_memories = snapshot
-            self._index_retry_after = 0
-            self._publish_index_status()
-            if snapshot == tuple((item["id"], item["text"]) for item in self.list_memories()):
-                return
-
-    async def _sync_index(self, *, foreground=True, owner_code=None):
-        if not self.index or asyncio.get_running_loop().time() < self._index_retry_after:
-            return
-        owner = self.normalize_owner(owner_code)
-        if owner != self.DEFAULT_OWNER:
-            job = self._owner_index_sync_jobs.get(owner)
-            if job is None or job.done():
-                job = asyncio.create_task(self._sync_index_worker(owner))
-                self._owner_index_sync_jobs[owner] = job
-            if foreground:
-                completed, _ = await asyncio.wait({job}, timeout=MEMORY_FOREGROUND_SECONDS)
-                if not completed:
-                    self._index_failed("本机语义索引同步较慢，已保存到本地记忆。")
-            return
-        if self._index_sync_job is None or self._index_sync_job.done():
-            self._index_sync_job = asyncio.create_task(self._sync_index_worker())
-        if foreground:
-            completed, _ = await asyncio.wait({self._index_sync_job}, timeout=MEMORY_FOREGROUND_SECONDS)
-            if not completed:
-                self._index_failed("本机语义索引同步较慢，已保存到本地记忆。")
-
-    async def remember(self, text, *, owner_code=None):
-        owner = self.normalize_owner(owner_code)
-        before_map = {m["id"]: m["text"] for m in self.list_memories(owner)}
-        with self.db:
-            key, change = save_memory(self.db, text, source="panel", owner_code=owner)
-            if change != "unchanged":
-                self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
-        if change != "unchanged":
-            if change == "updated" and key in before_map and before_map[key] != text:
-                self.cascade_forget_memory(key, before_map[key], owner_code=owner)
-            try:
-                self.soul.sync_memories_to_sag_and_profile(owner_code=owner)
-            except Exception:
-                pass
-            self._notify(owner)
-        await self._sync_index(owner_code=owner)
-        return key
-
-    async def _relevant_memories(self, question, *, owner_code=None):
-        if ignore_personal_memory(question):
-            return []
-        owner = self.normalize_owner(owner_code)
-        items = self.list_memories(owner)
-        related = select_memories(question, items)
-        owner_job = self._index_sync_job if owner == self.DEFAULT_OWNER else self._owner_index_sync_jobs.get(owner)
-        if (not self.index or asyncio.get_running_loop().time() < self._index_retry_after or
-                (owner_job is not None and not owner_job.done())):
-            return related
-        snapshot = tuple((item["id"], item["text"]) for item in items)
-        personal = re.search(r"我的|我(?:平时|通常|以前|习惯|偏好|喜欢)|替我|按我|记得|记忆|之前说过|上次", question)
-        if not local_recall_only(question) and items and (related or personal):
-            try:
-                async with asyncio.timeout(MEMORY_FOREGROUND_SECONDS):
-                    if owner == self.DEFAULT_OWNER:
-                        selected = await self.index.select(question, self.list_memories)
-                    else:
-                        selected = await self.index.select(question, lambda o=owner: self.list_memories(o), owner_code=owner)
-            except (TimeoutError, ValueError) as exc:
-                self._index_failed(str(exc) or "本机语义检索响应较慢，本轮已使用本地记忆。")
-                return select_memories(question, self.list_memories(owner))
-            if owner == self.DEFAULT_OWNER:
-                self._indexed_memories = snapshot
-            self._publish_index_status()
-            return selected
-        if owner == self.DEFAULT_OWNER and self._indexed_memories != snapshot:
-            await self._sync_index(foreground=False, owner_code=owner)
-        return related
-
-    async def forget(self, key, *, owner_code=None):
-        owner = self.normalize_owner(owner_code)
-        prev_row = self.db.execute("SELECT text FROM memories WHERE id=? AND COALESCE(owner_code,'MOSS')=?", (key, owner)).fetchone()
-        prev_text = prev_row[0] if prev_row else ""
-        with self.db:
-            remove_memory(self.db, key, owner_code=owner)
-            self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
-        self.cascade_forget_memory(key, prev_text, owner_code=owner)
-        self._notify(owner)
-        await self._sync_index(owner_code=owner)
-        return key
-
     def _check_owner_idle(self, owner: str):
         self._check_idle(owner_code=owner)
 
@@ -976,7 +782,7 @@ class Moss(_MossMediaMixin):
         self._check_owner_idle(owner)
         self._cancel_track_resume(owner)
         key = uuid4().hex
-        with self.db:
+        with self._db_lock, self.db:
             self.db.execute("INSERT INTO chats(id,title,created_at,owner_code) VALUES(?,?,?,?)", (key, "新对话", now(), owner))
             self._sync_operator_chat(owner, key)
             self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
@@ -989,22 +795,24 @@ class Moss(_MossMediaMixin):
             return key
         await self._await_finishing_slot(owner)
         self._check_owner_idle(owner)
-        row = self.db.execute("SELECT owner_code FROM chats WHERE id=?", (key,)).fetchone()
-        if not row:
-            raise ValueError("找不到这段对话")
-        if self.normalize_owner(row[0]) != owner:
-            raise PermissionError("无权切换到其他授权人员的对话")
-        self._cancel_track_resume(owner)
-        with self.db:
-            self._sync_operator_chat(owner, key)
-            self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
+        with self._db_lock:
+            row = self.db.execute("SELECT owner_code FROM chats WHERE id=?", (key,)).fetchone()
+            if not row:
+                raise ValueError("找不到这段对话")
+            if self.normalize_owner(row[0]) != owner:
+                raise PermissionError("无权切换到其他授权人员的对话")
+            self._cancel_track_resume(owner)
+            with self.db:
+                self._sync_operator_chat(owner, key)
+                self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
         self._notify(owner)
         return key
 
     def _get(self, turn_id):
         if turn_id in getattr(self, "_ephemeral_turns", ()):
             return dict(self._ephemeral_turns[turn_id])
-        row = self.db.execute("SELECT doc,chat_id FROM turns WHERE id=?", (turn_id,)).fetchone()
+        with self._db_lock:
+            row = self.db.execute("SELECT doc,chat_id FROM turns WHERE id=?", (turn_id,)).fetchone()
         if not row:
             raise ValueError("找不到这轮对话")
         return {**json.loads(row[0]), "chat_id": row[1]}
@@ -1015,7 +823,9 @@ class Moss(_MossMediaMixin):
         if before is not None:
             query += " AND rowid < (SELECT rowid FROM turns WHERE id=? AND chat_id=?)"
             params += (before, chat_id)
-        for doc, in self.db.execute(query + " ORDER BY rowid DESC", params):
+        with self._db_lock:
+            rows = self.db.execute(query + " ORDER BY rowid DESC", params).fetchall()
+        for doc, in rows:
             yield {**json.loads(doc), "chat_id": chat_id}
 
     def _note_list_origin(self, last, chat_id=None):
@@ -1085,12 +895,24 @@ class Moss(_MossMediaMixin):
             ).fetchone() is not None
         )
 
+    def has_thinking_turn(self) -> bool:
+        """True only while a turn or job is actively executing (ignores stale awaiting-confirmation 'pending' rows)."""
+        if any(s.job and not s.job.done() for s in self._slots.values()):
+            return True
+        with self._db_lock:
+            return (
+                self.db.execute(
+                    "SELECT 1 FROM turns WHERE json_extract(doc,'$.status') IN ('thinking', 'saving') LIMIT 1"
+                ).fetchone() is not None
+            )
+
     def known_owners(self) -> list[str]:
         owners = [self.DEFAULT_OWNER]
         try:
-            rows = self.db.execute(
-                "SELECT DISTINCT COALESCE(owner_code, 'MOSS') FROM chats ORDER BY rowid DESC LIMIT 12"
-            ).fetchall()
+            with self._db_lock:
+                rows = self.db.execute(
+                    "SELECT DISTINCT COALESCE(owner_code, 'MOSS') FROM chats ORDER BY rowid DESC LIMIT 12"
+                ).fetchall()
             for (raw,) in rows:
                 o = self.normalize_owner(raw)
                 if o not in owners:
@@ -1111,7 +933,7 @@ class Moss(_MossMediaMixin):
         if updated["id"] in getattr(self, "_ephemeral_turns", ()):
             self._ephemeral_turns[updated["id"]] = updated
             return updated
-        with self.db:
+        with self._db_lock, self.db:
             self.db.execute("UPDATE turns SET doc=? WHERE id=?",
                             (json.dumps(updated, ensure_ascii=False), updated["id"]))
             if pending is not None or updated["status"] not in ACTIVE:
@@ -1121,7 +943,8 @@ class Moss(_MossMediaMixin):
         return updated
 
     def _pending(self, turn):
-        value, = self.db.execute("SELECT pending FROM turns WHERE id=?", (turn["id"],)).fetchone()
+        with self._db_lock:
+            value, = self.db.execute("SELECT pending FROM turns WHERE id=?", (turn["id"],)).fetchone()
         if not value:
             raise ValueError("缺少待确认的模型会话")
         from draft_runtime import validate_pending_draft
@@ -1287,309 +1110,6 @@ class Moss(_MossMediaMixin):
                     *ordered,
                 ]
         return ordered, inherited
-
-    async def select_media(self, chat_id, turn_id, media_id, index=None, *, owner_code=None):
-        owner = self.normalize_owner(owner_code)
-        self.require_chat_owner(chat_id, owner)
-        if chat_id != self.active_chat_for(owner):
-            raise ValueError("请先切换到这份候选列表所属的对话")
-        source = self._get(turn_id)
-        if source["chat_id"] != chat_id or source["status"] in {"cancelled", "error"}:
-            raise ValueError("这份候选列表不属于当前对话或已失效")
-        context = source.get("media") or {}
-        if index is not None and (type(index) is not int or not 1 <= index <= len(context.get("items") or ())):
-            raise ValueError("候选序号不在本轮列表中")
-        for n, item in enumerate(context.get("items") or (), 1):
-            if ((index is None or n == index) and item.get("media_id") == media_id and media_id and item.get("kind") in {"audio", "video"}
-                    and item.get("source_kind") in {"local", "nas"}):
-                unit = "个视频" if item["kind"] == "video" else "首"
-                return await self.message(f"播放第 {n} {unit}", chat_id=chat_id, _selection=(n, context), owner_code=owner)
-            if ((index is None or n == index) and item.get("media_id") == media_id and media_id
-                    and item.get("kind") == "audio" and item.get("source_kind") == "online"):
-                updated = {**context, "selected": item, "autoplay": True, "play_mode": "track",
-                           "playback": None, "show_audio": True}
-                self._update(source, media=updated)
-                return source["id"]
-        raise ValueError("所选项目不在这轮的媒体列表中")
-
-    async def _run_online_music(self, intent, context, *, reason="explicit", local_view=None, exclude_providers=None, preferred_provider=None, owner_code="MOSS"):
-        """Query open online catalogs / Navidrome / RadioBrowser and build standard HUD media view."""
-        query = str(intent.get("query") or "").strip()
-        if not query:
-            if intent.get("title") and intent.get("artist"):
-                query = f"{intent['title']} {intent['artist']}"
-            elif intent.get("title"):
-                query = str(intent["title"]).strip()
-            elif intent.get("artist"):
-                query = str(intent["artist"]).strip()
-            elif intent.get("category_label"):
-                query = str(intent["category_label"]).strip()
-            elif intent.get("folder_hint"):
-                query = re.sub(r"^\d+-", "", str(intent["folder_hint"])).strip()
-        should_play = bool(intent.get("play", intent.get("action") != "search"))
-        exclude_mid = None
-        if isinstance(context, dict):
-            sel = context.get("selected") or {}
-            if sel.get("source_kind") == "online" and (intent.get("change_track") or intent.get("require_different")):
-                exclude_mid = sel.get("media_id")
-        blocked_ids = set()
-        fav_ids = set()
-        try:
-            blocked_ids = self.music_prefs.blocked_ids(owner_code=owner_code)
-            fav_ids = self.music_prefs.favorite_ids(owner_code=owner_code)
-        except Exception:
-            blocked_ids = set()
-            fav_ids = set()
-        res = await self.online_music.search_tracks(
-            query,
-            limit=6,
-            explicit_radio=bool(intent.get("explicit_radio")),
-            preferred_provider=preferred_provider if preferred_provider is not None else intent.get("provider"),
-            exclude_providers=exclude_providers,
-            blocked_ids=blocked_ids,
-            exclude_media_id=exclude_mid,
-        )
-        items = res.get("items") or []
-        if fav_ids and items and not intent.get("change_track"):
-            items = sorted(items, key=lambda it: it.get("media_id") not in fav_ids)
-        if not items:
-            return None
-        chosen = items[0] if should_play else None
-        top = items[0]
-        provider_label = top.get("source_label") or "在线曲库"
-        artist_note = f"（{top['artist']}）" if top.get("artist") else ""
-        if reason == "explicit":
-            if top.get("live"):
-                reply = (
-                    f"已从 {provider_label} 连接在线电台《{top['title']}》，当前共找到 {len(items)} 个频道。"
-                    if should_play
-                    else f"在 {provider_label} 找到 {len(items)} 个相关电台，第 1 个是《{top['title']}》。"
-                )
-            elif should_play:
-                reply = f"已从 {provider_label} 为你找到并开始播放《{top['title']}》{artist_note}。"
-            else:
-                reply = f"在 {provider_label} 找到 {len(items)} 首在线曲目，第 1 首是《{top['title']}》{artist_note}。"
-        elif reason == "offline":
-            prefix = "本机/NAS 媒体源当前离线，"
-            reply = (
-                f"{prefix}已自动切换至在线曲库（{provider_label}）播放《{top['title']}》{artist_note}。"
-                if should_play
-                else f"{prefix}已从在线曲库（{provider_label}）找到 {len(items)} 首候选。"
-            )
-        else:
-            prefix = "本地曲库暂无匹配，"
-            reply = (
-                f"{prefix}已从在线曲库（{provider_label}）为你找到并开始播放《{top['title']}》{artist_note}。"
-                if should_play
-                else f"{prefix}已从在线曲库（{provider_label}）找到 {len(items)} 首候选。"
-            )
-        view = {
-            "action": "listen" if should_play else "search",
-            "kind": "audio",
-            "query": query,
-            "items": items,
-            "selected": chosen,
-            "autoplay": bool(should_play and chosen),
-            "play_mode": "track" if (should_play and chosen) else None,
-            "playback": None,
-            "show_audio": True,
-            "online": True,
-            "unavailable_sources": (local_view or {}).get("unavailable_sources") or [],
-            "consulted_sources": res.get("providers_consulted") or [],
-        }
-        return reply, view
-
-    async def resolve_media_execution(self, intent, context, turn, *, user_text=""):
-        """Fused local-first + Navidrome + open-catalog online music router (hermetic under test isolation)."""
-        action = intent.get("action")
-        turn_owner = (turn or {}).get("owner_code") or (self.chat_owner((turn or {}).get("chat_id") or "") or self.DEFAULT_OWNER)
-        if action == "select" and isinstance(context, dict):
-            online_items = [it for it in (context.get("items") or []) if it.get("source_kind") == "online"]
-            if online_items and len(online_items) == len(context.get("items") or []):
-                should_play = bool(intent.get("play", True))
-                sel = context.get("selected") or {}
-                cur_idx = next((i for i, it in enumerate(online_items) if it.get("media_id") == sel.get("media_id")), 0)
-                idx = intent.get("index")
-                offset = intent.get("offset")
-                if isinstance(idx, int) and 1 <= idx <= len(online_items):
-                    chosen_idx = idx - 1
-                elif isinstance(offset, int) and offset != 0:
-                    chosen_idx = (cur_idx + offset) % len(online_items)
-                elif intent.get("cue_navigation") == "prev":
-                    chosen_idx = (cur_idx - 1) % len(online_items)
-                elif len(online_items) > 1 and (
-                    intent.get("cue_navigation") == "next"
-                    or intent.get("change_track")
-                    or intent.get("require_different")
-                ):
-                    chosen_idx = (cur_idx + 1) % len(online_items)
-                elif len(online_items) == 1 and (intent.get("change_track") or intent.get("require_different")) and self.online_music.is_active():
-                    more = await self._run_online_music(
-                        {"action": "listen", "kind": "audio", "query": context.get("query") or "", "play": should_play,
-                         "change_track": True, "explicit_radio": bool(online_items[0].get("live"))},
-                        context,
-                        reason="explicit",
-                        owner_code=turn_owner,
-                    )
-                    if more is not None:
-                        return more
-                    chosen_idx = 0
-                else:
-                    chosen_idx = cur_idx
-                chosen = online_items[chosen_idx]
-                artist_note = f"（{chosen['artist']}）" if chosen.get("artist") else ""
-                verb = "已切换到" if should_play else "已选中"
-                prefix = "在线电台" if chosen.get("live") else f"第 {chosen_idx + 1} 首"
-                reply = f"{verb}{prefix}《{chosen['title']}》{artist_note}。"
-                return reply, {
-                    **context,
-                    "selected": chosen,
-                    "autoplay": should_play,
-                    "play_mode": "track" if should_play else None,
-                    "playback": None,
-                    "show_audio": True,
-                    "online": True,
-                }
-
-        if intent.get("online_only") or intent.get("provider") or intent.get("explicit_radio"):
-            if not self.online_music.is_active():
-                msg = (
-                    "当前处于离线隔离模式，在线曲库已禁用。"
-                    if self.online_music.is_isolated()
-                    else "在线曲库当前已关闭，可在“设置 -> 02 · 语音与音频 -> 在线开源曲库与私有 Navidrome”中启用。"
-                )
-                return msg, {
-                    "action": action or "search",
-                    "kind": "audio",
-                    "query": str(intent.get("query") or ""),
-                    "items": [],
-                    "selected": None,
-                    "autoplay": False,
-                    "play_mode": None,
-                    "show_audio": False,
-                    "online": True,
-                    "unavailable_sources": ["online"],
-                }
-            online_res = await self._run_online_music(intent, context, reason="explicit", owner_code=turn_owner)
-            if online_res is not None:
-                return online_res
-            return "暂时没有检索到符合条件的在线曲目或电台，请换个关键词试试，或检查网络连接。", {
-                "action": action or "search",
-                "kind": "audio",
-                "query": str(intent.get("query") or ""),
-                "items": [],
-                "selected": None,
-                "autoplay": False,
-                "play_mode": None,
-                "show_audio": False,
-                "online": True,
-                "unavailable_sources": [],
-            }
-
-        local_only = bool(intent.get("local_only") or re.search(
-            r"只(?:查|搜|看|听|放)(?:本地|本机)|不(?:联网|用网|要联网|是在线)|别联网|(?:仅|只)?(?:在|用)?(?:本地|本机)(?:音乐|歌曲|歌)",
-            user_text or "",
-        ))
-        local_intent = dict(intent)
-        try:
-            blocked_ids = self.music_prefs.blocked_ids(owner_code=turn_owner)
-            fav_ids = self.music_prefs.favorite_ids(owner_code=turn_owner)
-            if blocked_ids:
-                local_intent["_blocked_media_ids"] = blocked_ids
-            if fav_ids:
-                local_intent["_favorite_media_ids"] = fav_ids
-        except Exception:
-            pass
-        reply, view = await self.media.execute(local_intent, context, turn)
-        if (
-            self.online_music.is_active()
-            and not local_only
-            and action in {"listen", "search", "named_song", "play_match", "index_unavailable"}
-            and intent.get("kind", "audio") in {"audio", None}
-        ):
-            items = view.get("items") or []
-            unavail = view.get("unavailable_sources") or []
-            unsupported = view.get("unsupported_audio") or []
-            cfg = self.online_music.public_config()
-            offline_flag = bool(unavail) or action == "index_unavailable"
-            want_fallback = (
-                offline_flag and cfg.get("fallback_when_offline", True)
-            ) or (not items and not offline_flag and cfg.get("fallback_when_empty", True))
-            if not items and want_fallback:
-                exclude_provs = set()
-                if offline_flag:
-                    # If local drive is offline and Navidrome points locally, skip Navidrome to avoid stale 502s.
-                    nav_url = (cfg.get("navidrome") or {}).get("url") or ""
-                    if urlsplit(nav_url).hostname in {"127.0.0.1", "localhost", "::1"}:
-                        exclude_provs.add("navidrome")
-                # If local files exist on disk only in unsupported formats (e.g., .dsf/.dff), try Navidrome transcoding first without replacing with random public tracks.
-                pref_prov = "navidrome" if unsupported else None
-                online_res = await self._run_online_music(
-                    intent,
-                    context,
-                    reason="offline" if offline_flag else "empty",
-                    local_view=view,
-                    exclude_providers=exclude_provs or None,
-                    preferred_provider=pref_prov,
-                    owner_code=turn_owner,
-                )
-                if online_res is not None:
-                    return online_res
-        return reply, view
-
-    def finish_transport(self, report, *, owner_code=None):
-        turn_id = report.get("turn_id")
-        if not isinstance(turn_id, str):
-            raise ValueError("缺少播放控制轮次")
-        turn = self._get(turn_id)
-        if owner_code is not None:
-            self.require_chat_owner(turn["chat_id"], owner_code)
-        if turn["chat_id"] != report.get("chat_id") or not turn.get("transport"):
-            raise ValueError("找不到这次播放控制")
-        instruction = turn["transport"]
-        reply = transport_reply(instruction, report)
-        if instruction.get("event"):
-            if report["event"] != instruction["event"]:
-                raise ValueError("这次播放控制已经处理")
-            return
-        self._update(turn, status="replied", route_note="", reply=reply, replied_at=now(),
-                     transport={**instruction, "event": report["event"], "position": report.get("position"),
-                                "cancelled_queue": report.get("cancelled_queue") is True})
-
-    def _record_transport(self, turn, command, player, request_id, queued_player):
-        target_chat = turn["chat_id"]
-        if request_id is not None and not isinstance(request_id, str):
-            raise ValueError("播放器请求标识无效")
-        queued = None
-        pending_replacement = False
-        if queued_player is not None:
-            if not isinstance(queued_player, dict) or not isinstance(queued_player.get("turn_id"), str):
-                raise ValueError("待播放目标无效")
-            origin = self._get(queued_player["turn_id"])
-            queued_id = queued_player.get("media_id")
-            scheduled = self.playback_item(origin, queued_id)
-            media = origin.get("media") or {}
-            replacement_selected = queued_id and media.get("recovered_from") == queued_id and not origin.get("browser_playback")
-            if not scheduled and replacement_selected:
-                # The page may have requested cancellation while the copy was being replaced.
-                scheduled = media.get("selected")
-            if origin["chat_id"] != target_chat or not scheduled:
-                raise ValueError("待播放目标与当前对话不符")
-            pending_replacement = (replacement_selected and media.get("resume_position_s") is not None
-                                   and isinstance(player, dict) and player.get("state") == "failed"
-                                   and player.get("turn_id") == origin["id"] and player.get("media_id") == queued_id)
-            queued = {"turn_id": origin["id"], "media_id": queued_id,
-                      "title": scheduled["title"], "kind": scheduled.get("kind", "audio")}
-        snapshot = {"state": "idle"} if pending_replacement else self.page_playback(player, chat_id=target_chat) if player is not None else None
-        item = self.playback_item(self._get(player["turn_id"]), player["media_id"]) if snapshot and snapshot["state"] != "idle" else None
-        turn.update(status="replied", source="transport")
-        turn.update(prepare_transport(*command, snapshot, item, player, request_id, queued))
-        if turn["reply"]:
-            turn["replied_at"] = now()
-        with self.db:
-            self._insert_turn(turn)
-        self._notify(self.chat_owner(target_chat))
-        return turn["id"]
 
     async def message(self, text, chat_id=None, *, _selection=None, player=None, transport_request_id=None, queued_player=None,
                       reply_context_turn=None, reply_context_goal=None, reply_context_request_id=None,
@@ -2033,13 +1553,14 @@ class Moss(_MossMediaMixin):
         return calendar_list_reply(intent, list_events(self.db, intent))
 
     def _insert_turn(self, turn):
-        if not self.db.execute("SELECT 1 FROM turns WHERE chat_id=? LIMIT 1", (turn["chat_id"],)).fetchone():
-            title = "便签" if turn.get("source") == "notes" else chat_title(turn["user"])
-            self.db.execute("UPDATE chats SET title=? WHERE id=?", (title, turn["chat_id"]))
-        self.db.execute("""INSERT INTO turns(id,doc,chat_id,cloud_requests)
-                          VALUES(?,?,?,'{"complete":true,"by_provider":{}}')""",
-                        (turn["id"], json.dumps(turn, ensure_ascii=False), turn["chat_id"]))
-        self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
+        with self._db_lock:
+            if not self.db.execute("SELECT 1 FROM turns WHERE chat_id=? LIMIT 1", (turn["chat_id"],)).fetchone():
+                title = "便签" if turn.get("source") == "notes" else chat_title(turn["user"])
+                self.db.execute("UPDATE chats SET title=? WHERE id=?", (title, turn["chat_id"]))
+            self.db.execute("""INSERT INTO turns(id,doc,chat_id,cloud_requests)
+                              VALUES(?,?,?,'{"complete":true,"by_provider":{}}')""",
+                            (turn["id"], json.dumps(turn, ensure_ascii=False), turn["chat_id"]))
+            self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
 
     @staticmethod
     def _require_pending_draft(turn):
@@ -2092,7 +1613,8 @@ class Moss(_MossMediaMixin):
         if slot.job and not slot.job.done():
             row_status = None
             if slot.task_turn:
-                row = self.db.execute("SELECT json_extract(doc,'$.status') FROM turns WHERE id=?", (slot.task_turn,)).fetchone()
+                with self._db_lock:
+                    row = self.db.execute("SELECT json_extract(doc,'$.status') FROM turns WHERE id=?", (slot.task_turn,)).fetchone()
                 row_status = row[0] if row else None
             if row_status not in ACTIVE:
                 try:
@@ -2130,14 +1652,14 @@ class Moss(_MossMediaMixin):
 
     def _count_cloud_request(self, turn_id, provider):
         path = "$.by_provider." + provider
-        with self.db:
+        with self._db_lock, self.db:
             changed = self.db.execute("""UPDATE turns SET cloud_requests=json_set(
                 COALESCE(cloud_requests,'{"complete":false,"by_provider":{}}'),
                 ?,COALESCE(json_extract(cloud_requests,?),0)+1) WHERE id=?""", (path, path, turn_id))
             if changed.rowcount != 1:
                 raise ValueError("云模型请求所属轮次不存在。")
             self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
-        row_c = self.db.execute("SELECT chat_id FROM turns WHERE id=?", (turn_id,)).fetchone()
+            row_c = self.db.execute("SELECT chat_id FROM turns WHERE id=?", (turn_id,)).fetchone()
         self._notify(self.chat_owner(row_c[0]) if row_c and row_c[0] else None)
 
     def _finish_calendar_event(self, turn, receipt, *, recovered=False):
@@ -2382,8 +1904,14 @@ class Moss(_MossMediaMixin):
                             if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
                         ]
                     turn = self._update(turn, source="jev" if jev else "holo", kernel="holojarvis")
-                    reply = await holo_answer(self, turn, token, history=history, instructions=instructions, named=named, jev=jev,
-                                              browser_location=browser_location, configured_location=configured_location)
+                    b_tok = ACTIVE_MCP_BROKER.set(self.mcp_broker)
+                    p_tok = ACTIVE_MCP_PROGRESS.set(self.mcp_progress)
+                    try:
+                        reply = await holo_answer(self, turn, token, history=history, instructions=instructions, named=named, jev=jev,
+                                                  browser_location=browser_location, configured_location=configured_location)
+                    finally:
+                        ACTIVE_MCP_PROGRESS.reset(p_tok)
+                        ACTIVE_MCP_BROKER.reset(b_tok)
                     if not token.cancelled and not self.closing:
                         finished = self._update(self._get(turn_id), status="replied", reply=reply, replied_at=now())
                         self._schedule_rsi_learning(finished)
@@ -2596,284 +2124,6 @@ class Moss(_MossMediaMixin):
             self._update(latest, status="saved" if latest["receipt"] else "cancelled", error=None)
         return turn_id
 
-    def self_diagnostics(self, owner_code=None) -> dict:
-        """Real-time self-perception snapshot of brain model, provider health, memory/learning, and subsystems."""
-        owner = self.normalize_owner(owner_code)
-        is_host = owner == self.DEFAULT_OWNER
-        mems = self.list_memories(owner)
-        backups = [pid for pid, _, _ in self.failover_candidates() if not self.provider_health.is_cooling(pid)]
-        try:
-            om_cfg = self.online_music.public_config()
-            om_active = bool(self.online_music.is_active())
-            om_isolated = bool(self.online_music.is_isolated())
-            om_sources = [k for k in ("navidrome", "audius", "archive", "radiobrowser", "jamendo")
-                          if (om_cfg.get(k) or {}).get("enabled", True if k in {"audius", "archive", "radiobrowser"} else False)]
-        except Exception:
-            om_active, om_isolated, om_sources = False, False, []
-        try:
-            iot_snap = self.iot.status_snapshot()
-            iot_cfg = iot_snap.get("config") or {}
-            ha_live = bool(
-                iot_cfg.get("ha_mode") == "live"
-                and iot_cfg.get("ha_enabled")
-                and str(iot_cfg.get("ha_url") or "").strip()
-                and iot_cfg.get("ha_token_configured")
-            )
-            ha_mode = "live" if ha_live else "dry_run"
-        except Exception:
-            ha_mode = "unknown"
-        diag = {
-            "identity": {
-                "unit": "MOSS-550W",
-                "owner_code": owner,
-                "is_host": is_host,
-                "personality_id": self.owner_personality(owner),
-            },
-            "brain": {
-                "active_provider": self.model_id,
-                "active_model": self.model_name,
-                "provider_available": bool(self.model_available(self.model_id)),
-                "vision_available": bool(self.model_available(WINDOW_IMAGE_PROVIDER)),
-                "healthy_backups": backups,
-                "local_cloud_cascade": self.local_cloud_cascade_enabled(),
-                "local_ctx_size": int(os.environ.get("MOSS_LOCAL_CTX_SIZE", "16384") or 16384),
-                "mcp_elicitations": self.mcp_broker.list_pending() if owner == self.DEFAULT_OWNER else [],
-                "mcp_tasks": self.mcp_progress.snapshot()[:4] if owner == self.DEFAULT_OWNER else [],
-                "provider_health": self.provider_health.snapshot(),
-                "memory_backend": "mem0" if self.index else "sqlite_hybrid",
-                "memory_index_error": self.index.error if self.index else None,
-            },
-            "subsystems": {
-                "online_music_active": om_active,
-                "online_music_isolated": om_isolated,
-                "online_music_sources": om_sources,
-                "home_assistant_mode": ha_mode,
-                "proactive_enabled": bool(self.pulse.config.get("enabled", True)),
-                "proactive_dnd": bool(self.pulse.config.get("dnd", False)),
-                "proactive_quiet_night": bool(self.pulse.config.get("auto_quiet_night", True)),
-            },
-        }
-        if is_host:
-            rsi_snap = self.rsi.status_snapshot()
-            sag_snap = self.sag.status_snapshot()
-            soul_stats = self.soul.snapshot()["stats"]
-            wm_snap = self.consolidator.latest_snapshot()
-            notes_res = self.notes.page("", archived=False, before=0, limit=50)
-            diag["cognition"] = {
-                "memories": len(mems),
-                "soul_traits": soul_stats.get("profile_count", 0),
-                "soul_beliefs": soul_stats.get("active_beliefs", 0),
-                "rsi_active_lessons": rsi_snap["active_count"],
-                "rsi_retired_lessons": rsi_snap["retired_count"],
-                "rsi_dpo_episodes": rsi_snap["dpo_export_count"],
-                "sag_events": sag_snap["event_count"],
-                "sag_entities": sag_snap["entity_count"],
-                "world_model_gen": (wm_snap or {}).get("generation_id", 0),
-                "open_notes": len(notes_res.get("items") or []),
-                "open_timers": len(self.timers.snapshot()),
-                "skills": len(self.jobs.list_skills()),
-                "routines": len(self.routines.list_tasks()),
-            }
-        else:
-            chats_cnt = self.db.execute(
-                "SELECT COUNT(*) FROM chats WHERE COALESCE(owner_code,'MOSS')=?",
-                (owner,),
-            ).fetchone()[0]
-            diag["cognition"] = {
-                "memories": len(mems),
-                "chats": chats_cnt,
-                "isolation_mode": "operator_scoped",
-            }
-        return diag
-
-    def _observe_rsi_feedback(self, previous_turns, text, *, owner_code: str | None = None):
-        if not previous_turns:
-            return
-        own = self.normalize_owner(owner_code)
-        prev = previous_turns[-1]
-        sig = detect_correction_signal(text, prev)
-        pos = False if sig else detect_positive_signal(text)
-        if sig:
-            fb_scope = _infer_scope(f"{text} {prev.get('user') or ''}")
-            last_applied = prev.get("_rsi_applied_ids") or []
-            if last_applied:
-                self.rsi.record_credit(last_applied, corrected=True, feedback_scope=fb_scope, positive=False, owner_code=own)
-                return
-            for back in reversed(previous_turns[-4:-1]):
-                applied = back.get("_rsi_applied_ids") or []
-                if applied:
-                    back_scope = _infer_scope(str(back.get("user") or ""))
-                    if back_scope == fb_scope or back_scope == "fact":
-                        self.rsi.record_credit(applied, corrected=True, feedback_scope=fb_scope, positive=False, owner_code=own)
-                        return
-        applied = prev.get("_rsi_applied_ids") or []
-        if applied:
-            self.rsi.record_credit(
-                applied, corrected=False, feedback_scope=None, positive=pos,
-                prev_user_text=(prev.get("user") or ""),
-                owner_code=own,
-            )
-
-    def _schedule_rsi_learning(self, finished_turn):
-        if self.closing or not finished_turn:
-            return
-        own = finished_turn.get("owner_code") or (
-            self.chat_owner(finished_turn.get("chat_id") or "") or self.DEFAULT_OWNER
-        )
-        own = self.normalize_owner(own)
-        try:
-            u_txt = finished_turn.get("user", "")
-            src = finished_turn.get("source") or ""
-            skip_src = src in {"timer", "jev", "window_question", "window_image", "narration"}
-            if (
-                finished_turn.get("status") == "replied"
-                and not skip_src
-                and u_txt
-                and not ignore_personal_memory(u_txt)
-                and not other_person_query(u_txt)
-            ):
-                clean_u = re.sub(r"\n?【附件《[^》\n]+》已解析[\s\S]*$", "", u_txt).strip()
-                if clean_u:
-                    distill_row = {**finished_turn, "user": clean_u}
-                    self.soul.distill_turns([distill_row], owner_code=own)
-        except Exception as exc:
-            self.sag._log(f"soul distill failed: {exc}", level="warn")
-        if "record_self_lesson" in (finished_turn.get("holo_tools") or ()):
-            return
-        recent = self._recent_turns(finished_turn["chat_id"], before=finished_turn["id"])
-        try:
-            prev = next(recent, None)
-        finally:
-            recent.close()
-        sig = detect_correction_signal(finished_turn.get("user", ""), prev)
-        if not sig:
-            return
-        if self._rsi_job and not self._rsi_job.done():
-            self._rsi_pending_args = (prev, finished_turn, sig, own)
-            return
-        self._rsi_job = asyncio.create_task(self._run_rsi_distill(prev, finished_turn, sig, own))
-
-    async def _run_rsi_distill(self, prev_turn, finished_turn, sig, owner_code="MOSS"):
-        before_model_request.set(None)
-        pending = (prev_turn, finished_turn, sig, owner_code)
-        while pending is not None and not self.closing:
-            prev_t, fin_t, cur_sig, own = pending
-            self._rsi_pending_args = None
-            async with self._rsi_lock:
-                try:
-                    use_cloud = self.model_id != "local" and self.model_available(self.model_id)
-                    client = self.model_client() if use_cloud else None
-                    model_name = self.model_name if use_cloud else ""
-                    await self.rsi.distill_with_critic(
-                        user_correction=fin_t.get("user", ""),
-                        prev_turn=prev_t,
-                        current_turn=fin_t,
-                        signal_type=cur_sig,
-                        client=client,
-                        model_name=model_name,
-                        chat_id=fin_t.get("chat_id", ""),
-                        counterfactual=True,
-                        owner_code=own,
-                    )
-                    self.soul.graduate_beliefs_from_rsi(owner_code=own)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    self.rsi._log(f"RSI distill error ({own}): {exc}", level="warn")
-            pending = self._rsi_pending_args
-
-    async def run_rsi_cycle(self, trigger="manual", *, owner_code: str = "MOSS"):
-        own = self.normalize_owner(owner_code)
-        async with self._rsi_lock:
-            rows = self.db.execute(
-                "SELECT t.id, t.doc, t.chat_id FROM turns t LEFT JOIN chats c ON c.id = t.chat_id "
-                "WHERE COALESCE(c.owner_code, 'MOSS')=? ORDER BY t.rowid DESC LIMIT 40",
-                (own,),
-            ).fetchall()
-            turns = []
-            for tid, raw_doc, cid in reversed(rows):
-                try:
-                    doc = json.loads(raw_doc)
-                    doc.setdefault("id", tid)
-                    doc.setdefault("chat_id", cid or "")
-                    turns.append(doc)
-                except (TypeError, json.JSONDecodeError):
-                    continue
-            use_cloud = self.model_id != "local" and self.model_available(self.model_id)
-            client = self.model_client() if use_cloud else None
-            model_name = self.model_name if use_cloud else ""
-            return await self.rsi.run_iteration_cycle(
-                turns,
-                trigger=trigger,
-                client=client,
-                model_name=model_name,
-                chat_id=self.active_chat_for(own),
-                owner_code=own,
-            )
-
-    SCHEDULED_READONLY_TOOLS = frozenset({
-        "get_weather", "get_time", "list_timers", "query_calendar",
-        "search_notes", "search_knowledge", "get_situational_briefing",
-        "search_user_memory", "get_device_status", "ha_list_devices",
-        "list_media_catalog", "get_news_headlines", "web_search",
-        "fetch_web_page", "calculate_math", "calculate_date",
-        "list_recurring_tasks",
-    })
-    SCHEDULED_SAFE_SKILL_TOOLS = SCHEDULED_READONLY_TOOLS | frozenset({
-        "consolidate_world_model", "render_fui_widget", "play_song", "list_capabilities", "review_self_lessons",
-    })
-
-    async def ask_scheduled_prompt(
-        self,
-        prompt_text: str,
-        *,
-        owner_code: str = "MOSS",
-        extra_allowed_tools: set[str] | list[str] | tuple[str, ...] | None = None,
-    ) -> dict:
-        """Run an isolated background read-only reasoning turn for scheduled AI prompts."""
-        clean_prompt = str(prompt_text or "").strip()[:800]
-        if not clean_prompt:
-            return {"reply": "", "tools": [], "owner_code": self.normalize_owner(owner_code)}
-        owner = self.normalize_owner(owner_code)
-        eff_tools = set(self.SCHEDULED_READONLY_TOOLS)
-        if extra_allowed_tools:
-            eff_tools |= {t for t in extra_allowed_tools if t in self.SCHEDULED_SAFE_SKILL_TOOLS}
-        tid = f"sched_{uuid4().hex[:12]}"
-        turn = {
-            "id": tid,
-            "chat_id": f"__sched_{owner.lower()}__",
-            "user": clean_prompt,
-            "status": "thinking",
-            "created_at": now(),
-            "model_id": self.model_id,
-            "model": self.model_name,
-            "personality_id": self.owner_personality(owner),
-            "owner_code": owner,
-            "_scheduled_readonly": True,
-            "holo_tools": [],
-        }
-        self._ephemeral_turns[tid] = turn
-        token = MossCancelToken()
-        prev_obs = before_model_request.set(None)
-        try:
-            reply = await holo_answer(
-                self,
-                turn,
-                token,
-                history=[],
-                instructions="（当前为后台定时 AI 推演任务，仅允许使用只读信息工具并直接给出简洁行动结论；若为条件巡检且一切正常无需提醒，请仅回复 NO_ALERT。）",
-                allowed_tools=eff_tools,
-            )
-            cur_row = self._get(tid)
-            return {
-                "reply": str(reply or "").strip(),
-                "tools": list(cur_row.get("holo_tools") or ()),
-                "owner_code": owner,
-            }
-        finally:
-            before_model_request.reset(prev_obs)
-            self._ephemeral_turns.pop(tid, None)
-
     async def close(self):
         self.closing = True
         self.mcp_broker.cancel_all()
@@ -2919,28 +2169,3 @@ class Moss(_MossMediaMixin):
                 t.cancel()
                 await asyncio.gather(t, return_exceptions=True)
         self.db.close()
-
-    def _schedule_webpush(self, alert: dict):
-        if self.closing or not isinstance(alert, dict):
-            return
-        owner = self.normalize_owner(alert.get("owner_code") or self.DEFAULT_OWNER)
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        try:
-            if self.webpush.subscription_count(owner_code=owner) <= 0:
-                return
-        except sqlite3.Error:
-            return
-        payload = {
-            "title": str(alert.get("title") or "MOSS 550W"),
-            "body": str(alert.get("body") or ""),
-            "kind": str(alert.get("kind") or "pulse"),
-            "level": str(alert.get("level") or "info"),
-            "alert_id": alert.get("id"),
-            "url": "/mobile",
-        }
-        task = loop.create_task(self.webpush.send_async(payload, owner_code=owner))
-        self._push_tasks.add(task)
-        task.add_done_callback(self._push_tasks.discard)

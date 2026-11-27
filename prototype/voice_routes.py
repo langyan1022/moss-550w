@@ -1,0 +1,296 @@
+"""Voice WebSocket, ASR streaming, turn-check, and OmniVoice TTS HTTP routes."""
+import asyncio
+import json
+from pathlib import Path
+import re
+from uuid import uuid4
+
+import aiohttp
+from aiohttp import web
+
+from voice_output import SPEECH_RATES, SpeechInputError
+
+
+def install_voice_routes(
+    app,
+    *,
+    voice,
+    speech,
+    read_json_dict,
+    speech_prepare: bool,
+    speech_mic_warm: bool,
+    speech_mic_warm_on_activity: bool,
+    speech_session_warm: bool,
+    can_warm_microphone,
+    root_dir: Path,
+):
+    """Register voice WebSocket, streaming ASR, turn detection, and TTS routes plus shutdown hooks."""
+
+    async def voice_ws(request):
+        """Full-duplex binary PCM16 voice WebSocket (/ws/voice): single upload drives VAD, Smart-Turn, and ASR."""
+        from voice.smart_turn import predict_turn_completion
+
+        ws = web.WebSocketResponse(max_msg_size=1_048_576, heartbeat=25.0)
+        await ws.prepare(request)
+        sid = uuid4().hex
+        ring_pcm = bytearray()
+        max_ring = 512_000
+
+        async def _ws_send(payload: dict) -> None:
+            if ws.closed:
+                raise ConnectionResetError("ws closed")
+            await ws.send_json(payload)
+
+        try:
+            async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY:
+                    chunk = bytes(msg.data)
+                    if not chunk:
+                        continue
+                    if len(chunk) > 640_000:
+                        await _ws_send({"type": "error", "error": "音频分片过大"})
+                        continue
+                    if len(chunk) % 2:
+                        chunk = chunk[:-1]
+                    if not chunk:
+                        continue
+                    ring_pcm.extend(chunk)
+                    if len(ring_pcm) > max_ring:
+                        del ring_pcm[:-max_ring]
+                    try:
+                        await voice.stream_chunk(sid, chunk)
+                    except (ValueError, TimeoutError, OSError) as err:
+                        await _ws_send({"type": "error", "error": str(err) or "流式语音分片失败"})
+                elif msg.type == web.WSMsgType.TEXT:
+                    try:
+                        cmd = json.loads(msg.data)
+                        if not isinstance(cmd, dict):
+                            raise ValueError("需要 JSON 控制消息")
+                    except ValueError as err:
+                        await _ws_send({"type": "error", "error": str(err)})
+                        continue
+                    op = str(cmd.get("op") or "").strip()
+                    seq = cmd.get("seq")
+                    if op == "ping":
+                        await _ws_send({"type": "pong", "seq": seq})
+                    elif op == "reset":
+                        ring_pcm.clear()
+                        try:
+                            await voice.stream_reset(sid)
+                        except (ValueError, TimeoutError, OSError):
+                            pass
+                        await _ws_send({"type": "reset", "seq": seq, "ok": True})
+                    elif op == "vad_check":
+                        try:
+                            vad_res = await voice.stream_vad(sid)
+                        except (ValueError, TimeoutError, OSError) as err:
+                            await _ws_send({"type": "error", "seq": seq, "error": str(err) or "VAD 检查失败"})
+                            continue
+                        await _ws_send({"type": "vad", "seq": seq, **vad_res})
+                    elif op == "turn_check":
+                        tail = bytes(ring_pcm[-256_000:])
+                        try:
+                            res = await asyncio.to_thread(predict_turn_completion, tail)
+                        except (ValueError, OSError, RuntimeError) as err:
+                            res = {"available": False, "complete": False, "probability": 0.5, "error": str(err)}
+                        await _ws_send({"type": "turn_check", "seq": seq, **res})
+                    elif op in {"preview", "commit"}:
+                        is_prev = op == "preview" or bool(cmd.get("preview"))
+                        try:
+                            txt = await voice.stream_commit(sid, preview=is_prev)
+                        except (ValueError, TimeoutError, OSError) as err:
+                            if not is_prev:
+                                ring_pcm.clear()
+                            await _ws_send({
+                                "type": "error",
+                                "seq": seq,
+                                "op": op,
+                                "fallback_http": True,
+                                "error": str(err) or "流式语音提交失败",
+                            })
+                            continue
+                        if not is_prev:
+                            ring_pcm.clear()
+                        await _ws_send({"type": "preview" if is_prev else "final", "seq": seq, "text": txt})
+                    else:
+                        await _ws_send({"type": "error", "seq": seq, "error": f"未知控制指令: {op}"})
+        except (ConnectionError, RuntimeError, aiohttp.ClientConnectionError):
+            pass
+        finally:
+            try:
+                await voice.stream_reset(sid)
+            except Exception:
+                pass
+        return ws
+
+    async def prepare_voice(request):
+        try:
+            await voice.prepare()
+            return web.Response(status=204)
+        except (ValueError, TimeoutError, OSError) as error:
+            return web.json_response({"error": str(error) or "本机语音识别准备超时"}, status=503)
+
+    async def transcribe(request):
+        try:
+            preview = request.headers.get("X-MOSS-ASR-Preview") == "1"
+            text = await voice.transcribe(await request.read(), preview=preview)
+            return web.json_response({"text": text})
+        except (ValueError, TimeoutError, OSError) as error:
+            return web.json_response({"error": str(error) or "本机语音识别超时"}, status=422)
+
+    async def transcribe_stream_start(request):
+        return web.json_response({"session": uuid4().hex}, headers={"Cache-Control": "no-store"})
+
+    async def transcribe_stream_chunk(request):
+        try:
+            sid = (request.query.get("session") or request.headers.get("X-MOSS-ASR-Session") or "default").strip()[:64]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
+                raise ValueError("无效语音会话 ID")
+            pcm = await request.read()
+            res = await voice.stream_chunk(sid, pcm)
+            return web.json_response({"session": sid, **res}, headers={"Cache-Control": "no-store"})
+        except (ValueError, TimeoutError, OSError) as error:
+            return web.json_response({"error": str(error) or "流式语音分片失败"}, status=422)
+
+    async def transcribe_stream_commit(request):
+        try:
+            body = await read_json_dict(request)
+            sid = str(body.get("session") or "default").strip()[:64]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
+                raise ValueError("无效语音会话 ID")
+            text = await voice.stream_commit(sid, preview=bool(body.get("preview")))
+            return web.json_response({"text": text, "session": sid}, headers={"Cache-Control": "no-store"})
+        except (ValueError, TimeoutError, OSError) as error:
+            return web.json_response({"error": str(error) or "流式语音提交超时"}, status=422)
+
+    async def transcribe_stream_reset(request):
+        try:
+            body = await read_json_dict(request)
+            sid = str(body.get("session") or "default").strip()[:64]
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
+                await voice.stream_reset(sid)
+            return web.json_response({"ok": True, "session": sid}, headers={"Cache-Control": "no-store"})
+        except (ValueError, TimeoutError, OSError) as error:
+            return web.json_response({"error": str(error) or "流式重置失败"}, status=400)
+
+    async def transcribe_turn_check(request):
+        from voice.smart_turn import predict_turn_completion
+
+        try:
+            pcm = await request.read()
+            if len(pcm) > 640_000:
+                pcm = pcm[-256_000:]
+            res = await asyncio.to_thread(predict_turn_completion, pcm)
+            return web.json_response(res, headers={"Cache-Control": "no-store"})
+        except (ValueError, OSError, RuntimeError) as error:
+            return web.json_response(
+                {"available": False, "complete": False, "probability": 0.5, "error": str(error)},
+                status=200,
+                headers={"Cache-Control": "no-store"},
+            )
+
+    async def stop_speech(app):
+        await speech.close()
+
+    async def close_voice(app):
+        await voice.close()
+
+    async def prepare_speech(request):
+        try:
+            body = await request.json()
+            if body == {}:
+                if speech_prepare:
+                    await speech.prepare_imports()
+            elif isinstance(body, dict) and set(body) in ({"mic"}, {"mic", "release"}):
+                key = body["mic"]
+                if (not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{32}", key)
+                        or ("release" in body and body["release"] is not True)):
+                    raise ValueError("无效的麦克风语音准备请求")
+                if speech_mic_warm:
+                    if body.get("release"):
+                        await speech.release_microphone(key)
+                    elif not speech_mic_warm_on_activity or request.headers.get("X-MOSS-Voice-Activity") == "1":
+                        ready = await speech.prepare_microphone(key, eligible=can_warm_microphone,
+                                                                prime=not speech_mic_warm_on_activity)
+                        if speech_mic_warm_on_activity:
+                            return web.Response(status=204, headers={"X-MOSS-Mic-Prepared": "1" if ready else "0"})
+            elif isinstance(body, dict) and set(body) in ({"session"}, {"session", "release"}):
+                key = body["session"]
+                if (not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{32}", key)
+                        or ("release" in body and body["release"] is not True)):
+                    raise ValueError("无效的会话语音预热请求")
+                if body.get("release"):
+                    if hasattr(speech, "release_session"):
+                        await speech.release_session(key, force_stop=False)
+                elif speech_session_warm and hasattr(speech, "prepare_session"):
+                    ready = await speech.prepare_session(key, eligible=can_warm_microphone, prime=True)
+                    return web.Response(status=204, headers={"X-MOSS-Session-Prepared": "1" if ready else "0"})
+                else:
+                    return web.Response(status=204, headers={"X-MOSS-Session-Prepared": "0"})
+            else:
+                raise ValueError("语音进程准备请求只接受空对象、麦克风标识或会话标识")
+            return web.Response(status=204)
+        except (ValueError, UnicodeDecodeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except (OSError, RuntimeError):
+            return web.json_response({"error": "未能提前启动语音进程"}, status=503)
+
+    async def speak(request):
+        try:
+            body = await request.json()
+            transport = request.transport
+            if not isinstance(body, dict):
+                raise SpeechInputError("需要播报文本")
+            category = body.get("category", "reply")
+            if not isinstance(category, str) or category not in SPEECH_RATES:
+                return web.json_response({"error": "未知播报语气"}, status=400)
+            room_amount = body.get("room_amount", 100)
+            if type(room_amount) is not int or not 0 <= room_amount <= 150:
+                raise SpeechInputError("空间感需为 0 至 150 的整数百分比")
+            room = {"room_amount": room_amount} if room_amount != 100 else {}
+            headers = {"Cache-Control": "no-store", "X-MOSS-Voice": "OmniVoice", "X-MOSS-Delivery": category}
+
+            def disconnected():
+                return transport is None or transport.is_closing()
+
+            if request.path == "/api/speak-batch":
+                waves, mode = await speech.render_batch(body.get("texts"), disconnected, category=category, **room)
+                multipart = aiohttp.MultipartWriter("form-data")
+                for index, data in enumerate(waves):
+                    part = multipart.append(data, {"Content-Type": "audio/wav"})
+                    part.set_content_disposition("form-data", name=str(index), filename=f"{index}.wav")
+                headers["X-MOSS-Synthesis"] = mode
+                headers["X-MOSS-Batch-Capable"] = "1" if speech.batch_capable else "0"
+                return web.Response(body=multipart, headers=headers)
+            timings = {}
+            binary = await speech.render(body.get("text"), disconnected, category=category,
+                                         cached_only=category == "media" and body.get("prefer_cached") is True,
+                                         timings=timings, **room)
+            headers["Server-Timing"] = ", ".join(f"{name};dur={duration:.1f}" for name, duration in timings.items())
+            headers["X-MOSS-Batch-Capable"] = "1" if speech.batch_capable else "0"
+            if binary is None:
+                headers.update({"Content-Type": "audio/wav", "X-MOSS-Announcement": "short"})
+                return web.FileResponse(root_dir / "static/music-ack.wav", headers=headers)
+            return web.Response(body=binary, content_type="audio/wav", headers=headers)
+        except (SpeechInputError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except ConnectionAbortedError:
+            return web.Response(status=204)
+        except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
+            return web.json_response({"error": str(exc) or "本机语音合成超时"}, status=503)
+
+    app.on_shutdown.append(stop_speech)
+    app.on_cleanup.append(close_voice)
+    app.add_routes([
+        web.post("/api/prepare-voice", prepare_voice),
+        web.post("/api/transcribe", transcribe),
+        web.post("/api/transcribe/stream/start", transcribe_stream_start),
+        web.post("/api/transcribe/stream/chunk", transcribe_stream_chunk),
+        web.post("/api/transcribe/stream/commit", transcribe_stream_commit),
+        web.post("/api/transcribe/stream/reset", transcribe_stream_reset),
+        web.post("/api/transcribe/turn-check", transcribe_turn_check),
+        web.get("/ws/voice", voice_ws),
+        web.post("/api/speak", speak),
+        web.post("/api/speak-batch", speak),
+        web.post("/api/prepare-speech", prepare_speech),
+    ])

@@ -284,7 +284,11 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   bindStageCanvas(canvas);
 
   resetBtn?.addEventListener('click', () => selectCamera('interview', 0));
+  let lastReloadClickMs = 0;
   reload3dBtn?.addEventListener('click', () => {
+    const now = performance.now();
+    if (now - lastReloadClickMs < 250) return;
+    lastReloadClickMs = now;
     unmountScene?.();
     unmountScene = null;
     resetCanvasCloneIfTransferred();

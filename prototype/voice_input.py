@@ -187,8 +187,35 @@ class LocalVoice:
                 line = await asyncio.wait_for(self.proc.stdout.readline(), 2.0)
                 if not line:
                     await self._stop()
+            except asyncio.CancelledError:
+                await self._stop()
+                raise
             except (TimeoutError, OSError):
                 await self._stop()
+
+    async def stream_vad(self, session_id: str) -> dict:
+        """Run incremental Silero VAD over the session's active ring buffer without re-uploading."""
+        if self.closing or not self.proc or self.proc.returncode is not None:
+            return {"speech": False, "buffered_bytes": 0}
+        async with self.lock:
+            if self.closing or not self.proc or self.proc.returncode is not None:
+                return {"speech": False, "buffered_bytes": 0}
+            payload = {"op": "stream_vad", "session": session_id[:64]}
+            try:
+                self.proc.stdin.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
+                await self.proc.stdin.drain()
+                line = await asyncio.wait_for(self.proc.stdout.readline(), 2.0)
+                if not line:
+                    await self._stop()
+                    return {"speech": False, "buffered_bytes": 0}
+                parsed = json.loads(line)
+                return parsed if isinstance(parsed, dict) else {"speech": False, "buffered_bytes": 0}
+            except asyncio.CancelledError:
+                await self._stop()
+                raise
+            except (TimeoutError, OSError, json.JSONDecodeError):
+                await self._stop()
+                return {"speech": False, "buffered_bytes": 0}
 
     async def close(self):
         self.closing = True

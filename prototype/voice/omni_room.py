@@ -1,4 +1,5 @@
-"""Add short, centered reflections to a local OmniVoice WAV."""
+"""Add short, centered reflections to a local OmniVoice WAV or in-memory PCM stream."""
+import io
 import shutil
 from functools import lru_cache
 from pathlib import Path
@@ -56,6 +57,46 @@ def _reflections(rate):
     return signal.sosfilt(band, middle), signal.sosfilt(band, side)
 
 
+def _mix_room_samples(audio: np.ndarray, rate: int, amount: float) -> np.ndarray:
+    """Apply centered reflections and loudness-matched stereo mix in RAM."""
+    if not 0 <= amount <= 2:
+        raise ValueError("amount must be between 0 and 2")
+    arr = np.asarray(audio, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr[:, None]
+    if not len(arr) or arr.shape[1] not in (1, 2) or rate < 8000:
+        raise ValueError("Expected a nonempty mono or stereo PCM array sampled at 8 kHz or above")
+    if amount == 0:
+        peak = np.max(np.abs(arr))
+        if peak > 0.98:
+            arr = arr * (0.98 / peak)
+        return np.rint(arr * 32767).astype("<i2")
+
+    middle_ir, side_ir = _reflections(rate)
+    mono = arr.mean(axis=1)
+    middle = signal.oaconvolve(mono, middle_ir)
+    side = signal.oaconvolve(mono, side_ir)
+    stereo = amount * np.column_stack((middle + side, middle - side))
+    stereo[:len(arr)] += arr
+    # Compare how both signals play through a stereo output, where mono is sent to both sides.
+    source_power = _gated_power(arr, rate) * (2 if arr.shape[1] == 1 else 1)
+    output_power = _gated_power(stereo, rate)
+    if output_power > 0:
+        stereo *= np.sqrt(source_power / output_power)
+    peak = np.max(np.abs(stereo))
+    if peak > 0.98:
+        stereo *= 0.98 / peak
+    return np.rint(stereo * 32767).astype("<i2")
+
+
+def apply_room_pcm(samples: np.ndarray, rate: int, amount: float = 1.0) -> bytes:
+    """Zero-disk in-memory stereo room mix returning complete RIFF/WAVE bytes."""
+    pcm_i16 = _mix_room_samples(samples, int(rate), float(amount))
+    buf = io.BytesIO()
+    wavfile.write(buf, int(rate), pcm_i16)
+    return buf.getvalue()
+
+
 def apply_room(source: Path, target: Path, amount: float = 1.0):
     """Render a PCM WAV. 0 keeps the source bytes, 1 is the light preset, 2 the maximum."""
     source, target = Path(source), Path(target)
@@ -71,23 +112,4 @@ def apply_room(source: Path, target: Path, amount: float = 1.0):
     if raw.dtype.kind in "iu":
         scale = 2 ** (8 * raw.dtype.itemsize - 1)
         audio = (audio - (scale if raw.dtype.kind == "u" else 0)) / scale
-    if audio.ndim == 1:
-        audio = audio[:, None]
-    if not len(audio) or audio.shape[1] not in (1, 2) or rate < 8000:
-        raise ValueError("Expected a nonempty mono or stereo WAV sampled at 8 kHz or above")
-
-    middle_ir, side_ir = _reflections(rate)
-    mono = audio.mean(axis=1)
-    middle = signal.oaconvolve(mono, middle_ir)
-    side = signal.oaconvolve(mono, side_ir)
-    stereo = amount * np.column_stack((middle + side, middle - side))
-    stereo[:len(audio)] += audio
-    # Compare how both files play through a stereo output, where mono is sent to both sides.
-    source_power = _gated_power(audio, rate) * (2 if audio.shape[1] == 1 else 1)
-    output_power = _gated_power(stereo, rate)
-    if output_power > 0:
-        stereo *= np.sqrt(source_power / output_power)
-    peak = np.max(np.abs(stereo))
-    if peak > 0.98:
-        stereo *= 0.98 / peak
-    wavfile.write(target, rate, np.rint(stereo * 32767).astype("<i2"))
+    wavfile.write(target, rate, _mix_room_samples(audio, rate, amount))

@@ -90,8 +90,8 @@
         <strong class="moss-pulse-toast__title" id="pulse-toast-title"></strong>
         <span class="moss-pulse-toast__body" id="pulse-toast-body"></span>
         <div class="moss-row moss-row--tight">
-          <button class="fui-key fui-key--sm" id="pulse-toast-open" type="button" data-i18n="brain.open">大脑中枢</button>
-          <button class="fui-key fui-key--sm" id="pulse-toast-dismiss" type="button" data-i18n="banner.ack" data-cs-only="true">确认</button>
+          <button class="fui-key fui-key--sm" id="pulse-toast-open" type="button" data-i18n="brain.open" data-cs-only="true">大脑中枢</button>
+          <button class="fui-key fui-key--sm" id="pulse-toast-dismiss" type="button" data-i18n="banner.ack">确认</button>
         </div>
       </div>
     </header>
@@ -884,6 +884,12 @@
           </div>
           <p class="moss-card__meta" id="brain-sag-ingest-msg" role="status"></p>
         </form>
+        <form class="moss-row" id="brain-sag-invalidate-form" data-cs-only="true">
+          <input class="fui-dialog__input" id="brain-sag-invalidate-id" type="number" min="1" placeholder="待废止事件 ID (E#)" style="flex:0 1 150px">
+          <input class="fui-dialog__input" id="brain-sag-invalidate-by" type="number" min="1" placeholder="替代事件 ID（选填）" style="flex:0 1 150px">
+          <button class="fui-btn" type="submit" data-i18n="brain.sag_invalidate">废止过期条目</button>
+          <span class="moss-card__meta" id="brain-sag-invalidate-msg" role="status"></span>
+        </form>
       </section>
 
       <!-- Tab 3: Proactive Pulse & Sleep Dream -->
@@ -891,6 +897,11 @@
         <div class="moss-row">
           <label class="moss-check"><input id="brain-pulse-enabled" type="checkbox" checked><span data-i18n="brain.pulse_enable">启用自主脉搏守望（温控/电量/日程）</span></label>
           <label class="moss-check"><input id="brain-pulse-dnd" type="checkbox"><span data-i18n="brain.pulse_dnd_toggle">静默护航（免打扰）</span></label>
+        </div>
+        <div class="moss-row moss-row--tight" data-cs-only="true">
+          <label class="moss-check"><input id="brain-pulse-auto-quiet" type="checkbox" checked><span data-i18n="brain.pulse_quiet_night">夜间自动静默</span></label>
+          <label class="moss-card__meta"><span>静默时段</span> <input class="fui-dialog__input" id="brain-pulse-quiet-start" type="number" min="0" max="23" value="23" style="width:64px"> ~ <input class="fui-dialog__input" id="brain-pulse-quiet-end" type="number" min="0" max="23" value="7" style="width:64px"></label>
+          <button class="fui-btn" id="brain-pulse-quiet-save" type="button" data-i18n="brain.pulse_quiet_save">保存时段</button>
         </div>
         <div class="moss-row">
           <button class="fui-btn fui-btn--primary" id="brain-briefing-btn" type="button" data-i18n="brain.briefing_run">生成态势简报</button>
@@ -943,6 +954,24 @@
           <button class="fui-btn" type="submit" data-i18n="brain.routine_add">添加定时</button>
         </form>
         <ul class="moss-modal-list" id="brain-routines-list"></ul>
+        <p class="moss-card__meta" data-i18n="brain.mcp_servers_title">扩展 MCP 服务注册表</p>
+        <form class="moss-stack" id="brain-mcp-form" data-cs-only="true">
+          <div class="moss-row">
+            <input class="fui-dialog__input" id="brain-mcp-name" type="text" placeholder="服务别名（如 时钟）" style="flex:0 1 130px">
+            <select class="fui-dialog__input" id="brain-mcp-transport" style="flex:0 0 auto">
+              <option value="stdio">stdio</option>
+              <option value="streamable_http">streamable_http</option>
+            </select>
+            <input class="fui-dialog__input" id="brain-mcp-endpoint" type="text" placeholder="命令路径/project-python 或 http://127.0.0.1:.../mcp" style="flex:1">
+          </div>
+          <div class="moss-row">
+            <input class="fui-dialog__input" id="brain-mcp-args" type="text" placeholder="stdio 参数 JSON 数组，如 [&quot;-m&quot;,&quot;mcp_local_clock&quot;]" style="flex:1">
+            <input class="fui-dialog__input" id="brain-mcp-tools" type="text" placeholder="工具映射 JSON，如 {&quot;read_clock&quot;:&quot;当前时间&quot;}" style="flex:1">
+            <button class="fui-btn" type="submit" data-i18n="brain.mcp_save">保存 MCP 服务</button>
+          </div>
+          <p class="moss-card__meta" id="brain-mcp-msg" role="status"></p>
+        </form>
+        <ul class="moss-modal-list" id="brain-mcp-list"></ul>
       </section>
 
       <!-- Tab 5: Home Assistant & Physical 550W Hardware Embodiment & /mobile -->

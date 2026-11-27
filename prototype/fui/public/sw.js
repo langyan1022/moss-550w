@@ -1,4 +1,4 @@
-const MOSS_CACHE = 'moss-fui-v7-shell-v2';
+const MOSS_CACHE = 'moss-fui-v8-shell-v1';
 const PRECACHE_URLS = [
   '/mobile',
   '/vendor/fui.css',
@@ -83,23 +83,63 @@ self.addEventListener('push', (event) => {
       body: payload.body || '',
       icon: '/vendor/logos/550w.svg',
       badge: '/vendor/logos/550w.svg',
-      tag: payload.dedup_key || `moss-${payload.kind || 'pulse'}`,
+      tag: payload.dedup_key || (payload.alert_id ? `moss-alert-${payload.alert_id}` : `moss-${payload.kind || 'pulse'}`),
       renotify: true,
-      data: { url: payload.url || '/mobile', alert_id: payload.alert_id || null },
+      actions: [
+        { action: 'accept', title: '查看详情' },
+        { action: 'dismiss', title: '忽略' },
+      ],
+      data: {
+        url: payload.url || '/mobile',
+        alert_id: payload.alert_id || null,
+        owner_code: payload.owner_code || 'MOSS',
+        action_token: payload.action_token || '',
+      },
     }),
   );
 });
 
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  const targetUrl = event.notification.data?.url || '/mobile';
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-      for (const client of clients) {
-        if ('focus' in client) return client.focus();
-      }
-      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
-      return null;
+function sendSwAlertFeedback(data, accepted) {
+  const aid = Number(data?.alert_id || 0);
+  if (!aid) return Promise.resolve();
+  return fetch('/api/push/feedback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      alert_id: aid,
+      owner_code: data?.owner_code || 'MOSS',
+      token: data?.action_token || '',
+      accepted: Boolean(accepted),
     }),
-  );
+  }).catch(() => {});
+}
+
+self.addEventListener('notificationclick', (event) => {
+  const data = event.notification?.data || {};
+  const isDismiss = event.action === 'dismiss';
+  event.notification.close();
+  const targetUrl = data.url || '/mobile';
+  const tasks = [sendSwAlertFeedback(data, !isDismiss)];
+  if (!isDismiss) {
+    tasks.push(
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
+        const wantPath = new URL(targetUrl, self.location.origin).pathname;
+        const exact = clients.find((c) => {
+          try { return new URL(c.url).pathname === wantPath; } catch { return false; }
+        });
+        if (exact) {
+          if ('focus' in exact) return exact.focus();
+        }
+        if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
+        return null;
+      }),
+    );
+  }
+  event.waitUntil(Promise.all(tasks));
+});
+
+self.addEventListener('notificationclose', (event) => {
+  const data = event.notification?.data || {};
+  if (!data?.alert_id) return;
+  event.waitUntil(sendSwAlertFeedback(data, false));
 });

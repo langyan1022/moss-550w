@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import threading
 from time import time
 
 from cognitive_utils import is_sensitive_fs_path
@@ -42,8 +43,9 @@ DEFAULT_SKILLS = (
 class BackgroundJobManager:
     """Async multi-step worker, log watcher, and custom skill store for MOSS."""
 
-    def __init__(self, db: sqlite3.Connection, sag: SAGKnowledgeBase, *, on_log=None, on_alert=None):
+    def __init__(self, db: sqlite3.Connection, sag: SAGKnowledgeBase, *, db_lock: threading.RLock | None = None, on_log=None, on_alert=None):
         self.db = db
+        self._db_lock = db_lock or threading.RLock()
         self.sag = sag
         self.on_log = on_log
         self.on_alert = on_alert
@@ -56,7 +58,7 @@ class BackgroundJobManager:
     def reconcile_stalled_jobs(self) -> int:
         """Mark interrupted queued/running jobs from previous crashed runs as error cleanly."""
         now = _now_iso()
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute(
                 "UPDATE bg_jobs SET status='error', step_text='上次进程退出，后台任务已中断', updated_at=? WHERE status IN ('queued', 'running')",
                 (now,),
@@ -64,7 +66,7 @@ class BackgroundJobManager:
         return max(0, int(cur.rowcount or 0))
 
     def _init_schema(self):
-        with self.db:
+        with self._db_lock, self.db:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS bg_jobs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -87,6 +89,7 @@ class BackgroundJobManager:
                     enabled INTEGER NOT NULL DEFAULT 1,
                     hit_count INTEGER NOT NULL DEFAULT 0,
                     last_hit_text TEXT NOT NULL DEFAULT '',
+                    last_offset INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS custom_skills (
@@ -103,6 +106,7 @@ class BackgroundJobManager:
                 );
             """)
             for col_sql in (
+                "ALTER TABLE standing_watchers ADD COLUMN last_offset INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE custom_skills ADD COLUMN required_tools_json TEXT NOT NULL DEFAULT '[]'",
                 "ALTER TABLE custom_skills ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]'",
             ):
@@ -110,10 +114,15 @@ class BackgroundJobManager:
                     self.db.execute(col_sql)
                 except sqlite3.OperationalError:
                     pass
+            try:
+                for wid, off in self.db.execute("SELECT id, COALESCE(last_offset, 0) FROM standing_watchers").fetchall():
+                    self._watcher_offsets[int(wid)] = int(off)
+            except sqlite3.OperationalError:
+                pass
 
     def _seed_default_skills(self):
         now = _now_iso()
-        with self.db:
+        with self._db_lock, self.db:
             for slug, name, desc, prompt, cat, req_tools in DEFAULT_SKILLS:
                 tools_json = json.dumps(req_tools, ensure_ascii=False)
                 self.db.execute(
@@ -137,15 +146,16 @@ class BackgroundJobManager:
         fields["updated_at"] = _now_iso()
         cols = ", ".join(f"{k}=?" for k in fields)
         vals = list(fields.values()) + [job_id]
-        with self.db:
+        with self._db_lock, self.db:
             self.db.execute(f"UPDATE bg_jobs SET {cols} WHERE id=?", vals)
 
     def list_jobs(self, limit: int = 16) -> list[dict]:
-        rows = self.db.execute(
-            """SELECT id, kind, title, status, progress, step_text, result_text, sag_event_ids, created_at, updated_at
-               FROM bg_jobs ORDER BY id DESC LIMIT ?""",
-            (limit,),
-        ).fetchall()
+        with self._db_lock:
+            rows = self.db.execute(
+                """SELECT id, kind, title, status, progress, step_text, result_text, sag_event_ids, created_at, updated_at
+                   FROM bg_jobs ORDER BY id DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
         keys = ("id", "kind", "title", "status", "progress", "step_text", "result_text", "sag_event_ids", "created_at", "updated_at")
         out = []
         for r in rows:
@@ -174,7 +184,7 @@ class BackgroundJobManager:
         if kind not in {"web_research", "folder_digest"}:
             raise ValueError("后台任务类型仅支持 web_research 或 folder_digest。")
         now = _now_iso()
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute(
                 """INSERT INTO bg_jobs(kind, title, params_json, status, progress, step_text, created_at, updated_at)
                    VALUES (?, ?, ?, 'queued', 5, '任务已排入后台队列', ?, ?)""",
@@ -343,36 +353,49 @@ class BackgroundJobManager:
             re.compile(pattern)
         except re.error as exc:
             raise ValueError(f"匹配规则无效：{exc}") from exc
+        try:
+            init_size = p.stat().st_size
+        except OSError:
+            init_size = 0
         now = _now_iso()
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute(
-                "INSERT INTO standing_watchers(name, file_path, pattern, enabled, created_at) VALUES (?, ?, ?, 1, ?)",
-                (name.strip()[:60] or p.name, str(p), pattern[:120], now),
+                "INSERT INTO standing_watchers(name, file_path, pattern, enabled, last_offset, created_at) VALUES (?, ?, ?, 1, ?, ?)",
+                (name.strip()[:60] or p.name, str(p), pattern[:120], init_size, now),
             )
             wid = cur.lastrowid
-        try:
-            self._watcher_offsets[wid] = p.stat().st_size
-        except OSError:
-            self._watcher_offsets[wid] = 0
+        self._watcher_offsets[wid] = init_size
         self._log(f"Added watcher W#{wid} ({p.name} ~ /{pattern}/)", level="ok")
-        return next(w for w in self.list_watchers() if w["id"] == wid)
+        return next(w for w in self.list_watchers(limit=100) if w["id"] == wid)
 
     def delete_watcher(self, watcher_id: int) -> bool:
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute("DELETE FROM standing_watchers WHERE id=?", (watcher_id,))
         self._watcher_offsets.pop(watcher_id, None)
         return cur.rowcount > 0
 
-    def list_watchers(self) -> list[dict]:
-        rows = self.db.execute(
-            """SELECT id, name, file_path, pattern, enabled, hit_count, last_hit_text, created_at
-               FROM standing_watchers ORDER BY id DESC LIMIT 20"""
-        ).fetchall()
+    def list_watchers(self, limit: int = 20) -> list[dict]:
+        with self._db_lock:
+            rows = self.db.execute(
+                """SELECT id, name, file_path, pattern, enabled, hit_count, last_hit_text, created_at
+                   FROM standing_watchers ORDER BY id DESC LIMIT ?""",
+                (max(1, int(limit)),),
+            ).fetchall()
+        keys = ("id", "name", "file_path", "pattern", "enabled", "hit_count", "last_hit_text", "created_at")
+        return [{**dict(zip(keys, r)), "enabled": bool(r[4])} for r in rows]
+
+    def list_enabled_watchers(self) -> list[dict]:
+        with self._db_lock:
+            rows = self.db.execute(
+                """SELECT id, name, file_path, pattern, enabled, hit_count, last_hit_text, created_at
+                   FROM standing_watchers WHERE enabled=1 ORDER BY id DESC"""
+            ).fetchall()
         keys = ("id", "name", "file_path", "pattern", "enabled", "hit_count", "last_hit_text", "created_at")
         return [{**dict(zip(keys, r)), "enabled": bool(r[4])} for r in rows]
 
     def has_enabled_watchers(self) -> bool:
-        row = self.db.execute("SELECT 1 FROM standing_watchers WHERE enabled=1 LIMIT 1").fetchone()
+        with self._db_lock:
+            row = self.db.execute("SELECT 1 FROM standing_watchers WHERE enabled=1 LIMIT 1").fetchone()
         return row is not None
 
     @staticmethod
@@ -398,6 +421,7 @@ class BackgroundJobManager:
                     continue
                 if size < prev:
                     prev = 0
+                    next_offsets[w["id"]] = size
                 if size == prev:
                     continue
                 with p.open("rb") as fh:
@@ -413,40 +437,54 @@ class BackgroundJobManager:
         return next_offsets, events
 
     def _apply_watcher_events(self, next_offsets: dict[int, int], events: list[tuple[dict, list[str]]]) -> list[dict]:
-        self._watcher_offsets.update(next_offsets)
-        hits = []
-        for w, matched_lines in events:
-            last_snip = matched_lines[-1]
-            count = len(matched_lines)
-            with self.db:
-                self.db.execute(
-                    "UPDATE standing_watchers SET hit_count=hit_count+?, last_hit_text=? WHERE id=?",
-                    (count, last_snip, w["id"]),
-                )
-            for snippet in matched_lines:
-                hits.append({"watcher_id": w["id"], "name": w["name"], "line": snippet})
-            if self.on_alert is not None:
-                prefix = f"[命中 {count} 行] " if count > 1 else ""
-                self.on_alert(
-                    kind="watcher_hit",
-                    level="warn",
-                    title=f"守望命中 · {w['name']}",
-                    body=f"{prefix}{last_snip}"[:180],
-                    dedup_key=f"watcher:{w['id']}:{int(time() // 30)}",
-                    cooldown_sec=30,
-                    bypass_budget=True,
-                )
+        with self._db_lock:
+            live_ids = {int(r[0]) for r in self.db.execute("SELECT id FROM standing_watchers").fetchall()}
+            changed_offsets = [
+                (int(off), int(wid))
+                for wid, off in next_offsets.items()
+                if int(wid) in live_ids and self._watcher_offsets.get(wid) != off
+            ]
+            for dead in [k for k in list(self._watcher_offsets) if k not in live_ids]:
+                self._watcher_offsets.pop(dead, None)
+            self._watcher_offsets.update({wid: off for wid, off in next_offsets.items() if wid in live_ids})
+            if changed_offsets:
+                with self.db:
+                    self.db.executemany("UPDATE standing_watchers SET last_offset=? WHERE id=?", changed_offsets)
+            hits = []
+            for w, matched_lines in events:
+                if w["id"] not in live_ids:
+                    continue
+                last_snip = matched_lines[-1]
+                count = len(matched_lines)
+                with self.db:
+                    self.db.execute(
+                        "UPDATE standing_watchers SET hit_count=hit_count+?, last_hit_text=? WHERE id=?",
+                        (count, last_snip, w["id"]),
+                    )
+                for snippet in matched_lines:
+                    hits.append({"watcher_id": w["id"], "name": w["name"], "line": snippet})
+                if self.on_alert is not None:
+                    prefix = f"[命中 {count} 行] " if count > 1 else ""
+                    self.on_alert(
+                        kind="watcher_hit",
+                        level="warn",
+                        title=f"守望命中 · {w['name']}",
+                        body=f"{prefix}{last_snip}"[:180],
+                        dedup_key=f"watcher:{w['id']}:{int(time() // 30)}",
+                        cooldown_sec=30,
+                        bypass_budget=True,
+                    )
         return hits
 
     def poll_watchers(self) -> list[dict]:
-        enabled = [w for w in self.list_watchers() if w["enabled"]]
+        enabled = self.list_enabled_watchers()
         if not enabled:
             return []
         next_offsets, events = self._scan_watcher_chunks_io(enabled, self._watcher_offsets)
         return self._apply_watcher_events(next_offsets, events)
 
     async def poll_watchers_async(self) -> list[dict]:
-        enabled = [w for w in self.list_watchers() if w["enabled"]]
+        enabled = self.list_enabled_watchers()
         if not enabled:
             return []
         next_offsets, events = await asyncio.to_thread(self._scan_watcher_chunks_io, enabled, dict(self._watcher_offsets))
@@ -492,11 +530,12 @@ class BackgroundJobManager:
         return inferred[:12]
 
     def list_skills(self) -> list[dict]:
-        rows = self.db.execute(
-            """SELECT id, slug, name, description, prompt, category, use_count, created_at,
-                      COALESCE(required_tools_json, '[]'), COALESCE(steps_json, '[]')
-               FROM custom_skills ORDER BY CASE category WHEN 'custom' THEN 0 ELSE 1 END, use_count DESC, id ASC"""
-        ).fetchall()
+        with self._db_lock:
+            rows = self.db.execute(
+                """SELECT id, slug, name, description, prompt, category, use_count, created_at,
+                          COALESCE(required_tools_json, '[]'), COALESCE(steps_json, '[]')
+                   FROM custom_skills ORDER BY CASE category WHEN 'custom' THEN 0 ELSE 1 END, use_count DESC, id ASC"""
+            ).fetchall()
         out = []
         for sid, slug, name, desc, prompt, cat, uc, cat_at, rt_raw, st_raw in rows:
             try:
@@ -534,12 +573,21 @@ class BackgroundJobManager:
         clean_prompt = prompt.strip()[:600]
         if not clean_name or not clean_prompt:
             raise ValueError("技能名称与执行指令不能为空。")
-        slug = re.sub(r"[^a-z0-9_\u4e00-\u9fff]+", "-", clean_name.casefold()).strip("-")[:32] or f"skill-{int(time())}"
+        norm_name = clean_name.casefold()
+        base_slug = re.sub(r"[^a-z0-9_\u4e00-\u9fff]+", "-", norm_name).strip("-")
+        import hashlib
+        h = hashlib.sha1(norm_name.encode("utf-8")).hexdigest()[:8]
+        if not base_slug:
+            slug = f"skill-{h}"
+        elif base_slug == norm_name and len(base_slug) <= 32:
+            slug = base_slug
+        else:
+            slug = f"{base_slug[:23].rstrip('-')}-{h}"
         now = _now_iso()
         req_list = self._infer_skill_tools(clean_prompt, required_tools)
         tools_json = json.dumps(req_list, ensure_ascii=False)
         steps_json = json.dumps(list(steps or ())[:12], ensure_ascii=False)
-        with self.db:
+        with self._db_lock, self.db:
             existing = self.db.execute("SELECT id FROM custom_skills WHERE slug=?", (slug,)).fetchone()
             if existing:
                 self.db.execute(
@@ -570,12 +618,16 @@ class BackgroundJobManager:
         )
 
     def delete_skill(self, skill_id: int) -> bool:
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute("DELETE FROM custom_skills WHERE id=?", (skill_id,))
+            try:
+                self.db.execute("UPDATE rsi_tool_traces SET compiled_skill_id=NULL WHERE compiled_skill_id=?", (skill_id,))
+            except sqlite3.OperationalError:
+                pass
         return cur.rowcount > 0
 
     def mark_skill_used(self, skill_id: int):
-        with self.db:
+        with self._db_lock, self.db:
             self.db.execute("UPDATE custom_skills SET use_count=use_count+1 WHERE id=?", (skill_id,))
 
     async def close(self):

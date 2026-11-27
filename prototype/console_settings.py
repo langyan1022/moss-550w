@@ -1,7 +1,7 @@
 """Same-origin provider and media-library settings for the local FUI console."""
 import asyncio
 import base64
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, suppress
 from datetime import datetime
 import hashlib
 import hmac
@@ -320,7 +320,7 @@ def install_console_settings(app, moss):
                     moss.set_local_cloud_cascade(bool(v))
                 _pref_set(f"user:{code}:{k}", v)
                 if k == "last_chat_id" and isinstance(v, str):
-                    with (nullcontext() if moss.db.in_transaction else moss.db):
+                    with moss._db_lock, (nullcontext() if moss.db.in_transaction else moss.db):
                         moss.db.execute("UPDATE auth_users SET last_chat_id=? WHERE code=?", (v[:64], code))
             if rejected and len(rejected) == len(patch):
                 return reply({"error": "当前为 C 级权限，仅支持保存工牌、定位、频谱与陪伴语气等个性化配置。", "required_role": "CS"}, status=403)
@@ -465,7 +465,7 @@ def install_console_settings(app, moss):
                 return reply({"error": "无效的 4 位授权码。"}, status=400)
             if target == ADMIN_CODE:
                 return reply({"error": "不可删除终极管理员授权码 MOSS。"}, status=400)
-            with (nullcontext() if moss.db.in_transaction else moss.db):
+            with moss._db_lock, (nullcontext() if moss.db.in_transaction else moss.db):
                 moss.db.execute("DELETE FROM auth_users WHERE code=?", (target,))
                 moss.db.execute("DELETE FROM console_prefs WHERE key LIKE ?", (f"user:{target}:%",))
                 moss.db.execute("DELETE FROM operator_chats WHERE owner_code=?", (target,))
@@ -520,7 +520,7 @@ def install_console_settings(app, moss):
             if target == ADMIN_CODE and disabled:
                 raise ValueError("不可停用终极管理员授权码 MOSS。")
             _ensure_user(target, label=label)
-            with (nullcontext() if moss.db.in_transaction else moss.db):
+            with moss._db_lock, (nullcontext() if moss.db.in_transaction else moss.db):
                 if "label" in body:
                     moss.db.execute("UPDATE auth_users SET label=? WHERE code=?", (label, target))
                 if "disabled" in body and target != ADMIN_CODE:

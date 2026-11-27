@@ -299,9 +299,10 @@ def embed_text_neural(text: str) -> np.ndarray | None:
 class SAGKnowledgeBase:
     """SQLite Hybrid Neural(BGE+sqlite-vec) + 256d + FTS5 + Bi-Temporal Hyperedge Knowledge Engine."""
 
-    def __init__(self, db: sqlite3.Connection, on_event=None):
+    def __init__(self, db: sqlite3.Connection, *, db_lock: threading.RLock | None = None, on_event=None):
         self.db = db
         self.on_event = on_event
+        self._lock = db_lock or threading.RLock()
         self._fts_ready = False
         self._vec_ready = False
         self._init_schema()
@@ -315,7 +316,7 @@ class SAGKnowledgeBase:
             self._vec_ready = True
         except Exception:
             self._vec_ready = False
-        with self.db:
+        with self._lock, self.db:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS sag_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -339,6 +340,17 @@ class SAGKnowledgeBase:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS sag_event_revisions (
+                    rev_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_id INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    valid_from TEXT NOT NULL DEFAULT '',
+                    valid_to TEXT NOT NULL DEFAULT '',
+                    asserted_from TEXT NOT NULL DEFAULT '',
+                    asserted_to TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_sag_rev_eid ON sag_event_revisions(event_id, rev_id DESC);
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_sag_source_ref
                     ON sag_events(source, source_ref) WHERE source_ref != '';
                 CREATE TABLE IF NOT EXISTS sag_entities (
@@ -441,7 +453,7 @@ class SAGKnowledgeBase:
         vf = _norm_iso_ts(valid_from) if valid_from else now
         vt = _norm_iso_ts(valid_to) if valid_to else ""
 
-        with self.db:
+        with self._lock, self.db:
             existing = None
             if scoped_ref:
                 existing = self.db.execute(
@@ -455,11 +467,22 @@ class SAGKnowledgeBase:
                     ).fetchone()
             if existing:
                 event_id = existing[0]
+                prev_row = self.db.execute(
+                    "SELECT title, content, valid_from, valid_to, asserted_from FROM sag_events WHERE id=?",
+                    (event_id,),
+                ).fetchone()
+                if prev_row and (prev_row[0] != title_clean or prev_row[1] != text[:4000]):
+                    self.db.execute(
+                        """INSERT INTO sag_event_revisions
+                           (event_id, title, content, valid_from, valid_to, asserted_from, asserted_to)
+                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        (event_id, prev_row[0], prev_row[1], prev_row[2], prev_row[3], prev_row[4] or now, now),
+                    )
                 self.db.execute(
                     """UPDATE sag_events
                        SET title=?, content=?, fts_tokens=?, embedding=?, importance=?, pointer_ref=?, owner_code=?,
                            valid_from=CASE WHEN ?!='' THEN ? ELSE COALESCE(NULLIF(valid_from,''), ?) END,
-                           valid_to=?, asserted_from=COALESCE(NULLIF(asserted_from,''), ?), updated_at=?
+                           valid_to=?, asserted_from=?, asserted_to='', updated_at=?
                        WHERE id=?""",
                     (title_clean, text[:4000], tokens, vec.tobytes(), imp, ptr, owner,
                      valid_from, vf, now, vt, now, now, event_id),
@@ -515,7 +538,7 @@ class SAGKnowledgeBase:
         raw_ref = str(source_ref or "").strip()
         if not src or not raw_ref:
             return 0
-        with (nullcontext() if self.db.in_transaction else self.db):
+        with self._lock, (nullcontext() if self.db.in_transaction else self.db):
             if owner_code is not None:
                 owner = self._norm_owner(owner_code)
                 scoped_ref = self._scope_ref(owner, raw_ref)
@@ -564,46 +587,88 @@ class SAGKnowledgeBase:
         invalidated_by_id: int | None = None,
         valid_to: str | None = None,
     ) -> bool:
-        """Bi-temporal non-destructive invalidation: mark fact interval closed while keeping audit history."""
+        """Bi-temporal non-destructive invalidation: close fact interval & purge stale ANN vector entry."""
+        if invalidated_by_id is not None and int(invalidated_by_id) == int(event_id):
+            raise ValueError("invalidated_by_id 不能指向当前事件自身")
         ts = str(valid_to or _now_iso()).strip()
-        with (nullcontext() if self.db.in_transaction else self.db):
+        now = _now_iso()
+        with self._lock, (nullcontext() if self.db.in_transaction else self.db):
             cur = self.db.execute(
                 """UPDATE sag_events
                    SET valid_to=?, asserted_to=?, invalidated_by_id=?, updated_at=?
                    WHERE id=? AND COALESCE(valid_to, '') = ''""",
-                (ts, _now_iso(), invalidated_by_id, _now_iso(), int(event_id)),
+                (ts, now, invalidated_by_id, now, int(event_id)),
             )
+            if cur.rowcount > 0 and self._vec_ready:
+                try:
+                    self.db.execute("DELETE FROM sag_vec_events WHERE event_id=?", (int(event_id),))
+                except sqlite3.Error:
+                    pass
         if cur.rowcount > 0:
             self._log(f"Invalidated E#{event_id} (valid_to={ts}, by={invalidated_by_id})", level="info")
             return True
         return False
 
+    async def backfill_neural_async(self, *, batch_size: int = 32, max_total: int = 512, initial_delay_sec: float = 12.0) -> int:
+        """Chunked startup neural backfill yielding between batches so startup/event-loop stay responsive."""
+        if not self._vec_ready or _resolve_bge_dir() is None:
+            return 0
+        import asyncio as _asyncio
+
+        if initial_delay_sec > 0:
+            await _asyncio.sleep(initial_delay_sec)
+        total = 0
+        while total < max_total:
+            added = await _asyncio.to_thread(self.backfill_neural_vectors, limit=batch_size)
+            total += added
+            if added < batch_size:
+                break
+            await _asyncio.sleep(0.25)
+        if total:
+            self._log(f"Async startup BGE backfill indexed {total} event(s)", level="ok")
+        return total
+
     def backfill_neural_vectors(self, limit: int = 120, *, owner_code: str | None = None) -> int:
-        """Lazily populate 512-d BGE sqlite-vec index for older rows without neural vectors."""
+        """Lazily populate 512-d BGE sqlite-vec index for active rows without neural vectors."""
         if not self._vec_ready or _resolve_bge_dir() is None:
             return 0
         owner = self._norm_owner(owner_code) if owner_code is not None else None
-        where = "WHERE se.id NOT IN (SELECT event_id FROM sag_vec_events)"
+        where = (
+            "WHERE se.id NOT IN (SELECT event_id FROM sag_vec_events) "
+            "AND COALESCE(se.valid_to, '') = '' AND COALESCE(se.asserted_to, '') = ''"
+        )
         params: list = []
         if owner is not None:
             where += " AND COALESCE(se.owner_code, 'MOSS')=?"
             params.append(owner)
-        rows = self.db.execute(
-            f"SELECT se.id, se.title, se.content, COALESCE(se.owner_code, 'MOSS') FROM sag_events se {where} ORDER BY se.id DESC LIMIT ?",
-            (*params, int(limit)),
-        ).fetchall()
+        with self._lock:
+            rows = self.db.execute(
+                f"SELECT se.id, se.title, se.content, COALESCE(se.owner_code, 'MOSS') FROM sag_events se {where} ORDER BY se.id DESC LIMIT ?",
+                (*params, int(limit)),
+            ).fetchall()
+        prepared_vecs: list[tuple[int, str, bytes]] = []
+        for eid, title, content, own in rows:
+            txt = f"{title}\n{content}" if title and title not in content else content
+            nvec = embed_text_neural(txt)
+            if nvec is None:
+                break
+            prepared_vecs.append((int(eid), self._norm_owner(own), nvec.tobytes()))
+        if not prepared_vecs:
+            return 0
         inserted = 0
-        with (nullcontext() if self.db.in_transaction else self.db):
-            for eid, title, content, own in rows:
-                txt = f"{title}\n{content}" if title and title not in content else content
-                nvec = embed_text_neural(txt)
-                if nvec is None:
-                    break
+        with self._lock, (nullcontext() if self.db.in_transaction else self.db):
+            for eid_i, norm_own, emb_bytes in prepared_vecs:
+                still_active = self.db.execute(
+                    "SELECT 1 FROM sag_events WHERE id=? AND COALESCE(valid_to, '') = '' AND COALESCE(asserted_to, '') = ''",
+                    (eid_i,),
+                ).fetchone()
+                if not still_active:
+                    continue
                 try:
-                    self.db.execute("DELETE FROM sag_vec_events WHERE event_id=?", (int(eid),))
+                    self.db.execute("DELETE FROM sag_vec_events WHERE event_id=?", (eid_i,))
                     self.db.execute(
                         "INSERT INTO sag_vec_events(event_id, owner_code, embedding) VALUES (?, ?, ?)",
-                        (int(eid), own, nvec.tobytes()),
+                        (eid_i, norm_own, emb_bytes),
                     )
                     inserted += 1
                 except sqlite3.Error:
@@ -620,6 +685,7 @@ class SAGKnowledgeBase:
         owner_code: str = "MOSS",
         include_public: bool = True,
         as_of: str | None = None,
+        as_of_asserted: str | None = None,
         include_invalidated: bool = False,
     ) -> dict:
         """Hybrid Neural(BGE+sqlite-vec) + 256d + FTS5 + RRF + Bi-Temporal Dynamic Hyperedge Retrieval."""
@@ -647,87 +713,115 @@ class SAGKnowledgeBase:
             temporal_clause = "(COALESCE(NULLIF(valid_from,''), '') <= ? AND (COALESCE(valid_to, '') = '' OR valid_to > ?))"
             temporal_clause_se = "(COALESCE(NULLIF(se.valid_from,''), '') <= ? AND (COALESCE(se.valid_to, '') = '' OR se.valid_to > ?))"
             temporal_params = (check_ts, check_ts)
+            if as_of_asserted:
+                assert_ts = _norm_iso_ts(as_of_asserted)
+                temporal_clause += " AND (COALESCE(NULLIF(asserted_from,''), created_at) <= ? AND (COALESCE(asserted_to, '') = '' OR asserted_to > ?))"
+                temporal_clause_se += " AND (COALESCE(NULLIF(se.asserted_from,''), se.created_at) <= ? AND (COALESCE(se.asserted_to, '') = '' OR se.asserted_to > ?))"
+                temporal_params = (*temporal_params, assert_ts, assert_ts)
 
-        rows = self.db.execute(
-            f"""SELECT id, source, title, content, embedding, updated_at, importance, access_count, pointer_ref
-                FROM sag_events WHERE {owner_clause} AND {temporal_clause} ORDER BY id DESC LIMIT 2000""",
-            owner_params + temporal_params,
-        ).fetchall()
-        if not rows:
-            return {"query": q, "direct": [], "hyperedge": [], "evidence_text": ""}
-
+        owner_clause_se = owner_clause.replace("COALESCE(owner_code", "COALESCE(se.owner_code").replace("source IN", "se.source IN")
         q_vec = embed_text_local(q)
         q_nvec = embed_text_neural(q) if self._vec_ready else None
         q_entities = {display.casefold() for display, _, _ in extract_entities(q)}
 
-        owner_clause_se = owner_clause.replace("COALESCE(owner_code", "COALESCE(se.owner_code").replace("source IN", "se.source IN")
-
-        # 0. Neural Vector KNN via sqlite-vec (partitioned by owner_code)
-        neural_scores: dict[int, float] = {}
-        if self._vec_ready and q_nvec is not None:
-            q_blob = q_nvec.tobytes()
-            part_owners = [owner] if (owner == "MOSS" or not include_public) else [owner, "MOSS"]
-            for po in part_owners:
-                try:
-                    knn_rows = self.db.execute(
-                        "SELECT event_id, distance FROM sag_vec_events WHERE embedding MATCH ? AND owner_code = ? AND k = 32",
-                        (q_blob, po),
-                    ).fetchall()
-                    for eid_raw, dist in knn_rows:
-                        sim = max(0.0, 1.0 - float(dist or 1.0))
-                        eid_i = int(eid_raw)
-                        if sim > neural_scores.get(eid_i, 0.0):
-                            neural_scores[eid_i] = sim
-                except sqlite3.Error:
-                    pass
-
-        # 1. FTS5 lexical candidate scores scoped inside owner + temporal partition
-        fts_scores: dict[int, float] = {}
-        if self._fts_ready:
-            q_terms = [t for t in dict.fromkeys(_char_ngrams(q)) if t not in STOP_BIGRAMS][:20]
-            if q_terms:
-                match_expr = " OR ".join(f'"{t.replace(chr(34), "")}"' for t in q_terms if t.strip())
-                try:
-                    for eid, rank in self.db.execute(
-                        f"""SELECT f.event_id, bm25(sag_events_fts)
-                            FROM sag_events_fts f
-                            JOIN sag_events se ON se.id = f.event_id
-                            WHERE sag_events_fts MATCH ? AND {owner_clause_se} AND {temporal_clause_se}
-                            ORDER BY bm25(sag_events_fts) LIMIT 40""",
-                        (match_expr,) + owner_params + temporal_params,
-                    ).fetchall():
-                        pos = max(0.0, float(-rank))
-                        fts_scores[int(eid)] = pos / (1.0 + pos)
-                except sqlite3.OperationalError as exc:
-                    self._log(f"FTS5 query error: {exc}", level="warn")
-
-        # 2. Direct entity match scores (scoped by owner + temporal partition)
-        ent_scores: dict[int, list[str]] = {}
-        if q_entities:
-            placeholders = ",".join("?" for _ in q_entities)
-            for eid, disp in self.db.execute(
-                f"""SELECT ee.event_id, ent.display_name
-                    FROM sag_event_entities ee
-                    JOIN sag_entities ent ON ent.id = ee.entity_id
-                    JOIN sag_events se ON se.id = ee.event_id
-                    WHERE ent.canonical IN ({placeholders}) AND {owner_clause_se} AND {temporal_clause_se}""",
-                tuple(q_entities) + owner_params + temporal_params,
-            ).fetchall():
-                ent_scores.setdefault(int(eid), []).append(disp)
-
-        # Ensure high-signal candidates outside the latest 2000-row window are still loaded (respecting owner + temporal)
-        loaded_ids = {r[0] for r in rows}
-        extra_ids = [cid for cid in (*neural_scores.keys(), *fts_scores.keys(), *ent_scores.keys()) if cid not in loaded_ids][:120]
-        if extra_ids:
-            ph_extra = ",".join("?" for _ in extra_ids)
-            rows.extend(
-                self.db.execute(
-                    f"""SELECT id, source, title, content, embedding, updated_at, importance, access_count, pointer_ref
-                        FROM sag_events WHERE id IN ({ph_extra}) AND {owner_clause} AND {temporal_clause}""",
-                    tuple(extra_ids) + owner_params + temporal_params,
+        with self._lock:
+            rows = self.db.execute(
+                f"""SELECT id, source, title, content, embedding, updated_at, importance, access_count, pointer_ref
+                    FROM sag_events WHERE {owner_clause} AND {temporal_clause} ORDER BY id DESC LIMIT 2000""",
+                owner_params + temporal_params,
+            ).fetchall()
+            if not include_invalidated and as_of_asserted:
+                assert_ts = _norm_iso_ts(as_of_asserted)
+                check_ts = _norm_iso_ts(as_of) if as_of else _now_iso()
+                seen_rev_eids = {int(r[0]) for r in rows}
+                rev_rows = self.db.execute(
+                    f"""SELECT rev.event_id, se.source, rev.title, rev.content, se.updated_at, se.importance, se.access_count, se.pointer_ref
+                        FROM sag_event_revisions rev
+                        JOIN sag_events se ON se.id = rev.event_id
+                        WHERE {owner_clause_se}
+                          AND COALESCE(NULLIF(rev.valid_from,''), '') <= ?
+                          AND (COALESCE(rev.valid_to, '') = '' OR rev.valid_to > ?)
+                          AND COALESCE(rev.asserted_from, '') <= ?
+                          AND (COALESCE(rev.asserted_to, '') = '' OR rev.asserted_to > ?)
+                        ORDER BY rev.rev_id DESC LIMIT 500""",
+                    owner_params + (check_ts, check_ts, assert_ts, assert_ts),
                 ).fetchall()
-            )
-            # Filter neural_scores cleanly to records permitted in owner+temporal partition
+                for rev_eid, rsrc, rtitle, rcont, rupd, rimp, racc, rptr in rev_rows:
+                    eid_i = int(rev_eid)
+                    if eid_i in seen_rev_eids:
+                        continue
+                    seen_rev_eids.add(eid_i)
+                    full_rev = f"{rtitle}\n{rcont}" if rtitle and rtitle not in rcont else rcont
+                    rev_emb = embed_text_local(full_rev).tobytes()
+                    rows.append((eid_i, rsrc, rtitle, rcont, rev_emb, rupd, rimp, racc, rptr))
+            if not rows:
+                return {"query": q, "direct": [], "hyperedge": [], "evidence_text": ""}
+
+            # 0. Neural Vector KNN via sqlite-vec (partitioned by owner_code)
+            neural_scores: dict[int, float] = {}
+            if self._vec_ready and q_nvec is not None and not as_of_asserted:
+                q_blob = q_nvec.tobytes()
+                part_owners = [owner] if (owner == "MOSS" or not include_public) else [owner, "MOSS"]
+                for po in part_owners:
+                    try:
+                        knn_rows = self.db.execute(
+                            "SELECT event_id, distance FROM sag_vec_events WHERE embedding MATCH ? AND owner_code = ? AND k = 32",
+                            (q_blob, po),
+                        ).fetchall()
+                        for eid_raw, dist in knn_rows:
+                            sim = max(0.0, 1.0 - float(dist or 1.0))
+                            eid_i = int(eid_raw)
+                            if sim > neural_scores.get(eid_i, 0.0):
+                                neural_scores[eid_i] = sim
+                    except sqlite3.Error:
+                        pass
+
+            # 1. FTS5 lexical candidate scores scoped inside owner + temporal partition
+            fts_scores: dict[int, float] = {}
+            if self._fts_ready and not as_of_asserted:
+                q_terms = [t for t in dict.fromkeys(_char_ngrams(q)) if t not in STOP_BIGRAMS][:20]
+                if q_terms:
+                    match_expr = " OR ".join(f'"{t.replace(chr(34), "")}"' for t in q_terms if t.strip())
+                    try:
+                        for eid, rank in self.db.execute(
+                            f"""SELECT f.event_id, bm25(sag_events_fts)
+                                FROM sag_events_fts f
+                                JOIN sag_events se ON se.id = f.event_id
+                                WHERE sag_events_fts MATCH ? AND {owner_clause_se} AND {temporal_clause_se}
+                                ORDER BY bm25(sag_events_fts) LIMIT 40""",
+                            (match_expr,) + owner_params + temporal_params,
+                        ).fetchall():
+                            pos = max(0.0, float(-rank))
+                            fts_scores[int(eid)] = pos / (1.0 + pos)
+                    except sqlite3.OperationalError as exc:
+                        self._log(f"FTS5 query error: {exc}", level="warn")
+
+            # 2. Direct entity match scores (scoped by owner + temporal partition)
+            ent_scores: dict[int, list[str]] = {}
+            if q_entities and not as_of_asserted:
+                placeholders = ",".join("?" for _ in q_entities)
+                for eid, disp in self.db.execute(
+                    f"""SELECT ee.event_id, ent.display_name
+                        FROM sag_event_entities ee
+                        JOIN sag_entities ent ON ent.id = ee.entity_id
+                        JOIN sag_events se ON se.id = ee.event_id
+                        WHERE ent.canonical IN ({placeholders}) AND {owner_clause_se} AND {temporal_clause_se}""",
+                    tuple(q_entities) + owner_params + temporal_params,
+                ).fetchall():
+                    ent_scores.setdefault(int(eid), []).append(disp)
+
+            # Ensure high-signal candidates outside the latest 2000-row window are still loaded (respecting owner + temporal)
+            loaded_ids = {r[0] for r in rows}
+            extra_ids = [cid for cid in (*neural_scores.keys(), *fts_scores.keys(), *ent_scores.keys()) if cid not in loaded_ids][:120]
+            if extra_ids:
+                ph_extra = ",".join("?" for _ in extra_ids)
+                rows.extend(
+                    self.db.execute(
+                        f"""SELECT id, source, title, content, embedding, updated_at, importance, access_count, pointer_ref
+                            FROM sag_events WHERE id IN ({ph_extra}) AND {owner_clause} AND {temporal_clause}""",
+                        tuple(extra_ids) + owner_params + temporal_params,
+                    ).fetchall()
+                )
             allowed_loaded = {int(r[0]) for r in rows}
             neural_scores = {k: v for k, v in neural_scores.items() if k in allowed_loaded}
 
@@ -798,16 +892,45 @@ class SAGKnowledgeBase:
                 if not frontier_scores:
                     return []
                 seed_ph = ",".join("?" for _ in frontier_scores)
-                linked = self.db.execute(
-                    f"""SELECT ee2.event_id, ent.id, ent.display_name, ent.kind, ee2.weight, ee1.event_id,
-                               se.source, se.title, se.content, se.updated_at, se.importance, se.access_count, se.pointer_ref
-                        FROM sag_event_entities ee1
-                        JOIN sag_event_entities ee2 ON ee1.entity_id = ee2.entity_id
-                        JOIN sag_entities ent ON ent.id = ee1.entity_id
-                        JOIN sag_events se ON se.id = ee2.event_id
-                        WHERE ee1.event_id IN ({seed_ph}) AND ee2.event_id NOT IN ({seed_ph}) AND {owner_clause_se} AND {temporal_clause_se}""",
-                    tuple(frontier_scores.keys()) + tuple(frontier_scores.keys()) + owner_params + temporal_params,
-                ).fetchall()
+                if not include_invalidated and as_of_asserted:
+                    assert_ts = _norm_iso_ts(as_of_asserted)
+                    check_ts = _norm_iso_ts(as_of) if as_of else _now_iso()
+                    linked = self.db.execute(
+                        f"""SELECT ee2.event_id, ent.id, ent.display_name, ent.kind, ee2.weight, ee1.event_id,
+                                   se.source, COALESCE(rev.title, se.title), COALESCE(rev.content, se.content),
+                                   se.updated_at, se.importance, se.access_count, se.pointer_ref
+                            FROM sag_event_entities ee1
+                            JOIN sag_event_entities ee2 ON ee1.entity_id = ee2.entity_id
+                            JOIN sag_entities ent ON ent.id = ee1.entity_id
+                            JOIN sag_events se ON se.id = ee2.event_id
+                            LEFT JOIN sag_event_revisions rev ON rev.rev_id = (
+                                SELECT MAX(r2.rev_id) FROM sag_event_revisions r2
+                                WHERE r2.event_id = se.id
+                                  AND COALESCE(NULLIF(r2.valid_from,''), '') <= ?
+                                  AND (COALESCE(r2.valid_to, '') = '' OR r2.valid_to > ?)
+                                  AND COALESCE(r2.asserted_from, '') <= ?
+                                  AND (COALESCE(r2.asserted_to, '') = '' OR r2.asserted_to > ?)
+                            )
+                            WHERE ee1.event_id IN ({seed_ph}) AND ee2.event_id NOT IN ({seed_ph})
+                              AND {owner_clause_se}
+                              AND ({temporal_clause_se} OR rev.rev_id IS NOT NULL)""",
+                        (check_ts, check_ts, assert_ts, assert_ts)
+                        + tuple(frontier_scores.keys())
+                        + tuple(frontier_scores.keys())
+                        + owner_params
+                        + temporal_params,
+                    ).fetchall()
+                else:
+                    linked = self.db.execute(
+                        f"""SELECT ee2.event_id, ent.id, ent.display_name, ent.kind, ee2.weight, ee1.event_id,
+                                   se.source, se.title, se.content, se.updated_at, se.importance, se.access_count, se.pointer_ref
+                            FROM sag_event_entities ee1
+                            JOIN sag_event_entities ee2 ON ee1.entity_id = ee2.entity_id
+                            JOIN sag_entities ent ON ent.id = ee1.entity_id
+                            JOIN sag_events se ON se.id = ee2.event_id
+                            WHERE ee1.event_id IN ({seed_ph}) AND ee2.event_id NOT IN ({seed_ph}) AND {owner_clause_se} AND {temporal_clause_se}""",
+                        tuple(frontier_scores.keys()) + tuple(frontier_scores.keys()) + owner_params + temporal_params,
+                    ).fetchall()
                 linked = [r for r in linked if r[0] not in exclude_ids]
                 for target_id, _, _, _, _, _, ms, mtitle, mcont, mupd, mimp, macc, mptr in linked:
                     tid = int(target_id)
@@ -848,11 +971,15 @@ class SAGKnowledgeBase:
 
             frontier1 = {item["id"]: float(item["score"] or 0.15) for item in direct_hits}
             seen_hyper = set(seed_ids)
-            hop1_ranked = _expand_hop(frontier1, seen_hyper)
+            with self._lock:
+                hop1_ranked = _expand_hop(frontier1, seen_hyper)
+            hop1_budget = max(1, max_hyper - max(1, max_hyper // 3)) if (int(hops) >= 2 and max_hyper >= 2) else max_hyper
+            hop1_overflow: list[tuple[int, float, list[str]]] = []
             frontier2: dict[int, float] = {}
             for tid, hscore, via in hop1_ranked:
-                if len(hyper_hits) >= max_hyper:
-                    break
+                if len(hyper_hits) >= hop1_budget:
+                    hop1_overflow.append((tid, hscore, via))
+                    continue
                 seen_hyper.add(tid)
                 frontier2[tid] = hscore * 0.48
                 hyper_hits.append({
@@ -862,10 +989,11 @@ class SAGKnowledgeBase:
                     "hop_score": round(hscore, 3),
                 })
             if int(hops) >= 2 and len(hyper_hits) < max_hyper and frontier2:
-                hop2_ranked = _expand_hop(dict(list(frontier2.items())[:6]), seen_hyper)
+                with self._lock:
+                    hop2_ranked = _expand_hop(dict(list(frontier2.items())[:6]), seen_hyper)
                 for tid, hscore, via in hop2_ranked:
-                    if len(hyper_hits) >= max_hyper:
-                        break
+                    if tid in seen_hyper:
+                        continue
                     seen_hyper.add(tid)
                     hyper_hits.append({
                         **by_id[tid],
@@ -873,12 +1001,26 @@ class SAGKnowledgeBase:
                         "via_entities": via[:4],
                         "hop_score": round(hscore, 3),
                     })
+            for tid, hscore, via in hop1_overflow:
+                if tid in seen_hyper:
+                    continue
+                seen_hyper.add(tid)
+                hyper_hits.append({
+                    **by_id[tid],
+                    "hop": 1,
+                    "via_entities": via[:4],
+                    "hop_score": round(hscore, 3),
+                })
+            if len(hyper_hits) > hop1_budget:
+                head_hits = hyper_hits[:hop1_budget]
+                tail_hits = sorted(hyper_hits[hop1_budget:], key=lambda x: (-x["hop_score"], x["hop"], -x["id"]))
+                hyper_hits = head_hits + tail_hits[: max(0, max_hyper - len(head_hits))]
 
         if touch and (direct_hits or hyper_hits):
             hit_ids = [item["id"] for item in direct_hits] + [item["id"] for item in hyper_hits]
             stamp = _now_iso()
             try:
-                with self.db:
+                with self._lock, self.db:
                     for hid in hit_ids:
                         self.db.execute(
                             "UPDATE sag_events SET access_count=access_count+1, last_accessed_at=? WHERE id=?",
@@ -917,8 +1059,11 @@ class SAGKnowledgeBase:
         max_chars: int = 420,
         owner_code: str = "MOSS",
     ) -> dict:
-        """Precision-gated automatic SAG recall for system prompt injection without FTS/LLM noise."""
-        raw = self.search(query, limit=max(4, limit * 2), hops=1, touch=False, owner_code=owner_code, include_public=True)
+        """Precision-gated automatic SAG recall with adaptive 2-hop expansion for relational queries."""
+        q_str = str(query or "")
+        q_ents = extract_entities(q_str)
+        use_hops = 2 if (len(q_ents) >= 2 or re.search(r"关联|关系|影响|冲突|为什么|原因|谁负责|衔接", q_str)) else 1
+        raw = self.search(query, limit=max(4, limit * 2), hops=use_hops, touch=False, owner_code=owner_code, include_public=True)
         excluded = set(exclude_sources or ())
 
         def _eligible(item: dict, is_hyper: bool = False) -> bool:
@@ -944,7 +1089,7 @@ class SAGKnowledgeBase:
         hit_ids = [x["id"] for x in (*direct, *hyper)]
         stamp = _now_iso()
         try:
-            with self.db:
+            with self._lock, self.db:
                 for hid in hit_ids:
                     self.db.execute(
                         "UPDATE sag_events SET access_count=access_count+1, last_accessed_at=? WHERE id=?",
@@ -972,43 +1117,45 @@ class SAGKnowledgeBase:
 
     def prune_cold_events(self, max_events: int = 2500, *, owner_code: str | None = None) -> int:
         """Retire lowest-salience stale episode/doc entries strictly within the target owner partition over budget."""
-        if owner_code is not None:
-            owner = self._norm_owner(owner_code)
-            owner_counts = self.db.execute(
-                "SELECT COALESCE(owner_code, 'MOSS'), COUNT(*) FROM sag_events WHERE COALESCE(owner_code, 'MOSS')=? GROUP BY COALESCE(owner_code, 'MOSS')",
-                (owner,),
-            ).fetchall()
-        else:
-            owner_counts = self.db.execute(
-                "SELECT COALESCE(owner_code, 'MOSS'), COUNT(*) FROM sag_events GROUP BY COALESCE(owner_code, 'MOSS')"
-            ).fetchall()
-        victims: list[int] = []
-        for own, total in owner_counts:
-            if int(total or 0) <= max_events:
-                continue
-            excess = int(total) - max_events
-            rows = self.db.execute(
-                """SELECT id FROM sag_events
-                   WHERE COALESCE(owner_code, 'MOSS')=? AND source IN ('episode', 'doc', 'file')
-                   ORDER BY importance ASC, access_count ASC, id ASC LIMIT ?""",
-                (own, excess),
-            ).fetchall()
-            victims.extend(int(r[0]) for r in rows)
-        if not victims:
-            return 0
-        return delete_sag_events(self.db, victims, fts_ready=self._fts_ready, prune_entities=True)
+        with self._lock:
+            if owner_code is not None:
+                owner = self._norm_owner(owner_code)
+                owner_counts = self.db.execute(
+                    "SELECT COALESCE(owner_code, 'MOSS'), COUNT(*) FROM sag_events WHERE COALESCE(owner_code, 'MOSS')=? GROUP BY COALESCE(owner_code, 'MOSS')",
+                    (owner,),
+                ).fetchall()
+            else:
+                owner_counts = self.db.execute(
+                    "SELECT COALESCE(owner_code, 'MOSS'), COUNT(*) FROM sag_events GROUP BY COALESCE(owner_code, 'MOSS')"
+                ).fetchall()
+            victims: list[int] = []
+            for own, total in owner_counts:
+                if int(total or 0) <= max_events:
+                    continue
+                excess = int(total) - max_events
+                rows = self.db.execute(
+                    """SELECT id FROM sag_events
+                       WHERE COALESCE(owner_code, 'MOSS')=? AND source IN ('episode', 'doc', 'file')
+                       ORDER BY importance ASC, access_count ASC, id ASC LIMIT ?""",
+                    (own, excess),
+                ).fetchall()
+                victims.extend(int(r[0]) for r in rows)
+            if not victims:
+                return 0
+            return delete_sag_events(self.db, victims, fts_ready=self._fts_ready, prune_entities=True)
 
     def purge_owner(self, owner_code: str) -> int:
         """Delete all SAG events, FTS rows, and orphan entities belonging to an operator."""
         owner = self._norm_owner(owner_code)
-        rows = self.db.execute(
-            "SELECT id FROM sag_events WHERE COALESCE(owner_code, 'MOSS')=?",
-            (owner,),
-        ).fetchall()
-        if not rows:
-            return 0
-        eids = [int(r[0]) for r in rows]
-        return delete_sag_events(self.db, eids, fts_ready=self._fts_ready, prune_entities=True)
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT id FROM sag_events WHERE COALESCE(owner_code, 'MOSS')=?",
+                (owner,),
+            ).fetchall()
+            if not rows:
+                return 0
+            eids = [int(r[0]) for r in rows]
+            return delete_sag_events(self.db, eids, fts_ready=self._fts_ready, prune_entities=True)
 
     def status_snapshot(self, *, owner_code: str | None = None) -> dict:
         if owner_code is not None:

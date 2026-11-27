@@ -1,7 +1,9 @@
 import asyncio
+import base64
 from collections import OrderedDict
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 import hashlib
+import inspect
 from io import BytesIO
 import json
 import os
@@ -437,6 +439,7 @@ class MossSpeech:
             "--transcript", "感谢您十七年来的辛苦付出，恭喜您，明天可以离港回家了。",
             "--prompt-cache", str(self.cache), cwd=self.root, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=subprocess.DEVNULL if sys.stderr is None else None,
+            limit=32 * 1024 * 1024,
             creationflags=subprocess.CREATE_NO_WINDOW,
             env={**os.environ, "MOSS_SPEECH_JOB": name, "HF_HUB_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1",
                  "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"})
@@ -631,9 +634,34 @@ class MossSpeech:
                 await self._start()
                 if timings is not None and spawning:
                     timings["spawn"] = (perf_counter() - started) * 1000
-                with tempfile.TemporaryDirectory(prefix="moss-agent-speech-") as folder:
-                    paths = [Path(folder) / f"{i}.wav" for i in range(len(missing))]
-                    cancel = Path(folder) / "request.cancel"
+                supports_cancel_kw = False
+                accepts_5_or_kwargs = False
+                try:
+                    reply_sig = inspect.signature(self._worker_reply)
+                    params = list(reply_sig.parameters.values())
+                    supports_cancel_kw = (
+                        "cancel_event" in reply_sig.parameters
+                        or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+                    )
+                    accepts_5_or_kwargs = (
+                        supports_cancel_kw
+                        or len(params) >= 5
+                        or any(p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) for p in params)
+                    )
+                except (TypeError, ValueError):
+                    supports_cancel_kw = False
+                    accepts_5_or_kwargs = False
+                use_memory = (type(self) is MossSpeech) and accepts_5_or_kwargs
+                folder_ctx = (
+                    nullcontext(None)
+                    if use_memory
+                    else tempfile.TemporaryDirectory(prefix="moss-agent-speech-")
+                )
+                cancel = Path(tempfile.gettempdir()) / f"moss-speech-cancel-{uuid4().hex}.flag"
+                with folder_ctx as folder:
+                    paths = [] if folder is None else [Path(folder) / f"{i}.wav" for i in range(len(missing))]
+                    if folder is not None:
+                        cancel = Path(folder) / "request.cancel"
                     cancel_event = asyncio.Event()
                     self._active_cancel_event = cancel_event
                     req = {"request_id": uuid4().hex, "cancel_file": str(cancel),
@@ -641,18 +669,28 @@ class MossSpeech:
                            "speed": SPEECH_RATES[category],
                            "warm_voice": category in ("warm", "verse-warm"),
                            "flow_smooth": category not in ("verse", "verse-warm")}
-                    if len(missing) == 1:
+                    if use_memory:
+                        req["memory_transport"] = True
+                        req["lines_text"] = [key[1] for key in missing]
+                    elif len(missing) == 1:
                         req.update(text=missing[0][1], output=str(paths[0]))
                     else:
                         req["lines"] = [[key[1], str(path)] for key, path in zip(missing, paths)]
                     started = perf_counter()
                     try:
-                        reply = await self._worker_reply(
-                            req, cancel, disconnected, timeout=150 * len(missing), cancel_event=cancel_event,
-                        )
+                        if supports_cancel_kw:
+                            reply = await self._worker_reply(
+                                req, cancel, disconnected, timeout=150 * len(missing), cancel_event=cancel_event,
+                            )
+                        else:
+                            reply = await self._worker_reply(
+                                req, cancel, disconnected, timeout=150 * len(missing),
+                            )
                     finally:
                         if self._active_cancel_event is cancel_event:
                             self._active_cancel_event = None
+                        if folder is None:
+                            cancel.unlink(missing_ok=True)
                     self._batch_capable = reply["code"] == 0 and reply["info"].get("batch_capable") is True
                     if reply["code"] == 130 or disconnected():
                         raise ConnectionAbortedError()
@@ -674,8 +712,14 @@ class MossSpeech:
                                              ("place_decoder_s", "place_codec")):
                             if source in info["load_durations_s"]:
                                 timings[name] = info["load_durations_s"][source] * 1000
-                    output = await asyncio.to_thread(lambda: [path.read_bytes() for path in paths])
-                    if any(len(data) < 45 or data[:4] != b"RIFF" or data[8:12] != b"WAVE" for data in output):
+                    if isinstance(reply.get("audios_b64"), list):
+                        try:
+                            output = [base64.b64decode(item, validate=True) for item in reply["audios_b64"]]
+                        except (ValueError, TypeError) as exc:
+                            raise RuntimeError("MOSS 语音进程返回的内存音频编码无效") from exc
+                    else:
+                        output = await asyncio.to_thread(lambda: [path.read_bytes() for path in paths])
+                    if len(output) != len(missing) or any(len(data) < 45 or data[:4] != b"RIFF" or data[8:12] != b"WAVE" for data in output):
                         raise RuntimeError("MOSS 语音进程没有输出有效音频")
                     persist_ok = reply["info"].get("fallback") is None
                     for key, data in zip(missing, output):
@@ -731,7 +775,7 @@ class MossSpeech:
                 await self._stop()
                 raise RuntimeError("语音进程返回的请求编号无效") from exc
             return reply
-        except (TimeoutError, asyncio.CancelledError, asyncio.LimitOverrunError, OSError):
+        except (TimeoutError, asyncio.CancelledError, asyncio.LimitOverrunError, ValueError, OSError):
             # 确保进程退出后再释放其输出目录，防止超时后的旧回执被后续请求消费。
             await self._stop()
             raise

@@ -235,7 +235,8 @@ def install_chat_attachment_routes(
             try:
                 await moss.message(_truncate_utf8(msg, 1190, 2600), chat_id, owner_code=owner)
             except Exception:
-                with moss.db:
+                from contextlib import nullcontext
+                with getattr(moss, "_db_lock", nullcontext()), moss.db:
                     delete_sag_events(moss.db, [ev["id"]], fts_ready=moss.sag._fts_ready)
                 raise
             return state_response(owner_code=owner, headers={"Cache-Control": "no-store"})

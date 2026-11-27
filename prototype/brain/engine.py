@@ -8,7 +8,7 @@ import sys
 from time import monotonic
 import unicodedata
 
-from brain.handlers import BrainTurnContext, TOOL_HANDLERS
+from brain.handlers import BrainTurnContext, TOOL_HANDLERS, _SAFE_SKILL_UNLOCK_ALLOWLIST
 from brain.prompts import (
     DAY_FOLLOWUP,
     FAREWELL_RE,
@@ -384,7 +384,15 @@ async def answer(
         return row
 
     if moss.model_id == "local" and moss.start_local:
-        await moss.start_local()
+        try:
+            await moss.start_local()
+        except Exception as exc:
+            cands = moss.cascade_candidates() if hasattr(moss, "cascade_candidates") else ()
+            if not cands:
+                raise
+            ht = getattr(moss, "provider_health", None)
+            if ht is not None:
+                ht.record_failure("local", str(exc)[:120])
         current()
     client = moss.model_client()
 
@@ -427,7 +435,16 @@ async def answer(
         if handler is None:
             raise ValueError("本轮没有对应的工具。")
         res_text = await handler(ctx, args or {})
-        if name != "get_weather":
+        stripped_res = res_text.lstrip() if isinstance(res_text, str) else ""
+        err_prefix = (
+            "当前为非管理员", "安全策略", "args_json ", "调用或查看 MCP", "mode=call ",
+            "需要指定", "参数无效", "执行失败：", "未找到名为", "未知的", "不支持",
+        )
+        soft_failed = bool(
+            isinstance(res_text, str)
+            and (stripped_res.startswith(err_prefix) or "MCP 未能完成这次请求" in stripped_res)
+        )
+        if name != "get_weather" and not soft_failed:
             used.append(name)
             moss._update(current(), holo_tools=list(used))
         if moss.model_id == "local" and isinstance(res_text, str) and len(res_text) > 1800:
@@ -472,10 +489,15 @@ async def answer(
 
     is_local_model = moss.model_id == "local"
     playbook_block = ""
+    exemplar_block = ""
     if not literal_repeat and not required:
         playbook_block, _ = moss.rsi.select_playbook(
             text, allow_personal=allow_own_personal, owner_code=turn_owner,
         )
+        if allow_own_personal and hasattr(moss.rsi, "select_verified_exemplars"):
+            exemplar_block = moss.rsi.select_verified_exemplars(
+                text, limit=2, owner_code=turn_owner, max_chars=260 if is_local_model else 420,
+            )
 
     personality_id = turn.get("personality_id") or getattr(moss, "personality_id", "partner")
     personality_block = personality_prompt(personality_id) if not literal_repeat else ""
@@ -486,19 +508,32 @@ async def answer(
         else ""
     )
 
-    soul_block = ""
+    soul_static_block = ""
+    soul_profile_block = ""
     if not literal_repeat and not required:
         try:
-            if getattr(moss, "soul", None) is not None:
-                soul_block = moss.soul.build_soul_prompt(
-                    text, allow_personal=allow_own_personal,
-                    already_injected_memory_ids=set(turn.get("memory_ids") or ()),
-                    owner_code=turn_owner,
-                    max_chars=360 if is_local_model else 1100,
-                )
+            soul_obj = getattr(moss, "soul", None)
+            if soul_obj is not None:
+                soul_max = 640 if (is_local_model and int(os.environ.get("MOSS_LOCAL_CTX_SIZE", "16384") or 16384) >= 12288) else (360 if is_local_model else 1100)
+                if hasattr(soul_obj, "build_soul_sections"):
+                    soul_static_block, soul_profile_block = soul_obj.build_soul_sections(
+                        text, allow_personal=allow_own_personal,
+                        already_injected_memory_ids=set(turn.get("memory_ids") or ()),
+                        owner_code=turn_owner,
+                        max_chars=soul_max,
+                    )
+                else:
+                    soul_profile_block = soul_obj.build_soul_prompt(
+                        text, allow_personal=allow_own_personal,
+                        already_injected_memory_ids=set(turn.get("memory_ids") or ()),
+                        owner_code=turn_owner,
+                        max_chars=soul_max,
+                    )
         except Exception as exc:
             getattr(moss, "sag", None) and moss.sag._log(f"soul prompt build failed: {exc}", level="warn")
-            soul_block = ""
+            soul_static_block = ""
+            soul_profile_block = ""
+    soul_block = "\n".join(filter(None, (soul_static_block, soul_profile_block)))
 
     sag_auto_block = ""
     if not literal_repeat and not required and not one_action and not FAREWELL_RE.fullmatch(plain) and len(plain) >= 6:
@@ -534,6 +569,14 @@ async def answer(
                 wm_skill_lines.append("近期关键协作人：" + "、".join(collaborators))
             if topics and re.search(r"关注|方向|重点|周报|总结|工作|领域", text):
                 wm_skill_lines.append("近期核心关注主题：" + "、".join(topics))
+            clusters = [
+                "+".join(str(e) for e in c.get("entities", [])[:4] if e)
+                for c in (wm.get("community_clusters") or [])[:3]
+                if isinstance(c, dict) and c.get("entities")
+            ]
+            clusters = [c for c in clusters if c]
+            if clusters and re.search(r"关联|聚类|图谱|团队|项目|方向|主题|梳理|周报|总结", text):
+                wm_skill_lines.append("知识图谱聚合主题群：" + "；".join(clusters))
             if conflicts and re.search(r"冲突|排期|日程|项目|简报|风险", text):
                 wm_skill_lines.append("已检出潜在排期冲突：" + "；".join(conflicts))
             if is_host_owner:
@@ -592,7 +635,8 @@ async def answer(
         return _fit_lines_budget(block, max_chars)
 
     local_wide_ctx = int(os.environ.get("MOSS_LOCAL_CTX_SIZE", "16384") or 16384) >= 12288
-    eff_soul = _fit_lines_budget(soul_block, 640 if local_wide_ctx else 360) if (is_local_model and soul_block) else soul_block
+    eff_soul_static = _fit_lines_budget(soul_static_block, 420 if local_wide_ctx else 260) if (is_local_model and soul_static_block) else soul_static_block
+    eff_soul_profile = _fit_lines_budget(soul_profile_block, 320 if local_wide_ctx else 180) if (is_local_model and soul_profile_block) else soul_profile_block
     eff_sag = _fit_lines_budget(sag_auto_block, 560 if local_wide_ctx else 280) if (is_local_model and sag_auto_block) else sag_auto_block
     eff_pers = _fit_lines_budget(personality_block, 320 if local_wide_ctx else 220) if (is_local_model and personality_block) else personality_block
     eff_playbook = _fit_lines_budget(playbook_block, 960 if local_wide_ctx else 620) if (is_local_model and playbook_block) else playbook_block
@@ -604,18 +648,47 @@ async def answer(
     eff_instructions = _fit_memory_json_budget(instructions, 820 if local_wide_ctx else 460) if (is_local_model and instructions) else instructions
     eff_wm = _fit_lines_budget("\n".join(wm_skill_lines), 520 if local_wide_ctx else 320) if is_local_model else "\n".join(wm_skill_lines)
 
-    base_sys = build_system_prompt(
-        model_id=moss.model_id,
-        personality_id=personality_id,
-        is_host_owner=is_host_owner,
-        available_tools=tools,
-    )
-    system = "\n".join(filter(None, (
-        base_sys, eff_soul, eff_sag, eff_pers, eff_playbook,
-        eff_wm, eff_instructions, cadence,
-        ONE_ACTION_GUIDANCE if one_action else "",
-        length.guidance(text) if length else "",
-    )))
+    def _assemble_prompt_for(target_model_id: str, target_tools: list[dict]) -> str:
+        target_local = target_model_id == "local"
+        static_sys = build_system_prompt(
+            model_id=target_model_id,
+            personality_id=personality_id,
+            is_host_owner=is_host_owner,
+            available_tools=target_tools,
+            static_prefix_only=True,
+        )
+        dynamic_sys = build_system_prompt(
+            model_id=target_model_id,
+            personality_id=personality_id,
+            is_host_owner=is_host_owner,
+            available_tools=target_tools,
+            dynamic_tail_only=True,
+        )
+        s_pers = eff_pers if target_local else personality_block
+        s_soul_static = eff_soul_static if target_local else soul_static_block
+        s_soul_prof = eff_soul_profile if target_local else soul_profile_block
+        s_sag = eff_sag if target_local else sag_auto_block
+        s_pb = eff_playbook if target_local else playbook_block
+        s_ex = _fit_lines_budget(exemplar_block, 260) if (target_local and exemplar_block) else exemplar_block
+        s_wm = eff_wm if target_local else "\n".join(wm_skill_lines)
+        s_inst = eff_instructions if target_local else instructions
+        return "\n".join(filter(None, (
+            static_sys,
+            s_pers,
+            s_soul_static,
+            dynamic_sys,
+            s_soul_prof,
+            s_sag,
+            s_pb,
+            s_ex,
+            s_wm,
+            s_inst,
+            cadence,
+            ONE_ACTION_GUIDANCE if one_action else "",
+            length.guidance(text) if length else "",
+        )))
+
+    system = _assemble_prompt_for(moss.model_id, tools)
 
     if plain_prose and not song_requested:
         moss._update(current(), conversation_replaceable=True)
@@ -667,10 +740,26 @@ async def answer(
         cancellation_token=token, temperature=local_temp,
         local_wake_fn=moss.start_local if is_local_model else None,
     )
+    def _cascade_context(cpid: str, _cmdl: str):
+        c_tools = select_tools_for_turn(
+            cpid, text, earlier=earlier if isinstance(earlier, dict) else None,
+            required=required, ignore_memory=ignore_memory, is_host_owner=is_host_owner,
+            song_requested=song_requested, follow_play_hint=follow_play_hint, earlier_music=earlier_music,
+            day_follow=bool(day_follow), previous_weather=previous_weather, literal_repeat=literal_repeat,
+            compound_request=compound_request, one_action=one_action, length=length, plain_prose=plain_prose,
+            allowed_tools=allowed_tools,
+        )
+        if allowed_tools is not None:
+            c_tools = [t for t in c_tools if (t.get("name") or (t.get("function") or {}).get("name")) in allowed_tools]
+        return _assemble_prompt_for(cpid, c_tools), c_tools
+
     if holo_fn is run_holo:
         run_kwargs["on_usage"] = on_usage
         if hasattr(moss, "cascade_candidates"):
-            run_kwargs["cascade_clients"] = moss.cascade_candidates()
+            cands = moss.cascade_candidates()
+            run_kwargs["cascade_clients"] = cands
+            if cands:
+                run_kwargs["cascade_context_fn"] = _cascade_context
     answer_text = await holo_fn(**run_kwargs)
     if not literal_repeat and answer_text:
         answer_text = strip_echoed_user_prefix(text, answer_text)
@@ -684,4 +773,22 @@ async def answer(
         or (allow_own_personal and (sag_auto_block or wm_skill_lines or ("用户画像档案" in soul_block) or ("长期协作信念" in soul_block)))
     )
     row = _record_done(personal_ctx=used_personal, extra_tokens=usage_totals)
+    ok_calls: list[str] = []
+    seen_traced: set[str] = set()
+    for tr in tool_trace_list:
+        tname = str(tr.get("name") or "")
+        if not tname:
+            continue
+        seen_traced.add(tname)
+        if tr.get("status") == "ok" and tname in used and tname in _SAFE_SKILL_UNLOCK_ALLOWLIST:
+            ok_calls.append(tname)
+    for tname in used:
+        if tname not in seen_traced and tname in _SAFE_SKILL_UNLOCK_ALLOWLIST:
+            ok_calls.append(tname)
+    compiled_tools = ok_calls
+    if is_host_owner and not turn.get("_scheduled_readonly") and len(set(compiled_tools)) >= 2 and hasattr(moss.rsi, "compile_skill_from_trace"):
+        try:
+            moss.rsi.compile_skill_from_trace(text, compiled_tools, getattr(moss, "jobs", None), owner_code=turn_owner)
+        except Exception:
+            pass
     return answer_text if ("play_song" in used and bool((row.get("media") or {}).get("items"))) else filter_unverified_media_reply(answer_text, row.get("media"))

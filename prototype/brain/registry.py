@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import sys
 
+from cognitive_utils import TOOL_DISPLAY_NAMES  # noqa: F401 (re-exported for release_gate & tests)
+
 
 def ab(name: str, default):
     """Resolve optional test-monkeypatched symbol from legacy `assistant_brain` facade."""
@@ -408,6 +410,26 @@ HA_CONTROL_TOOL = schema(
     },
     ["entity_id", "service"],
 )
+HA_MCP_CALL_TOOL = schema(
+    "ha_mcp_call",
+    "调用 Home Assistant 原生 MCP 服务中发现的工具（如 HassTurnOn / HassTurnOff / GetLiveContext），优先用自然区域/实体名称执行意图。",
+    {
+        "tool": {"type": "string", "description": "HA MCP 工具名（如 HassTurnOn、HassTurnOff、GetLiveContext）。"},
+        "args_json": {"type": "string", "description": "JSON 对象参数（如 {\"area\":\"客厅\",\"name\":\"主灯\"}）。"},
+    },
+    ["tool"],
+)
+MCP_CALL_TOOL = schema(
+    "mcp_call_tool",
+    "查询本机已配置的扩展 MCP 服务（Stdio 或 Streamable HTTP）工具列表或调用其中一个已授权工具。",
+    {
+        "mode": {"type": "string", "enum": ["servers", "tools", "call"], "description": "servers=列服务，tools=列某个服务的工具，call=执行指定工具。"},
+        "server": {"type": "string", "description": "MCP 服务名称（mode 为 tools 或 call 时填写）。"},
+        "tool": {"type": "string", "description": "工具名或别名（mode=call 时必填）。"},
+        "args_json": {"type": "string", "description": "工具参数 JSON 对象（mode=call 时选填）。"},
+    },
+    ["mode"],
+)
 HW_MOSS_TOOL = schema(
     "control_physical_moss",
     "向实体 550W 硬件协议桥（moss-hw-v2）下发灯光模式、舵机云台姿态/动作或小屏幕显示文本。",
@@ -423,8 +445,22 @@ HW_MOSS_TOOL = schema(
 )
 DESKTOP_UIA_TOOL = schema(
     "inspect_desktop_ui",
-    "只读采集当前 Windows 活动前景窗口的无障碍 UI Automation（UIA）控件树与坐标（按钮、输入框、标签页），并在识别稀疏时给出视觉 SoM 兜底建议。",
+    "只读采集当前 Windows 活动前景窗口的无障碍 UI Automation（UIA）控件树与坐标（按钮、输入框、标签页），并在识别稀疏时自动补充视觉 SoM 标注线索。",
     {"max_elements": {"type": "integer", "description": "最多返回控件数（5-50，默认 24）。"}},
+)
+UI_ACTION_TOOL = schema(
+    "perform_ui_action",
+    "受控操作前景窗口控件（基于 UIA InvokePattern/ValuePattern/TogglePattern/Focus 或 SoM 编号坐标），高危控件默认拦截等待确认。",
+    {
+        "action": {"type": "string", "enum": ["invoke", "set_value", "toggle", "focus", "click_coords"],
+                   "description": "动作类型：invoke=点击触发，set_value=写入文本框，toggle=切换复选框，focus=聚焦，click_coords=按坐标点击。"},
+        "target_name": {"type": "string", "description": "控件名称或 AutomationId。"},
+        "control_type": {"type": "string", "description": "可选控件类型（Button/Edit/CheckBox/TabItem 等）。"},
+        "value": {"type": "string", "description": "当 action=set_value 时填入的文本内容。"},
+        "som_id": {"type": "integer", "description": "视觉 SoM 框编号（优先按 target_name，自绘界面可用编号）。"},
+        "confirmed": {"type": "boolean", "description": "仅用户明确要求执行敏感按钮时传 true。"},
+    },
+    ["action"],
 )
 CAPABILITIES = schema("list_capabilities", "查看当前 MOSS 已经接通的能力和入口。")
 
@@ -476,8 +512,11 @@ ALL_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(REVIEW_LESSONS, "rsi", host_only=True),
     ToolSpec(HA_LIST_TOOL, "iot", is_readonly=True, parallel_safe=True, host_only=True),
     ToolSpec(HA_CONTROL_TOOL, "iot", host_only=True),
+    ToolSpec(HA_MCP_CALL_TOOL, "iot", host_only=True),
+    ToolSpec(MCP_CALL_TOOL, "mcp", host_only=True),
     ToolSpec(HW_MOSS_TOOL, "hw", host_only=True),
     ToolSpec(DESKTOP_UIA_TOOL, "desktop_uia", is_readonly=True, parallel_safe=True, host_only=True),
+    ToolSpec(UI_ACTION_TOOL, "desktop_uia", host_only=True),
 )
 
 TOOL_BY_NAME: dict[str, ToolSpec] = {spec.name: spec for spec in ALL_TOOL_SPECS}

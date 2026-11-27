@@ -26,6 +26,62 @@ REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 # Host local files ("file"), private ingested knowledge ("doc"), and background reports ("research_job") stay host-private.
 SAG_PUBLIC_SOURCES: frozenset[str] = frozenset({"web"})
 
+# Single source of truth for human-readable tool labels (re-exported by brain.registry for compatibility).
+TOOL_DISPLAY_NAMES: dict[str, str] = {
+    "get_time": "时钟与世界时区",
+    "get_weather": "天气",
+    "get_news_headlines": "实时新闻头条",
+    "fetch_web_page": "抓取网页正文",
+    "web_search": "实时联网搜索",
+    "calculate_math": "精确数学计算",
+    "calculate_date": "日期星期计算",
+    "read_local_file": "读取本地文件",
+    "list_local_directory": "查看本地目录",
+    "save_note": "写入便签",
+    "search_notes": "查询便签",
+    "manage_note": "整理便签",
+    "save_user_memory": "写入长期记忆",
+    "search_user_memory": "检索长期记忆",
+    "forget_user_memory": "遗忘长期记忆",
+    "search_knowledge": "SAG 知识图谱检索",
+    "ingest_knowledge": "SAG 知识入库",
+    "recall_turn_context": "对话指针回溯",
+    "list_timers": "提醒",
+    "create_timer": "新建提醒",
+    "reschedule_timer": "改期提醒",
+    "cancel_timer": "取消提醒",
+    "query_calendar": "查询日程",
+    "create_calendar_event": "新建日程",
+    "reschedule_calendar_event": "改期日程",
+    "cancel_calendar_event": "取消日程",
+    "get_situational_briefing": "态势简报",
+    "consolidate_world_model": "夜间记忆整合",
+    "submit_background_job": "后台异步任务",
+    "render_fui_widget": "生成交互 FUI",
+    "save_custom_skill": "沉淀专属技能",
+    "run_custom_skill": "执行专属技能",
+    "create_recurring_task": "新建周期任务",
+    "list_recurring_tasks": "查看周期任务",
+    "delete_recurring_task": "删除周期任务",
+    "play_song": "媒体播放",
+    "list_media_catalog": "媒体目录",
+    "manage_music_pref": "音乐偏好管理",
+    "set_music_sleep_timer": "音乐定时停播",
+    "get_device_status": "本机硬件遥测",
+    "get_volume": "系统音量",
+    "list_capabilities": "功能查询",
+    "draft_chat_reply": "起草沟通回复",
+    "record_self_lesson": "自我纠错学习",
+    "review_self_lessons": "RSI 复盘迭代",
+    "ha_list_devices": "智能家居状态",
+    "ha_control_device": "Home Assistant 控制",
+    "ha_mcp_call": "HA 原生 MCP 调用",
+    "mcp_call_tool": "扩展 MCP 工具调用",
+    "control_physical_moss": "实体 550W 硬件动作",
+    "inspect_desktop_ui": "采集桌面无障碍控件",
+    "perform_ui_action": "执行受控桌面交互",
+}
+
 
 def normalize_owner_code(owner_code: str | None = None) -> str:
     """Canonicalize operator code across all stores ('CS' alias and empty values map to host 'MOSS')."""
@@ -76,6 +132,10 @@ def delete_sag_events(
                 pass
         try:
             db.execute(f"DELETE FROM sag_vec_events WHERE event_id IN ({ph})", tuple(ids))
+        except sqlite3.OperationalError:
+            pass
+        try:
+            db.execute(f"DELETE FROM sag_event_revisions WHERE event_id IN ({ph})", tuple(ids))
         except sqlite3.OperationalError:
             pass
         cur = db.execute(f"DELETE FROM sag_events WHERE id IN ({ph})", tuple(ids))

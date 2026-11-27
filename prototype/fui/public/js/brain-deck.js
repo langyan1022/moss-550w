@@ -286,10 +286,18 @@ export function createBrainDeckController({
   const sagContentInput = document.getElementById('brain-sag-content');
   const sagFileInput = document.getElementById('brain-sag-file');
   const sagIngestMsg = document.getElementById('brain-sag-ingest-msg');
+  const sagInvalidateForm = document.getElementById('brain-sag-invalidate-form');
+  const sagInvalidateIdEl = document.getElementById('brain-sag-invalidate-id');
+  const sagInvalidateByEl = document.getElementById('brain-sag-invalidate-by');
+  const sagInvalidateMsgEl = document.getElementById('brain-sag-invalidate-msg');
 
   // Pulse & Dream tab elements
   const pulseEnableEl = document.getElementById('brain-pulse-enabled');
   const pulseDndEl = document.getElementById('brain-pulse-dnd');
+  const pulseAutoQuietEl = document.getElementById('brain-pulse-auto-quiet');
+  const pulseQuietStartEl = document.getElementById('brain-pulse-quiet-start');
+  const pulseQuietEndEl = document.getElementById('brain-pulse-quiet-end');
+  const pulseQuietSaveBtn = document.getElementById('brain-pulse-quiet-save');
   const briefingBtn = document.getElementById('brain-briefing-btn');
   const dreamBtn = document.getElementById('brain-dream-btn');
   const briefingBox = document.getElementById('brain-briefing-box');
@@ -317,6 +325,14 @@ export function createBrainDeckController({
   const routineKindEl = document.getElementById('brain-routine-kind');
   const routinePayloadEl = document.getElementById('brain-routine-payload');
   const routinesListEl = document.getElementById('brain-routines-list');
+  const mcpForm = document.getElementById('brain-mcp-form');
+  const mcpNameEl = document.getElementById('brain-mcp-name');
+  const mcpTransportEl = document.getElementById('brain-mcp-transport');
+  const mcpEndpointEl = document.getElementById('brain-mcp-endpoint');
+  const mcpArgsEl = document.getElementById('brain-mcp-args');
+  const mcpToolsEl = document.getElementById('brain-mcp-tools');
+  const mcpMsgEl = document.getElementById('brain-mcp-msg');
+  const mcpListEl = document.getElementById('brain-mcp-list');
 
   // IoT & Physical 550W Hardware tab elements
   const haForm = document.getElementById('brain-ha-form');
@@ -540,6 +556,13 @@ export function createBrainDeckController({
     // 3. Pulse config & World model
     if (pulseEnableEl) pulseEnableEl.checked = Boolean(pulse.config?.enabled);
     if (pulseDndEl) pulseDndEl.checked = Boolean(pulse.config?.dnd);
+    if (pulseAutoQuietEl) pulseAutoQuietEl.checked = Boolean(pulse.config?.auto_quiet_night ?? true);
+    if (pulseQuietStartEl && document.activeElement !== pulseQuietStartEl && pulse.config?.quiet_hours_start != null) {
+      pulseQuietStartEl.value = String(pulse.config.quiet_hours_start);
+    }
+    if (pulseQuietEndEl && document.activeElement !== pulseQuietEndEl && pulse.config?.quiet_hours_end != null) {
+      pulseQuietEndEl.value = String(pulse.config.quiet_hours_end);
+    }
     if (worldModelBox) {
       if (!wm?.world_model) {
         worldModelBox.innerHTML = `<p class="moss-card__meta">${esc(t('brain.dream_empty'))}</p>`;
@@ -562,7 +585,9 @@ export function createBrainDeckController({
       const bstats = pulse.bandit_stats || [];
       pulseBanditEl.textContent = bstats.length
         ? `BANDIT: ${bstats.slice(0, 4).map((b) => {
-            const p = Number(b.alpha || 1) / Math.max(1e-6, Number(b.alpha || 1) + Number(b.beta || 1));
+            const p = typeof b.mean_accept === 'number'
+              ? b.mean_accept
+              : Number(b.alpha || 1) / Math.max(1e-6, Number(b.alpha || 1) + Number(b.beta || 1));
             return `${b.kind}@${b.context_key}=${Math.round(p * 100)}% (+${b.accepts ?? 0}/-${b.dismisses ?? 0})`;
           }).join(' · ')}`
         : 'BANDIT: COLD-START PRIOR';
@@ -675,7 +700,7 @@ export function createBrainDeckController({
         watchersListEl.replaceChildren(...watchers.slice(0, 8).map(w => {
           const li = document.createElement('li');
           li.className = 'moss-modal-row';
-          li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text">${esc(w.name)}</p><span class="moss-modal-row__meta fui-num">${esc(w.file_path)} · /${esc(w.pattern)}/ · HIT ${w.match_count ?? 0}</span></div>`;
+          li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text">${esc(w.name)}</p><span class="moss-modal-row__meta fui-num">${esc(w.file_path)} · /${esc(w.pattern)}/ · HIT ${w.hit_count ?? w.match_count ?? 0}</span></div>`;
           const del = document.createElement('button');
           del.type = 'button';
           del.className = 'fui-btn';
@@ -788,7 +813,11 @@ export function createBrainDeckController({
   }
 
   async function refreshHaDevices() {
-    if (!haDevicesEl || getMode?.() !== 'live' || document.body.dataset.authRole === 'C') return;
+    if (!haDevicesEl || getMode?.() !== 'live') return;
+    if (document.body.dataset.authRole === 'C') {
+      haDevicesEl.replaceChildren();
+      return;
+    }
     try {
       const res = await apiJson('/api/ha/entities');
       const items = res.entities || [];
@@ -823,26 +852,96 @@ export function createBrainDeckController({
     }
   }
 
+  let latestMcpServers = [];
+
+  async function refreshMcpServers() {
+    if (!mcpListEl || getMode?.() !== 'live') return;
+    if (document.body.dataset.authRole === 'C') {
+      latestMcpServers = [];
+      mcpListEl.replaceChildren();
+      return;
+    }
+    try {
+      const res = await apiJson('/api/mcp/servers');
+      const items = res.servers || [];
+      latestMcpServers = items;
+      if (!items.length) {
+        mcpListEl.innerHTML = `<li class="moss-card__meta">—</li>`;
+        return;
+      }
+      mcpListEl.replaceChildren(...items.map((srv) => {
+        const li = document.createElement('li');
+        li.className = 'moss-modal-row';
+        const ep = srv.transport === 'streamable_http' ? (srv.url || '') : `${srv.command || ''} ${Array.isArray(srv.args) ? srv.args.join(' ') : ''}`.trim();
+        const tCount = srv.tools && typeof srv.tools === 'object' ? Object.keys(srv.tools).length : 0;
+        li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="info">${esc(String(srv.transport || 'stdio').toUpperCase())}</span> ${esc(srv.name || '')}</p>`
+          + `<span class="moss-modal-row__meta fui-num">${esc(ep)} · TOOLS ${tCount}</span></div>`;
+        const probeBtn = document.createElement('button');
+        probeBtn.type = 'button';
+        probeBtn.className = 'fui-btn';
+        probeBtn.textContent = t('brain.mcp_probe');
+        probeBtn.addEventListener('click', async () => {
+          probeBtn.disabled = true;
+          try {
+            const pRes = await apiJson('/api/mcp/test', { method: 'POST', body: JSON.stringify({ name: srv.name }) });
+            const cnt = Array.isArray(pRes.tools) ? pRes.tools.length : 0;
+            const sLabel = pRes.server_name || pRes.name || 'MCP';
+            if (mcpMsgEl) mcpMsgEl.textContent = pRes.ok ? `${srv.name}: ${sLabel} (${cnt} tools OK)` : (pRes.error || 'Probe failed');
+          } catch (err) {
+            if (mcpMsgEl) mcpMsgEl.textContent = err.message;
+          } finally {
+            probeBtn.disabled = false;
+          }
+        });
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'fui-btn';
+        delBtn.textContent = t('brain.mcp_delete');
+        delBtn.addEventListener('click', async () => {
+          delBtn.disabled = true;
+          try {
+            await apiJson(`/api/mcp/servers/${encodeURIComponent(srv.name)}`, { method: 'DELETE' });
+            if (mcpMsgEl) mcpMsgEl.textContent = `已删除 MCP 服务 ${srv.name}`;
+            await refreshMcpServers();
+          } catch (err) {
+            if (mcpMsgEl) mcpMsgEl.textContent = err.message;
+            delBtn.disabled = false;
+          }
+        });
+        li.append(probeBtn, delBtn);
+        return li;
+      }));
+    } catch (err) {
+      mcpListEl.innerHTML = `<li class="moss-card__meta">${esc(err.message)}</li>`;
+    }
+  }
+
   // Event bindings
   openBtn?.addEventListener('click', () => {
-    if (!dlg) return;
+    if (!dlg || document.body.dataset.authRole === 'C') return;
     if (!dlg.open) dlg.showModal();
     void refresh();
     void refreshHaDevices();
+    void refreshMcpServers();
   });
   toastOpenBtn?.addEventListener('click', () => {
+    if (document.body.dataset.authRole === 'C') return;
     openBtn?.click();
     tabs.find((tb) => tb.dataset.brainTab === 'pulse')?.click();
   });
   toastDismissBtn?.addEventListener('click', async () => {
+    const curId = activeAlertId;
+    activeAlertId = null;
+    if (toastEl) toastEl.hidden = true;
     toastDismissBtn.disabled = true;
     try {
-      if (activeAlertId) {
-        await apiJson(`/api/proactive/alerts/${activeAlertId}/dismiss`, { method: 'POST', body: '{}' });
+      if (curId && document.body.dataset.authRole !== 'C') {
+        await apiJson(`/api/proactive/alerts/${curId}/dismiss`, {
+          method: 'POST',
+          body: JSON.stringify({ accepted: true }),
+        });
       }
-      if (toastEl) toastEl.hidden = true;
-      activeAlertId = null;
-      void refresh();
+      if (document.body.dataset.authRole !== 'C') void refresh();
     } catch (err) {
       onAddLog?.({ time: Date.now(), source: 'PULSE', text: err.message, level: 'warn' });
     } finally {
@@ -920,10 +1019,26 @@ export function createBrainDeckController({
   const savePulseCfg = async (ev) => {
     const ctrl = ev?.target;
     if (ctrl) ctrl.disabled = true;
+    const rawStart = pulseQuietStartEl?.value?.trim();
+    const rawEnd = pulseQuietEndEl?.value?.trim();
+    const qStart = rawStart ? Math.max(0, Math.min(23, Math.trunc(Number(rawStart)))) : 23;
+    const qEnd = rawEnd ? Math.max(0, Math.min(23, Math.trunc(Number(rawEnd)))) : 7;
+    if (!Number.isFinite(qStart) || !Number.isFinite(qEnd)) {
+      if (ctrl && typeof ctrl.checked === 'boolean') ctrl.checked = !ctrl.checked;
+      if (ctrl) ctrl.disabled = false;
+      onAddLog?.({ time: Date.now(), source: 'PULSE', text: '安静时段小时须为 0~23 整数', level: 'warn' });
+      return;
+    }
     try {
       await apiJson('/api/proactive/config', {
         method: 'POST',
-        body: JSON.stringify({ enabled: Boolean(pulseEnableEl?.checked), dnd: Boolean(pulseDndEl?.checked) }),
+        body: JSON.stringify({
+          enabled: Boolean(pulseEnableEl?.checked),
+          dnd: Boolean(pulseDndEl?.checked),
+          auto_quiet_night: Boolean(pulseAutoQuietEl?.checked ?? true),
+          quiet_hours_start: qStart,
+          quiet_hours_end: qEnd,
+        }),
       });
       await refresh();
     } catch (err) {
@@ -935,6 +1050,48 @@ export function createBrainDeckController({
   };
   pulseEnableEl?.addEventListener('change', savePulseCfg);
   pulseDndEl?.addEventListener('change', savePulseCfg);
+  pulseAutoQuietEl?.addEventListener('change', savePulseCfg);
+  pulseQuietSaveBtn?.addEventListener('click', savePulseCfg);
+
+  sagInvalidateForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const eid = Number.parseInt(sagInvalidateIdEl?.value || '0', 10);
+    if (!eid || eid <= 0) {
+      if (sagInvalidateMsgEl) sagInvalidateMsgEl.textContent = '请输入合法的事件 ID';
+      return;
+    }
+    const byVal = Number.parseInt(sagInvalidateByEl?.value || '0', 10);
+    const submitBtn = sagInvalidateForm.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const payload = byVal > 0 ? { event_id: eid, invalidated_by_id: byVal } : { event_id: eid };
+      await apiJson('/api/sag/invalidate', { method: 'POST', body: JSON.stringify(payload) });
+      if (sagInvalidateMsgEl) sagInvalidateMsgEl.textContent = `已将 E#${eid} 标记为历史失效。`;
+      if (sagInvalidateIdEl) sagInvalidateIdEl.value = '';
+      if (sagInvalidateByEl) sagInvalidateByEl.value = '';
+      if (sagSearchResult) {
+        const curQ = (sagSearchInput?.value || '').trim();
+        if (curQ) {
+          try {
+            const refreshed = await apiJson('/api/sag/query', {
+              method: 'POST',
+              body: JSON.stringify({ query: curQ, limit: 6, hops: 1, include_invalidated: Boolean(sagIncludeStaleEl?.checked) }),
+            });
+            sagSearchResult.textContent = refreshed.evidence_text || '未检索到直接命中或超边关联条目。';
+          } catch {
+            sagSearchResult.textContent = '';
+          }
+        } else {
+          sagSearchResult.textContent = '';
+        }
+      }
+      await refresh();
+    } catch (err) {
+      if (sagInvalidateMsgEl) sagInvalidateMsgEl.textContent = err.message;
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
 
   briefingBtn?.addEventListener('click', async () => {
     briefingBtn.disabled = true;
@@ -1053,6 +1210,89 @@ export function createBrainDeckController({
     }
   });
 
+  mcpForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = (mcpNameEl?.value || '').trim();
+    const transport = mcpTransportEl?.value || 'stdio';
+    const endpoint = (mcpEndpointEl?.value || '').trim();
+    if (!name || !endpoint) {
+      if (mcpMsgEl) mcpMsgEl.textContent = '请填写服务别名及命令或 URL';
+      return;
+    }
+    let parsedArgs = [];
+    const rawArgs = (mcpArgsEl?.value || '').trim();
+    if (rawArgs) {
+      try {
+        parsedArgs = JSON.parse(rawArgs);
+        if (!Array.isArray(parsedArgs)) {
+          if (mcpMsgEl) mcpMsgEl.textContent = '命令行参数 JSON 须为字符串数组（如 ["--mode","ro"]）';
+          return;
+        }
+      } catch {
+        if (rawArgs.startsWith('[')) {
+          if (mcpMsgEl) mcpMsgEl.textContent = '命令行参数 JSON 数组格式无效';
+          return;
+        }
+        parsedArgs = (rawArgs.match(/"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|\S+/g) || [])
+          .map((tok) => {
+            if ((tok.startsWith('"') && tok.endsWith('"')) || (tok.startsWith("'") && tok.endsWith("'"))) {
+              return tok.slice(1, -1).replace(/\\(["'\\])/g, '$1');
+            }
+            return tok;
+          })
+          .filter(Boolean);
+      }
+    }
+    let parsedTools = {};
+    const rawTools = (mcpToolsEl?.value || '').trim();
+    if (!rawTools) {
+      if (mcpMsgEl) mcpMsgEl.textContent = '请提供至少一项工具白名单 JSON（如 {"get_time":"查时间"}）';
+      return;
+    }
+    try {
+      parsedTools = JSON.parse(rawTools);
+    } catch {
+      if (mcpMsgEl) mcpMsgEl.textContent = '工具映射需为合法 JSON 对象';
+      return;
+    }
+    if (!parsedTools || typeof parsedTools !== 'object' || Array.isArray(parsedTools) || !Object.keys(parsedTools).length) {
+      if (mcpMsgEl) mcpMsgEl.textContent = '工具映射需为非空 JSON 对象（至少包含一项工具别名）';
+      return;
+    }
+    const prevSrv = latestMcpServers.find((s) => s.name === name);
+    const preserved = {};
+    if (prevSrv) {
+      for (const optKey of ['allow_remote', 'elicitation_mode', 'read_only_only', 'timeout_seconds', 'cwd', 'server_name', 'natural', 'model_match']) {
+        if (prevSrv[optKey] !== undefined && prevSrv[optKey] !== null) preserved[optKey] = prevSrv[optKey];
+      }
+      if (prevSrv.headers && typeof prevSrv.headers === 'object') {
+        const cleanHdrs = {};
+        for (const [hk, hv] of Object.entries(prevSrv.headers)) {
+          if (typeof hv === 'string' && !hv.includes('***')) cleanHdrs[hk] = hv;
+        }
+        if (Object.keys(cleanHdrs).length) preserved.headers = cleanHdrs;
+      }
+    }
+    const cfg = transport === 'streamable_http'
+      ? { ...preserved, transport: 'streamable_http', url: endpoint, tools: parsedTools }
+      : { ...preserved, transport: 'stdio', command: endpoint, args: parsedArgs.map(String), tools: parsedTools };
+    const submitBtn = mcpForm.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      await apiJson('/api/mcp/servers', { method: 'POST', body: JSON.stringify({ name, config: cfg }) });
+      if (mcpMsgEl) mcpMsgEl.textContent = `已保存 MCP 服务 ${name}`;
+      if (mcpNameEl) mcpNameEl.value = '';
+      if (mcpEndpointEl) mcpEndpointEl.value = '';
+      if (mcpArgsEl) mcpArgsEl.value = '';
+      if (mcpToolsEl) mcpToolsEl.value = '';
+      await refreshMcpServers();
+    } catch (err) {
+      if (mcpMsgEl) mcpMsgEl.textContent = err.message;
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
   haForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
@@ -1151,10 +1391,21 @@ export function createBrainDeckController({
     activeAlertId = al.id;
     toastEl.hidden = false;
     toastEl.dataset.state = al.level || 'info';
-    if (toastBadge) toastBadge.textContent = (al.level || 'pulse').toUpperCase();
+    if (toastBadge) {
+      toastBadge.textContent = (al.level || 'pulse').toUpperCase();
+      toastBadge.dataset.state = al.level || 'info';
+    }
     if (toastTitle) toastTitle.textContent = al.title || '主动感知提醒';
     if (toastBody) toastBody.textContent = al.body || '';
     if (dlg?.open) void refresh();
+  });
+  window.addEventListener('moss-brain-alert-sync', (ev) => {
+    const ids = Array.isArray(ev.detail?.dismissed_ids) ? ev.detail.dismissed_ids : [];
+    if (activeAlertId && ids.includes(activeAlertId)) {
+      activeAlertId = null;
+      if (toastEl) toastEl.hidden = true;
+    }
+    if (dlg?.open && ids.length) void refresh();
   });
 
   // Gentle 20s poll while Brain Deck dialog is open (alerts arrive immediately via SSE moss-brain-alert)

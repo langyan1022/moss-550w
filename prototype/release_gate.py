@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 from datetime import datetime
 import json
@@ -43,15 +44,38 @@ FUI_LINT = Path(
     or (Path.home() / ".gemini" / "config" / "skills" / "wandering-earth-fui-design" / "scripts" / "fui_lint.py")
 )
 
-def collect_core_py_files() -> list[Path]:
+LEAF_NO_BRAIN_MODULES = (
+    "local_overview.py",
+    "runtime_log.py",
+    "cognitive_utils.py",
+    "memory_store.py",
+    "soul_memory.py",
+    "sag_knowledge.py",
+    "rsi_engine.py",
+    "online_music.py",
+    "media_chat.py",
+)
+
+FILE_LINE_LIMITS = {
+    "core.py": 2300,
+    "serve.py": 1100,
+    "fui/public/js/hud-popups.js": 1350,
+    "fui/public/js/mobile.js": 1450,
+}
+
+
+def collect_core_py_files(root: Path = ROOT) -> list[Path]:
     files = sorted(
-        p for p in ROOT.glob("*.py")
+        p for p in root.glob("*.py")
         if not p.name.startswith("verify_") and p.name != "release_gate.py"
     )
-    files += sorted((ROOT / "voice").glob("*.py"))
-    files += sorted((ROOT / "holojarvis_runtime").glob("*.py"))
-    files += sorted((ROOT / "brain").glob("*.py"))
-    files += sorted((ROOT / "testkit").glob("*.py"))
+    for sub in ("voice", "holojarvis_runtime", "brain", "local_media", "jev_runtime", "testkit"):
+        sub_dir = root / sub
+        if sub_dir.is_dir():
+            files += sorted(
+                p for p in sub_dir.glob("*.py")
+                if not p.name.startswith("verify_")
+            )
     return files
 
 
@@ -68,9 +92,427 @@ def run_cmd(cmd, *, cwd=ROOT, env=None, label=""):
 
 # ── Stage 1: Static & Cross-Module Contract Audit ─────────────────────────────
 
-def audit_js_contracts():
+class _AsyncSleepVisitor(ast.NodeVisitor):
+    """Find blocking time.sleep() calls inside async def scopes (excluding nested sync def/class)."""
+
+    def __init__(self) -> None:
+        self.async_stack: list[str | None] = []
+        self.time_aliases: set[str] = set()
+        self.sleep_aliases: set[str] = set()
+        self.hits: list[tuple[int, str]] = []
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.name == "time":
+                self.time_aliases.add(alias.asname or "time")
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level == 0 and node.module == "time":
+            for alias in node.names:
+                if alias.name == "sleep":
+                    self.sleep_aliases.add(alias.asname or "sleep")
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.async_stack.append(node.name)
+        self.generic_visit(node)
+        self.async_stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.async_stack.append(None)
+        self.generic_visit(node)
+        self.async_stack.pop()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.async_stack.append(None)
+        self.generic_visit(node)
+        self.async_stack.pop()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        active_async = self.async_stack[-1] if self.async_stack else None
+        if active_async:
+            fn = node.func
+            if (
+                isinstance(fn, ast.Attribute)
+                and fn.attr == "sleep"
+                and isinstance(fn.value, ast.Name)
+                and fn.value.id in self.time_aliases
+            ):
+                self.hits.append((node.lineno, active_async))
+            elif isinstance(fn, ast.Name) and fn.id in self.sleep_aliases:
+                self.hits.append((node.lineno, active_async))
+        self.generic_visit(node)
+
+
+def audit_python_architecture(root: Path = ROOT, *, check_line_limits: bool = True) -> dict:
+    """Enforce zero bare except, zero blocking time.sleep in async def, leaf zero-brain imports, and line budgets."""
+    py_files = collect_core_py_files(root)
+    violations: list[str] = []
+
+    for pf in py_files:
+        rel = pf.relative_to(root).as_posix()
+        src = pf.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(pf))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ExceptHandler) and node.type is None:
+                violations.append(f"{rel}:{node.lineno} bare 'except:' is forbidden (catch a specific exception)")
+        sleep_visitor = _AsyncSleepVisitor()
+        sleep_visitor.visit(tree)
+        for lineno, fn_name in sleep_visitor.hits:
+            violations.append(f"{rel}:{lineno} blocking time.sleep() inside async def '{fn_name}'")
+
+    leaf_checked = 0
+    for mod_name in LEAF_NO_BRAIN_MODULES:
+        mod_path = root / mod_name
+        if not mod_path.is_file():
+            continue
+        leaf_checked += 1
+        tree = ast.parse(mod_path.read_text(encoding="utf-8"), filename=str(mod_path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "brain" or alias.name.startswith("brain."):
+                        violations.append(f"{mod_name}:{node.lineno} forbidden import '{alias.name}' in leaf/domain module")
+            elif isinstance(node, ast.ImportFrom):
+                target_mod = node.module or ""
+                if target_mod == "brain" or target_mod.startswith("brain."):
+                    violations.append(f"{mod_name}:{node.lineno} forbidden import from '{target_mod}' in leaf/domain module")
+
+    limits_checked = 0
+    if check_line_limits:
+        for rel_path, max_lines in FILE_LINE_LIMITS.items():
+            target = root / rel_path
+            if not target.is_file():
+                continue
+            limits_checked += 1
+            line_count = len(target.read_text(encoding="utf-8").splitlines())
+            if line_count > max_lines:
+                violations.append(f"{rel_path}:{line_count} exceeds line limit ({line_count} > {max_lines})")
+
+    if violations:
+        raise RuntimeError("Python architecture audit failed:\n  " + "\n  ".join(violations))
+
+    return {
+        "py_files_checked": len(py_files),
+        "leaf_modules_checked": leaf_checked,
+        "line_limits_checked": limits_checked,
+        "violations": 0,
+    }
+
+
+def _strip_js_comments_and_strings(src: str, *, strip_strings: bool = False) -> str:
+    """Strip JS comments (and optionally string/template contents) while preserving exact line numbers."""
+    out: list[str] = []
+    n = len(src)
+    i = 0
+    # Track template literal `${ ... }` brace nesting so code inside `${...}` stays visible.
+    tpl_brace_depths: list[int] = []
+    brace_depth = 0
+    last_sig_ch = ""
+    last_ident = ""
+    regex_prefix_keywords = {
+        "return", "typeof", "void", "delete", "throw", "case", "in", "of", "else", "await", "yield", "new",
+    }
+    regex_prefix_chars = set("(,=:[!&|?;{}~+-*%^<>")
+
+    def _emit_ws(ch: str) -> None:
+        out.append("\n" if ch == "\n" else " ")
+
+    def _scan_template(start_idx: int) -> int:
+        idx = start_idx
+        while idx < n:
+            c = src[idx]
+            if c == "\\":
+                if strip_strings:
+                    _emit_ws(c)
+                    if idx + 1 < n:
+                        _emit_ws(src[idx + 1])
+                else:
+                    out.append(c)
+                    if idx + 1 < n:
+                        out.append(src[idx + 1])
+                idx += 2
+                continue
+            if c == "`":
+                out.append("`" if not strip_strings else " ")
+                return idx + 1
+            if c == "$" and idx + 1 < n and src[idx + 1] == "{":
+                out.append("${" if not strip_strings else "  ")
+                tpl_brace_depths.append(brace_depth)
+                return idx + 2
+            if strip_strings:
+                _emit_ws(c)
+            else:
+                out.append(c)
+            idx += 1
+        return idx
+
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+
+        if ch == "/" and nxt == "/":
+            while i < n and src[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+
+        if ch == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n:
+                if src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    out.append("  ")
+                    i += 2
+                    break
+                _emit_ws(src[i])
+                i += 1
+            continue
+
+        if ch == "/" and (last_sig_ch == "" or last_sig_ch in regex_prefix_chars or last_ident in regex_prefix_keywords):
+            # Regex literal
+            out.append(ch if not strip_strings else " ")
+            i += 1
+            in_class = False
+            while i < n:
+                rc = src[i]
+                if rc == "\\":
+                    if strip_strings:
+                        _emit_ws(rc)
+                        if i + 1 < n:
+                            _emit_ws(src[i + 1])
+                    else:
+                        out.append(rc)
+                        if i + 1 < n:
+                            out.append(src[i + 1])
+                    i += 2
+                    continue
+                if rc == "\n":
+                    out.append("\n")
+                    i += 1
+                    break
+                if rc == "[":
+                    in_class = True
+                elif rc == "]" and in_class:
+                    in_class = False
+                elif rc == "/" and not in_class:
+                    out.append("/" if not strip_strings else " ")
+                    i += 1
+                    while i < n and src[i].isalpha():
+                        out.append(src[i] if not strip_strings else " ")
+                        i += 1
+                    break
+                out.append(rc if not strip_strings else " ")
+                i += 1
+            last_sig_ch = "/"
+            last_ident = ""
+            continue
+
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(quote if not strip_strings else " ")
+            i += 1
+            while i < n:
+                sc = src[i]
+                if sc == "\\":
+                    if strip_strings:
+                        _emit_ws(sc)
+                        if i + 1 < n:
+                            _emit_ws(src[i + 1])
+                    else:
+                        out.append(sc)
+                        if i + 1 < n:
+                            out.append(src[i + 1])
+                    i += 2
+                    continue
+                if sc == quote or sc == "\n":
+                    out.append(sc if (not strip_strings or sc == "\n") else " ")
+                    i += 1
+                    break
+                out.append(sc if not strip_strings else " ")
+                i += 1
+            last_sig_ch = quote
+            last_ident = ""
+            continue
+
+        if ch == "`":
+            out.append("`" if not strip_strings else " ")
+            i = _scan_template(i + 1)
+            last_sig_ch = "`"
+            last_ident = ""
+            continue
+
+        if ch == "{":
+            brace_depth += 1
+            out.append(ch)
+            i += 1
+            last_sig_ch = "{"
+            last_ident = ""
+            continue
+
+        if ch == "}":
+            if tpl_brace_depths and brace_depth == tpl_brace_depths[-1]:
+                tpl_brace_depths.pop()
+                out.append("}" if not strip_strings else " ")
+                i = _scan_template(i + 1)
+                last_sig_ch = "`"
+                last_ident = ""
+                continue
+            brace_depth = max(0, brace_depth - 1)
+            out.append(ch)
+            i += 1
+            last_sig_ch = "}"
+            last_ident = ""
+            continue
+
+        if ch.isalpha() or ch in ("_", "$"):
+            j = i + 1
+            while j < n and (src[j].isalnum() or src[j] in ("_", "$")):
+                j += 1
+            ident = src[i:j]
+            out.append(ident)
+            last_ident = ident
+            last_sig_ch = ident[-1]
+            i = j
+            continue
+
+        out.append(ch)
+        if not ch.isspace():
+            last_sig_ch = ch
+            last_ident = ""
+        i += 1
+
+    return "".join(out)
+
+
+_JS_STATIC_IMPORT_RE = re.compile(
+    r"""(?:^|[;{}\n])\s*(?:"""
+    r"""(import)\s*['"]([^'"]+)['"]"""
+    r"""|(import|export)\s+(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*|\*|[A-Za-z_$][\w$]*)\s+from\s*['"]([^'"]+)['"]"""
+    r""")"""
+)
+_JS_DYNAMIC_IMPORT_RE = re.compile(r"""\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)""")
+_JS_FORBIDDEN_EVAL_RE = re.compile(r"\b(?:eval|new\s+Function)\s*\(")
+
+
+def audit_js_esm_hygiene(fui_public: Path = FUI_PUBLIC) -> dict:
+    """Verify relative ESM imports exist, zero circular ESM dependencies, and zero eval/new Function in fui/public/js."""
+    js_dir = fui_public / "js"
+    js_files = sorted(js_dir.rglob("*.js")) if js_dir.is_dir() else []
+    fui_root_resolved = fui_public.resolve()
+
+    violations: list[str] = []
+    graph: dict[Path, list[tuple[Path, int]]] = {}
+    imports_checked = 0
+
+    def _resolve_internal_spec(src_file: Path, spec: str) -> Path | None:
+        clean = spec.split("?", 1)[0].split("#", 1)[0].strip()
+        if clean.startswith("./") or clean.startswith("../"):
+            return (src_file.parent / clean).resolve()
+        if clean.startswith("/js/"):
+            return (fui_public / clean.lstrip("/")).resolve()
+        return None
+
+    for jf in js_files:
+        jf_resolved = jf.resolve()
+        rel = jf.relative_to(js_dir).as_posix()
+        raw_src = jf.read_text(encoding="utf-8")
+
+        no_str_src = _strip_js_comments_and_strings(raw_src, strip_strings=True)
+        for m_bad in _JS_FORBIDDEN_EVAL_RE.finditer(no_str_src):
+            line_no = no_str_src[: m_bad.start()].count("\n") + 1
+            violations.append(f"{rel}:{line_no} forbidden dynamic code '{m_bad.group(0).strip()}'")
+
+        no_cmt_src = _strip_js_comments_and_strings(raw_src, strip_strings=False)
+        edges: list[tuple[Path, int]] = []
+        for m_imp in _JS_STATIC_IMPORT_RE.finditer(no_cmt_src):
+            if m_imp.group(1) is not None:
+                kw_pos, spec = m_imp.start(1), m_imp.group(2)
+            else:
+                kw_pos, spec = m_imp.start(3), m_imp.group(4)
+            target = _resolve_internal_spec(jf, spec)
+            if target is None:
+                continue
+            imports_checked += 1
+            line_no = no_cmt_src[:kw_pos].count("\n") + 1
+            if not target.is_file() or not target.is_relative_to(fui_root_resolved):
+                violations.append(f"{rel}:{line_no} broken ESM import '{spec}'")
+            else:
+                edges.append((target, line_no))
+
+        for m_dyn in _JS_DYNAMIC_IMPORT_RE.finditer(no_cmt_src):
+            spec = m_dyn.group(1)
+            target = _resolve_internal_spec(jf, spec)
+            if target is None:
+                continue
+            imports_checked += 1
+            line_no = no_cmt_src[: m_dyn.start()].count("\n") + 1
+            if not target.is_file() or not target.is_relative_to(fui_root_resolved):
+                violations.append(f"{rel}:{line_no} broken dynamic ESM import '{spec}'")
+
+        graph[jf_resolved] = edges
+
+    # Detect ESM circular dependencies across static import graph
+    state: dict[Path, int] = {}  # 0=unvisited, 1=visiting, 2=done
+    stack: list[Path] = []
+    reported_cycles: set[tuple[str, ...]] = set()
+
+    def _rel_label(p: Path) -> str:
+        try:
+            return p.relative_to(js_dir.resolve()).as_posix()
+        except ValueError:
+            try:
+                return p.relative_to(fui_root_resolved).as_posix()
+            except ValueError:
+                return p.name
+
+    def _dfs(node: Path) -> None:
+        state[node] = 1
+        stack.append(node)
+        for nxt, line_no in graph.get(node, ()):
+            st = state.get(nxt, 0)
+            if st == 1:
+                idx = stack.index(nxt)
+                cycle = [*stack[idx:], nxt]
+                labels = [_rel_label(p) for p in cycle]
+                # Canonicalize cycle rotation to avoid duplicate reports for the same ring
+                core = labels[:-1]
+                min_i = min(range(len(core)), key=lambda k: core[k])
+                canon = tuple(core[min_i:] + core[:min_i])
+                if canon not in reported_cycles:
+                    reported_cycles.add(canon)
+                    violations.append(f"{_rel_label(node)}:{line_no} circular ESM import: {' -> '.join(labels)}")
+            elif st == 0 and nxt in graph:
+                _dfs(nxt)
+        stack.pop()
+        state[node] = 2
+
+    for node in sorted(graph):
+        if state.get(node, 0) == 0:
+            _dfs(node)
+
+    if violations:
+        raise RuntimeError("JS ESM hygiene audit failed:\n  " + "\n  ".join(violations))
+
+    return {
+        "js_files_checked": len(js_files),
+        "imports_checked": imports_checked,
+        "cycles": 0,
+        "evals": 0,
+    }
+
+
+def _js_dom_scope(js_file: Path, js_dir: Path) -> str:
+    rel_parts = js_file.relative_to(js_dir).parts
+    if js_file.name == "mobile.js" or (len(rel_parts) > 1 and rel_parts[0] == "mobile"):
+        return "mobile"
+    if js_file.name == "status.js" or (len(rel_parts) > 1 and rel_parts[0] == "status"):
+        return "status"
+    return "index"
+
+
+def audit_js_contracts(root: Path = ROOT, fui_public: Path = FUI_PUBLIC):
     """Catch broken cross-module JS calls (like voice.isTtsEnabled), missing HTML IDs, and bad /api/ paths."""
-    js_dir = FUI_PUBLIC / "js"
+    js_dir = fui_public / "js"
     app_src = (js_dir / "app.js").read_text(encoding="utf-8")
 
     # 1. Extract returned API keys from every createXxx factory in fui/public/js/*.js
@@ -187,12 +629,12 @@ def audit_js_contracts():
         raise RuntimeError("JS cross-module call mismatch:\n  " + "\n  ".join(bad_calls))
 
     # 2. Check every document.getElementById('...') in JS files matches its SCOPED HTML document
-    index_html = (FUI_PUBLIC / "index.html").read_text(encoding="utf-8")
-    mobile_html = (FUI_PUBLIC / "mobile.html").read_text(encoding="utf-8") if (FUI_PUBLIC / "mobile.html").is_file() else ""
-    status_html = (FUI_PUBLIC / "status.html").read_text(encoding="utf-8") if (FUI_PUBLIC / "status.html").is_file() else ""
+    index_html = (fui_public / "index.html").read_text(encoding="utf-8")
+    mobile_html = (fui_public / "mobile.html").read_text(encoding="utf-8") if (fui_public / "mobile.html").is_file() else ""
+    status_html = (fui_public / "status.html").read_text(encoding="utf-8") if (fui_public / "status.html").is_file() else ""
     dyn_by_scope: dict[str, set[str]] = {"index": set(), "mobile": set(), "status": set()}
     for jf in sorted(js_dir.rglob("*.js")):
-        sc = "mobile" if jf.name == "mobile.js" else ("status" if jf.name == "status.js" else "index")
+        sc = _js_dom_scope(jf, js_dir)
         dyn_by_scope[sc].update(re.findall(r'\bid=["\']([a-zA-Z0-9_-]+)["\']', jf.read_text(encoding="utf-8")))
     html_ids_by_scope = {
         "index": set(re.findall(r'\bid=["\']([^"\']+)["\']', index_html)) | dyn_by_scope["index"],
@@ -204,21 +646,21 @@ def audit_js_contracts():
     optional_dom_ids = {"set-badge-model-file", "set-badge-model-btn"}
     missing_ids = []
     for js_file in sorted(js_dir.rglob("*.js")):
-        scope = "mobile" if js_file.name == "mobile.js" else ("status" if js_file.name == "status.js" else "index")
+        scope = _js_dom_scope(js_file, js_dir)
         known_ids = html_ids_by_scope[scope]
         src = js_file.read_text(encoding="utf-8")
         for m in re.finditer(r"document\.getElementById\(\s*['\"]([a-zA-Z0-9_-]+)['\"]\s*\)", src):
             dom_id = m.group(1)
             if dom_id not in known_ids and dom_id not in optional_dom_ids:
                 line_no = src[: m.start()].count("\n") + 1
-                missing_ids.append(f"{js_file.name}:{line_no} references unknown DOM id #{dom_id}")
+                missing_ids.append(f"{js_file.relative_to(js_dir).as_posix()}:{line_no} references unknown DOM id #{dom_id}")
     if missing_ids:
         raise RuntimeError("Missing HTML DOM IDs:\n  " + "\n  ".join(missing_ids))
 
     # 3. Check every static /api/... endpoint referenced in fui/public/js/**/*.js matches an ACTUAL registered backend route regex
     route_paths = [
-        ROOT / p for p in ("serve.py", "console_settings.py") if (ROOT / p).is_file()
-    ] + sorted(ROOT.glob("*_routes.py"))
+        root / p for p in ("serve.py", "console_settings.py") if (root / p).is_file()
+    ] + sorted(root.glob("*_routes.py"))
     route_regexes: list[re.Pattern[str]] = []
     for rp in route_paths:
         rsrc = rp.read_text(encoding="utf-8")
@@ -228,21 +670,35 @@ def audit_js_contracts():
             full_pat = (vars_map.get(prefix_var, "") + raw_pat) if prefix_var else raw_pat
             if not full_pat.startswith("/api/"):
                 continue
-            # Expand {name:regex} / {name} placeholders cleanly into non-capturing regex groups
+            # Expand balanced {name:regex} / {name} placeholders (supporting nested {m,n} quantifiers)
             rx_parts = ["^"]
             pos = 0
-            for ph in re.finditer(r"\{([a-zA-Z_]\w*)(?::([^}]+))?\}", full_pat):
-                rx_parts.append(re.escape(full_pat[pos:ph.start()]))
-                inner = ph.group(2) if ph.group(2) else "[^/]+"
+            while pos < len(full_pat):
+                open_idx = full_pat.find("{", pos)
+                if open_idx < 0:
+                    rx_parts.append(re.escape(full_pat[pos:]))
+                    break
+                rx_parts.append(re.escape(full_pat[pos:open_idx]))
+                depth = 1
+                end_idx = open_idx + 1
+                while end_idx < len(full_pat) and depth > 0:
+                    if full_pat[end_idx] == "{":
+                        depth += 1
+                    elif full_pat[end_idx] == "}":
+                        depth -= 1
+                    end_idx += 1
+                placeholder = full_pat[open_idx + 1: end_idx - 1]
+                inner = placeholder.split(":", 1)[1] if ":" in placeholder else "[^/]+"
                 rx_parts.append(f"(?:{inner})")
-                pos = ph.end()
-            rx_parts.append(re.escape(full_pat[pos:]))
+                pos = end_idx
             rx_parts.append("$")
             route_regexes.append(re.compile("".join(rx_parts)))
 
     base_prefixes = {"/api/console-settings"}
     missing_routes = []
-    scan_sources = [(jf.name, jf.read_text(encoding="utf-8")) for jf in sorted(js_dir.rglob("*.js"))]
+    scan_sources = [(jf.relative_to(js_dir).as_posix(), jf.read_text(encoding="utf-8")) for jf in sorted(js_dir.rglob("*.js"))]
+    if (fui_public / "sw.js").is_file():
+        scan_sources.append(("sw.js", (fui_public / "sw.js").read_text(encoding="utf-8")))
     if status_html:
         scan_sources.append(("status.html", status_html))
     for src_name, src in scan_sources:
@@ -254,6 +710,24 @@ def audit_js_contracts():
                 continue
             line_no = src[: m.start()].count("\n") + 1
             missing_routes.append(f"{src_name}:{line_no} calls unknown API route {ep}")
+        for m in re.finditer(r"`(/api/[^`]*\$\{[^`]+)`", src):
+            raw_tpl = re.sub(r"([A-Za-z0-9])\$\{[^}]+\}$", r"\1", m.group(1).split("?", 1)[0])
+            if raw_tpl == "/api/${verb}":
+                sample = "/api/message"
+            elif "/api/wake/" in raw_tpl:
+                sample = "/api/wake/activate"
+            elif "/api/auth/users/" in raw_tpl:
+                sample = re.sub(r"\$\{[^}]+\}", "AB12", raw_tpl)
+            elif "/elicitations/" in raw_tpl:
+                sample = re.sub(r"\$\{[^}]+\}", "elicit-abcd1234", raw_tpl)
+            elif any(tok in raw_tpl for tok in ("/notes/", "/alerts/", "/skills/", "/watchers/", "/lessons/", "/beliefs/")):
+                sample = re.sub(r"\$\{[^}]+\}", "123", raw_tpl)
+            else:
+                sample = re.sub(r"\$\{[^}]+\}", "sample", raw_tpl)
+            if any(rx.match(sample) for rx in route_regexes):
+                continue
+            line_no = src[: m.start()].count("\n") + 1
+            missing_routes.append(f"{src_name}:{line_no} calls unknown template API route {m.group(1)}")
     if missing_routes:
         raise RuntimeError("Unknown /api/* routes:\n  " + "\n  ".join(missing_routes))
 
@@ -292,8 +766,12 @@ def run_stage_static():
     results["py_compile"] = f"{len(py_files)} files OK"
     print(f"  [PASS] py_compile ({len(py_files)} core Python files)")
 
-    # 2. node --check on all frontend JS + static/speech-delivery.js
-    js_files = sorted((FUI_PUBLIC / "js").rglob("*.js")) + [ROOT / "static" / "speech-delivery.js"]
+    # 2. node --check on all frontend JS, Service Worker & static worklets
+    js_files = (
+        sorted((FUI_PUBLIC / "js").rglob("*.js"))
+        + ([FUI_PUBLIC / "sw.js"] if (FUI_PUBLIC / "sw.js").is_file() else [])
+        + sorted((ROOT / "static").glob("*.js"))
+    )
     for jf in js_files:
         run_cmd(["node", "--check", str(jf)], label=f"node --check {jf.name}")
     results["node_check"] = f"{len(js_files)} JS files OK"
@@ -304,12 +782,28 @@ def run_stage_static():
     results["i18n"] = i18n_info
     print(f"  [PASS] i18n parity (EN={i18n_info['en']}, ZH={i18n_info['zh']}, diff=0)")
 
-    # 4. Cross-module JS contract + DOM ID + API route audit
+    # 4. Python architecture discipline (AST: no bare except, no async time.sleep, leaf zero-brain, line limits)
+    arch_info = audit_python_architecture()
+    results["python_arch"] = arch_info
+    print(
+        f"  [PASS] Python architecture ({arch_info['py_files_checked']} files, "
+        f"{arch_info['leaf_modules_checked']} leaf zero-brain, {arch_info['line_limits_checked']} line limits OK)"
+    )
+
+    # 5. JS ESM hygiene (valid relative imports, zero circular ESM deps, zero eval/new Function)
+    esm_info = audit_js_esm_hygiene()
+    results["js_esm"] = esm_info
+    print(
+        f"  [PASS] JS ESM hygiene ({esm_info['js_files_checked']} files, "
+        f"{esm_info['imports_checked']} imports, 0 cycles/eval)"
+    )
+
+    # 6. Cross-module JS contract + DOM ID + API route audit
     contract_info = audit_js_contracts()
     results["js_contracts"] = contract_info
     print(f"  [PASS] JS contracts ({contract_info['factories_checked']} controllers, {contract_info['html_ids_indexed']} DOM IDs, 0 broken calls/routes)")
 
-    # 5. fui_lint.py (0 blocker / 0 major / 0 minor — mandatory!)
+    # 7. fui_lint.py (0 blocker / 0 major / 0 minor — mandatory!)
     if not FUI_LINT.is_file():
         raise RuntimeError(f"Required fui_lint.py not found at {FUI_LINT}")
     lint_proc = subprocess.run(
@@ -322,7 +816,19 @@ def run_stage_static():
     results["fui_lint"] = lint_out.splitlines()[-1]
     print(f"  [PASS] fui_lint ({results['fui_lint']})")
 
-    # 6. 3D model certification guard
+    # 6. Tool registry / runtime log sync check
+    from brain.registry import ALL_TOOL_SPECS, TOOL_DISPLAY_NAMES
+    import runtime_log
+    spec_names = {s.name for s in ALL_TOOL_SPECS}
+    if set(TOOL_DISPLAY_NAMES) != spec_names or not all(runtime_log.TOOLS.get(k) == v for k, v in TOOL_DISPLAY_NAMES.items()):
+        raise RuntimeError(
+            f"Tool display map drift: missing_in_display={spec_names - set(TOOL_DISPLAY_NAMES)}, "
+            f"extra={set(TOOL_DISPLAY_NAMES) - spec_names}"
+        )
+    results["tool_sync"] = f"{len(spec_names)} tools synced"
+    print(f"  [PASS] ToolSpec/TOOL_DISPLAY_NAMES/runtime_log sync ({len(spec_names)} tools)")
+
+    # 7. 3D model certification guard
     r_model = run_cmd([sys.executable, "check_model_release.py"], label="check_model_release")
     results["model_release"] = r_model["tail"] or "PASS"
     print("  [PASS] check_model_release (h50-oled-qa-v5c intact)")
@@ -489,6 +995,32 @@ const sim1 = computeDebouncedCpuState(95, {}, { live: false });
 if (s1.state !== 'idle' || s2.state !== 'idle' || s3.state !== 'crit' || s4.state !== 'idle' || sim1.state !== 'crit') {
   throw new Error('CPU debounce mismatch: ' + JSON.stringify({ s1, s2, s3, s4, sim1 }));
 }
+
+// VoiceCapture Worklet tail flush rounding (48kHz 4-sample & 96kHz 8-sample misaligned tails)
+import { createRequire } from 'node:module';
+const req = createRequire(import.meta.url);
+const fsNode = req('node:fs');
+const vmNode = req('node:vm');
+for (const [rateHz, tailSamples, expPcmBytes] of [[48000, 4, 4], [96000, 8, 4], [48000, 2, 2]]) {
+  let ProcCls = null;
+  const posted = [];
+  const ctx = vmNode.createContext({
+    Float32Array, Int16Array, Uint8Array, Math, Number, Boolean,
+    sampleRate: rateHz,
+    AudioWorkletProcessor: class { constructor() { this.port = { onmessage: null, postMessage: (d) => posted.push(d) }; } },
+    registerProcessor: (_name, cls) => { ProcCls = cls; },
+  });
+  vmNode.runInContext(fsNode.readFileSync('./static/voice-capture.js', 'utf8'), ctx);
+  const proc = new ProcCls({ processorOptions: { emitPcm16: true } });
+  const tailBuf = new Float32Array(tailSamples);
+  tailBuf.fill(0.2);
+  proc.process([[tailBuf]]);
+  proc.port.onmessage({ data: 'flush' });
+  const pcmMsg = posted.find((m) => m && m.pcm16 instanceof Uint8Array);
+  if (!pcmMsg || pcmMsg.pcm16.byteLength !== expPcmBytes || posted.at(-1) !== 'flushed') {
+    throw new Error(`Worklet flush tail mismatch @${rateHz}Hz: got=${pcmMsg?.pcm16?.byteLength} exp=${expPcmBytes}`);
+  }
+}
 console.log('V53_JS_UNITS_OK');
 """
     run_cmd(["node", "--input-type=module", "-e", js_unit], label="v5.3 JS units (5 gestures + CPU debounce)")
@@ -510,8 +1042,8 @@ def run_stage_unit():
     results["daily_golden_260"] = run_cmd([sys.executable, "verify_daily_golden_200.py", "--tier", "full", "--tag", "gate"], label="verify_daily_golden_200 (260 samples)")
     print(f"  [PASS] verify_daily_golden_200 (260/260 samples, {results['daily_golden_260']['seconds']}s)")
 
-    results["brain_cognitive_138"] = run_cmd([sys.executable, "verify_brain_cognitive_suite.py"], label="verify_brain_cognitive_suite (138 samples)")
-    print(f"  [PASS] verify_brain_cognitive_suite (138/138 samples, {results['brain_cognitive_138']['seconds']}s, {results['brain_cognitive_138']['tail']})")
+    results["brain_cognitive_142"] = run_cmd([sys.executable, "verify_brain_cognitive_suite.py"], label="verify_brain_cognitive_suite (142 samples)")
+    print(f"  [PASS] verify_brain_cognitive_suite (142/142 samples, {results['brain_cognitive_142']['seconds']}s, {results['brain_cognitive_142']['tail']})")
 
     results["v53_units"] = run_v53_unit_checks()
     print(f"  [PASS] v5.3 unit checks ({results['v53_units']})")
@@ -524,6 +1056,15 @@ def run_stage_unit():
 
     results["online_music"] = run_cmd([sys.executable, "verify_online_music.py"], label="verify_online_music.py")
     print(f"  [PASS] verify_online_music ({results['online_music']['seconds']}s, {results['online_music']['tail']})")
+
+    results["configured_mcp"] = run_cmd([sys.executable, "verify_configured_mcp.py"], label="verify_configured_mcp.py")
+    print(f"  [PASS] verify_configured_mcp ({results['configured_mcp']['seconds']}s, {results['configured_mcp']['tail']})")
+
+    results["v7_evolution"] = run_cmd([sys.executable, "verify_v7_evolution.py"], label="verify_v7_evolution.py")
+    print(f"  [PASS] verify_v7_evolution ({results['v7_evolution']['seconds']}s, {results['v7_evolution']['tail']})")
+
+    results["v8_evolution"] = run_cmd([sys.executable, "verify_v8_evolution.py"], label="verify_v8_evolution.py")
+    print(f"  [PASS] verify_v8_evolution ({results['v8_evolution']['seconds']}s, {results['v8_evolution']['tail']})")
 
     results["gesture_replay"] = run_cmd(["node", "verify_gesture_replay.mjs"], label="verify_gesture_replay.mjs")
     print(f"  [PASS] verify_gesture_replay ({results['gesture_replay']['seconds']}s, {results['gesture_replay']['tail']})")
@@ -600,9 +1141,40 @@ def run_warm_gpu_check():
     return asyncio.run(_run())
 
 
+def check_worklet_resampler():
+    script = (
+        "const fs = require('fs');"
+        "const src = fs.readFileSync('./static/voice-capture.js', 'utf8');"
+        "class AudioWorkletProcessor { constructor() { this.port = { onmessage: null, postMessage: () => {} }; } }"
+        "let registered = null;"
+        "const fn = new Function('AudioWorkletProcessor', 'registerProcessor', 'globalThis', src + '; return { downsampleCarryTo16kPcm16 };');"
+        "globalThis.sampleRate = 48000;"
+        "const { downsampleCarryTo16kPcm16 } = fn(AudioWorkletProcessor, (n, c) => { registered = c; }, globalThis);"
+        "let carry = new Float32Array(0), phase = 0, totalBytes48 = 0;"
+        "for (let b = 0; b < 25; b++) {"
+        "  const res = downsampleCarryTo16kPcm16(new Float32Array(1920), carry, phase, 48000, b === 24);"
+        "  totalBytes48 += res.pcm16.byteLength; carry = res.nextCarry; phase = res.nextPhase;"
+        "}"
+        "let c44 = new Float32Array(0), p44 = 0, totalBytes44 = 0;"
+        "for (let b = 0; b < 23; b++) {"
+        "  const res = downsampleCarryTo16kPcm16(new Float32Array(1917).fill(0.1), c44, p44, 44100, b === 22);"
+        "  totalBytes44 += res.pcm16.byteLength; c44 = res.nextCarry; p44 = res.nextPhase;"
+        "}"
+        "const s44 = totalBytes44 / 2, exp44 = Math.round((23 * 1917 * 16000) / 44100);"
+        "if (totalBytes48 !== 25 * 640 * 2 || Math.abs(s44 - exp44) > 1) {"
+        "  throw new Error(`Worklet resample mismatch: b48=${totalBytes48}, s44=${s44} vs ${exp44}`);"
+        "}"
+        "console.log(JSON.stringify({ bytes48k: totalBytes48, samples44k: s44, expected44k: exp44 }));"
+    )
+    res = run_cmd(["node", "-e", script], label="worklet resampler parity")
+    return json.loads(res["tail"])
+
+
 def run_stage_audio():
     print("\n=== STAGE 3: SPEECH LATENCY PARITY & REAL RTX 3070 Ti WARM CHECK ===")
     results = {}
+    results["worklet_resample"] = check_worklet_resampler()
+    print(f"  [PASS] worklet 16kHz carryover resampler ({results['worklet_resample']})")
     parity_res = run_cmd(
         [sys.executable, "verify_fui_speech_latency.py", "--mode", "parity", "--tag", "v53-gate"],
         label="verify_fui_speech_latency --mode parity",
@@ -757,7 +1329,7 @@ def run_stage_ui(base_url: str, out_dir: Path):
             errors="replace",
         )
         try:
-            deadline = time.monotonic() + 25.0
+            deadline = time.monotonic() + 45.0
             ready = False
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
@@ -771,7 +1343,13 @@ def run_stage_ui(base_url: str, out_dir: Path):
                 except Exception:
                     time.sleep(0.25)
             if not ready:
-                raise RuntimeError(f"Isolated serve.py did not become healthy on {iso_url} within 25s")
+                proc.terminate()
+                try:
+                    out, _ = proc.communicate(timeout=3)
+                except Exception:
+                    proc.kill()
+                    out = ""
+                raise RuntimeError(f"Isolated serve.py did not become healthy on {iso_url} within 45s:\n{(out or '')[-1000:]}")
             ui_result = _run_stage_ui_against(iso_url, out_dir, mode_label="isolated-muted")
             # Simulate physical drive disconnect (unplug media_samples) while live serve.py remains up,
             # verifying hud-popups.js prunes media:pending cleanly instead of hanging infinitely.

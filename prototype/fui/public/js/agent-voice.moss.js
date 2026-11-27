@@ -121,6 +121,112 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
       if (wake.checked && (!speaking || interrupt.checked) && !current) begin("wake");
     }, delay);
   }
+  function openSessionWs(session) {
+    if (session.wsAttempted || typeof WebSocket === "undefined") return;
+    session.wsAttempted = true;
+    session.wsPending = [];
+    session.wsStreamed = false;
+    session.wsChunkErrored = false;
+    try {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = session.ws = new WebSocket(`${proto}//${location.host}/ws/voice`);
+      ws.binaryType = "arraybuffer";
+      session.wsSeq = 1;
+      session.wsWaiters = new Map();
+      ws.onopen = () => {
+        if (session.ws !== ws || !owns(session)) {
+          try { ws.close(); } catch { /* ignore */ }
+          return;
+        }
+        const pending = session.wsPending || [];
+        session.wsPending = [];
+        for (const chunk of pending) {
+          ws.send(chunk);
+          session.wsStreamed = true;
+        }
+      };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== "string") return;
+        let msg = null;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        const seq = msg?.seq;
+        const waiter = seq != null ? session.wsWaiters?.get(seq) : null;
+        if (waiter) {
+          session.wsWaiters.delete(seq);
+          if (msg?.type === "error") {
+            waiter.reject(new Error(msg.error || "ws error"));
+          } else {
+            waiter.resolve(msg);
+          }
+        } else if (msg?.type === "error") {
+          session.wsChunkErrored = true;
+        }
+      };
+      const failAll = () => {
+        session.wsPending = [];
+        if (session.wsWaiters) {
+          for (const [, w] of session.wsWaiters) w.reject(new Error("ws closed"));
+          session.wsWaiters.clear();
+        }
+        if (session.ws === ws) session.ws = null;
+      };
+      ws.onerror = failAll;
+      ws.onclose = failAll;
+    } catch {
+      session.ws = null;
+    }
+  }
+  function closeSessionWs(session) {
+    if (!session) return;
+    session.wsPending = [];
+    if (session.wsWaiters) {
+      for (const [, w] of session.wsWaiters) w.reject(new Error("ws closed"));
+      session.wsWaiters.clear();
+    }
+    if (session.ws) {
+      try { session.ws.close(); } catch { /* ignore */ }
+      session.ws = null;
+    }
+  }
+  function pushWsAudio(session, pcm16Bytes) {
+    if (!pcm16Bytes?.byteLength) return;
+    const ws = session.ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(pcm16Bytes);
+      session.wsStreamed = true;
+    } else if (ws && ws.readyState === WebSocket.CONNECTING) {
+      session.wsPending.push(pcm16Bytes);
+      if (session.wsPending.length > 96) session.wsPending.shift();
+    }
+  }
+  function wsRequest(session, op, payload = {}, signal = undefined, timeoutMs = 4500) {
+    const ws = session?.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("ws unavailable"));
+    const seq = (session.wsSeq = (session.wsSeq || 0) + 1);
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener?.("abort", onAbort);
+      };
+      const onAbort = () => {
+        session.wsWaiters?.delete(seq);
+        cleanup();
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      const timer = setTimeout(() => {
+        session.wsWaiters?.delete(seq);
+        cleanup();
+        reject(new Error("ws timeout"));
+      }, timeoutMs);
+      if (signal?.aborted) { onAbort(); return; }
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      session.wsWaiters.set(seq, {
+        resolve: (msg) => { cleanup(); resolve(msg); },
+        reject: (err) => { cleanup(); reject(err); },
+      });
+      ws.send(JSON.stringify({ op, seq, ...payload }));
+    });
+  }
   function resetCapture(session) {
     session.blocks = [];
     session.awakeCapture = false;
@@ -129,6 +235,13 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     session.recognitionPreview = null;
     session.calendarTurn = null;
     session.replyTurn = null;
+    session.wsPending = [];
+    if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+      try { session.ws.send('{"op":"reset"}'); } catch { /* ignore */ }
+    }
+    session.wsStreamed = false;
+    session.wsChunkErrored = false;
+    session.flushingDone = false;
     session.endpoint = voiceEndpoint(speaking ? playbackEndpointOptions : undefined);
   }
   function capturedClip(session) {
@@ -144,9 +257,13 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     const confirmationPrompt = segments.findLast(segment => segment.category === "confirm")?.id;
     const blocks = overlap ? playbackVoiceBlocks(session.blocks, session.context.sampleRate, timing) : session.blocks;
     const probe = overlap && session.stopProbe?.lastVoice === lastVoice ? session.stopProbe.result : null;
+    const wsCommit = (!overlap && !session.wsChunkErrored && session.ws && session.ws.readyState === WebSocket.OPEN && session.wsStreamed)
+      ? wsRequest(session, "commit", { preview: false }, session.aborter?.signal, 15000).then(m => String(m?.text || "").trim()).catch(() => null)
+      : null;
     return {blocks, awake:session.awakeCapture, generation:captureGeneration, references, overlap, confirmationPrompt,
       calendarTurn:session.calendarTurn, replyTurn:overlap ? null : session.replyTurn,
-      voicedSeconds:session.endpoint.voicedSeconds, probe,
+      voicedSeconds:session.endpoint.voicedSeconds, probe, wsCommit,
+      wsChunkErrored:Boolean(session.wsChunkErrored),
       recognitionPreview:overlap ? null : session.recognitionPreview};
   }
   function recentlyFinished(piece) {
@@ -162,6 +279,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
   function release(session) {
     session.flush?.();
     if (session.node) session.node.port.onmessage = null;
+    closeSessionWs(session);
     session.source?.disconnect();
     session.node?.disconnect();
     session.stream?.getTracks().forEach(track => track.stop());
@@ -285,6 +403,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
       result:transcribeWav(wav, session.aborter.signal, true).catch(() => null)};
   }
   function probeSmartTurn(session, rate) {
+    const background = session.kind === "wake";
     if (background || speaking || session.busy || session.probing || !owns(session)) return;
     const timing = session.endpoint?.speechTiming;
     if (!timing?.lastVoice || session.endpoint.voicedSeconds < .26) return;
@@ -292,21 +411,29 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     if (session.smartTurnProbedAt === timing.lastVoice) return;
     session.smartTurnProbedAt = timing.lastVoice;
     session.smartTurnInFlight = true;
-    const pcmAll = pcm16ResampleBytes(session.blocks, rate);
-    const clip = pcmAll.byteLength > 256000 ? pcmAll.subarray(pcmAll.byteLength - 256000) : pcmAll;
     const probeCtl = new AbortController();
     const timer = setTimeout(() => probeCtl.abort(), 260);
     const sig = session.aborter?.signal;
     const onSessionAbort = () => probeCtl.abort();
     sig?.addEventListener("abort", onSessionAbort, { once: true });
-    void fetch("/api/transcribe/turn-check", {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: clip,
-      signal: probeCtl.signal,
-    }).then(r => r.ok ? r.json() : null).then(res => {
+    const useWs = session.ws && session.ws.readyState === WebSocket.OPEN && session.wsStreamed;
+    const query = useWs
+      ? wsRequest(session, "turn_check", {}, probeCtl.signal, 260)
+      : (() => {
+          const pcmAll = pcm16ResampleBytes(session.blocks, rate);
+          const clip = pcmAll.byteLength > 256000 ? pcmAll.subarray(pcmAll.byteLength - 256000) : pcmAll;
+          return fetch("/api/transcribe/turn-check", {
+            method: "POST",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: clip,
+            signal: probeCtl.signal,
+          }).then(r => r.ok ? r.json() : null);
+        })();
+    void query.then(res => {
       if (!res?.available || !owns(session) || speaking || session.endpoint?.speechTiming?.lastVoice !== timing.lastVoice) return;
-      if (res.complete && Number(res.probability ?? 0) >= 0.52) {
+      if (typeof res.suggested_silence_ms === "number" && Number.isFinite(res.suggested_silence_ms)) {
+        session.endpoint.setAdaptiveSilence?.(res.suggested_silence_ms / 1000);
+      } else if (res.complete && Number(res.probability ?? 0) >= 0.52) {
         session.endpoint.setAdaptiveSilence?.(0.40);
       } else if (Number(res.probability ?? 0.5) < 0.42) {
         session.endpoint.setAdaptiveSilence?.(2.20);
@@ -381,8 +508,13 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     try {
       let piece = clip;
       while (piece && owns(session)) {
-        const words = conversation || piece.generation === captureGeneration || recentlyFinished(piece)
-          ? (await piece.probe) ?? await transcription(piece.blocks, rate, session.aborter.signal, piece.recognitionPreview) : "";
+        const wsTxt = (conversation || piece.generation === captureGeneration || recentlyFinished(piece)) && piece.wsCommit && !piece.wsChunkErrored
+          ? await piece.wsCommit
+          : null;
+        const words = (wsTxt !== null && (wsTxt || piece.voicedSeconds < 0.15))
+          ? wsTxt
+          : (conversation || piece.generation === captureGeneration || recentlyFinished(piece)
+            ? (await piece.probe) ?? await transcription(piece.blocks, rate, session.aborter.signal, piece.recognitionPreview) : "");
         if (!owns(session)) return;
         if (conversation) {
           await submitConversationSpeech(session,piece,words);
@@ -432,7 +564,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
   }
   async function recognize(session) {
     if (!canContinue(session)) return;
-    session.phase = "recognizing";
+    session.phase = "flushing";
     display("取消识别", false);
     try {
       await new Promise(resolve => {
@@ -441,13 +573,40 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
         session.node.port.postMessage("flush");
       });
       if (!canContinue(session)) return;
+      session.phase = "recognizing";
+      const wsCommitP = (!session.wsChunkErrored && session.ws && session.ws.readyState === WebSocket.OPEN && session.wsStreamed)
+        ? wsRequest(session, "commit", { preview: false }, session.aborter.signal, 15000)
+        : null;
       const rate = session.context.sampleRate;
-      release(session);
+      const voicedSec = session.endpoint?.voicedSeconds || 0;
+      session.source?.disconnect();
+      session.node?.disconnect();
+      session.stream?.getTracks().forEach(track => track.stop());
       inputs.setTrack(null);
       draw(null);
-      if (!session.blocks.length) { status("这一段没有收到录音。"); return; }
+      if (!session.blocks.length) {
+        release(session);
+        status("这一段没有收到录音。");
+        return;
+      }
       status("正在本机识别语音…");
-      const text = await transcription(session.blocks, rate, session.aborter.signal);
+      let text = "";
+      if (wsCommitP) {
+        try {
+          const wsRes = await wsCommitP;
+          if (wsRes?.type !== "final") throw new Error("ws incomplete");
+          text = wsRes.text?.trim() || "";
+          if (!text && (session.wsChunkErrored || voicedSec >= 0.15)) {
+            throw new Error("ws empty voiced");
+          }
+        } catch (wsErr) {
+          if (wsErr?.name === "AbortError") throw wsErr;
+          text = await transcription(session.blocks, rate, session.aborter.signal);
+        }
+      } else {
+        text = await transcription(session.blocks, rate, session.aborter.signal);
+      }
+      release(session);
       if (!canContinue(session)) return;
       if (!text) throw new Error("没有识别出文字。");
       status("已在本机识别：" + text);
@@ -556,7 +715,8 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
       const analyser = context.createAnalyser(); analyser.fftSize = 512;
       source.connect(analyser);
       const frequencies = new Uint8Array(analyser.frequencyBinCount);
-      const node = session.node = new AudioWorkletNode(context, "moss-voice-capture");
+      const node = session.node = new AudioWorkletNode(context, "moss-voice-capture", { processorOptions: { emitPcm16: true } });
+      if (session.kind !== "wake") openSessionWs(session);
       const silent = context.createGain(); silent.gain.value = 0;
       source.connect(node).connect(silent).connect(context.destination);
       await context.resume();
@@ -594,11 +754,16 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
       let lastDrawAt = 0;
       node.port.onmessage = ({data}) => {
         if (data === "flushed") { session.flush?.(); return; }
+        const rawBlock = data instanceof Float32Array ? data : data?.f32;
+        if (!rawBlock) return;
         if (background && performance.now() < (session.quietUntil ?? 0)) return;
-        session.blocks.push(data);
+        session.blocks.push(rawBlock);
+        if (data?.pcm16 && (session.phase === "recording" || session.phase === "flushing") && session.kind !== "wake") {
+          pushWsAudio(session, data.pcm16);
+        }
         if (session.phase !== "recording") return;
         const wasHeard = session.endpoint.heard;
-        const result = session.endpoint.push(data, context.sampleRate);
+        const result = session.endpoint.push(rawBlock, context.sampleRate);
         if (!wasHeard && session.endpoint.heard) {
           session.calendarTurn = pendingCalendar?.() ?? null;
           session.replyTurn = speaking ? null : replaceableReply?.() ?? null;
@@ -607,7 +772,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
         if (drawNow - lastDrawAt >= 32) {
           lastDrawAt = drawNow;
           analyser.getByteFrequencyData(frequencies);
-          draw(data, frequencies, context.sampleRate, analyser);
+          draw(rawBlock, frequencies, context.sampleRate, analyser);
         }
         if (!background) {
           if (!result && !session.outputPrepared && !speaking && session.endpoint.voicedSeconds >= .7 && owns(session)) {
@@ -617,12 +782,29 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
         }
         if (background || conversation) {
           if (!wasHeard && session.endpoint.heard) session.awakeCapture = performance.now() < session.awakeUntil;
-          if (!session.endpoint.heard && session.blocks.length > Math.ceil(.55*context.sampleRate/data.length)) session.blocks.shift();
+          if (!session.endpoint.heard && session.blocks.length > Math.ceil(.55*context.sampleRate/Math.max(1, rawBlock.length))) session.blocks.shift();
           if (session.awakeUntil && performance.now() >= session.awakeUntil && !session.endpoint.heard) {
             session.awakeUntil = 0;
             showWake("等待唤醒");
           }
           if (result === "done") {
+            if (conversation && !speaking && !session.flushingDone && session.wsStreamed) {
+              session.flushingDone = true;
+              session.phase = "flushing";
+              void new Promise((resolve) => {
+                const timer = setTimeout(resolve, 100);
+                session.flush = () => { clearTimeout(timer); resolve(); };
+                try { session.node?.port.postMessage("flush"); } catch { clearTimeout(timer); resolve(); }
+              }).then(() => {
+                session.flush = null;
+                if (!owns(session)) return;
+                session.phase = "recording";
+                const clip = capturedClip(session);
+                resetCapture(session);
+                recognizeWake(session, clip, context.sampleRate);
+              });
+              return;
+            }
             const clip = capturedClip(session);
             resetCapture(session);
             recognizeWake(session, clip, context.sampleRate);
@@ -630,7 +812,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
             resetCapture(session);
           } else {
             probeSmartTurn(session, context.sampleRate);
-            previewConversation(session, data, context.sampleRate);
+            previewConversation(session, rawBlock, context.sampleRate);
             probeSpokenStop(session, context.sampleRate);
           }
         } else {

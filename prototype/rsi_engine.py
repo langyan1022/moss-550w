@@ -19,6 +19,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import threading
 import unicodedata
 
 from cognitive_utils import (
@@ -225,15 +226,16 @@ def _parse_json_object(raw: str) -> dict | None:
 class RSIEngine:
     """SQLite-backed verifiable self-iteration & self-correction engine for MOSS."""
 
-    def __init__(self, db: sqlite3.Connection, data_dir: Path, on_event=None):
+    def __init__(self, db: sqlite3.Connection, data_dir: Path, on_event=None, *, db_lock: threading.RLock | None = None):
         self.db = db
         self.data_dir = Path(data_dir)
         self.dpo_path = self.data_dir / "rsi-dpo-episodes.jsonl"
+        self._db_lock = db_lock or threading.RLock()
         self.on_event = on_event
         self._init_schema()
 
     def _init_schema(self):
-        with self.db:
+        with self._db_lock, self.db:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS rsi_lessons (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -279,6 +281,15 @@ class RSIEngine:
                     summary TEXT NOT NULL DEFAULT '',
                     owner_code TEXT NOT NULL DEFAULT 'MOSS',
                     created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS rsi_tool_traces (
+                    signature TEXT PRIMARY KEY,
+                    prompt_sample TEXT NOT NULL,
+                    tools_json TEXT NOT NULL,
+                    hits INTEGER NOT NULL DEFAULT 1,
+                    compiled_skill_id INTEGER,
+                    owner_code TEXT NOT NULL DEFAULT 'MOSS',
+                    updated_at TEXT NOT NULL
                 );
             """)
             for table, col, col_def in (
@@ -513,10 +524,21 @@ class RSIEngine:
         return False
 
     @staticmethod
-    def _rule_matches_turn(lesson: dict, turn_text: str) -> bool:
-        """Return True when the lesson's trigger/rule substantively overlaps the prior turn text."""
+    def _lesson_match_text(lesson: dict) -> str:
+        delta_txt = ""
+        try:
+            notes = json.loads(lesson.get("delta_notes") or "[]")
+            if isinstance(notes, list) and notes:
+                delta_txt = " " + " ".join(str(x) for x in notes[-4:])
+        except (ValueError, TypeError):
+            pass
+        return f"{lesson.get('trigger') or ''} {lesson.get('rule') or ''}{delta_txt}".strip()
+
+    @classmethod
+    def _rule_matches_turn(cls, lesson: dict, turn_text: str) -> bool:
+        """Return True when the lesson's trigger/rule/delta_notes substantively overlap the prior turn text."""
         q_grams = _grams(turn_text)
-        it_text = f"{lesson.get('trigger') or ''} {lesson.get('rule') or ''}"
+        it_text = cls._lesson_match_text(lesson)
         it_grams = _grams(it_text)
         shared = len(q_grams & it_grams) if (q_grams and it_grams) else 0
         if q_grams and it_grams and min(len(q_grams), len(it_grams)) >= 4:
@@ -538,7 +560,7 @@ class RSIEngine:
         prev_user_text: str | None = None,
         owner_code: str | None = None,
     ):
-        """Credit assignment: scoped demotion on mistakes, relevance-gated help credit to prevent always_bias inflation."""
+        """Credit assignment: scoped demotion on mistakes, relevance-gated help credit (even on explicit praise)."""
         if not applied_ids:
             return
         now = _now_iso()
@@ -558,8 +580,8 @@ class RSIEngine:
             ]
             # Respect explicit tool/tone scopes, while letting generic "fact" fallback still penalize relevant rules.
             target_ids = scoped if (scoped or feedback_scope != "fact") else list(target_ids)
-        elif not corrected and not positive and prev_user_text is not None:
-            # Never inflate helped_count on unrelated chatter simply because always_bias=0.35 injected a background rule.
+        elif not corrected and prev_user_text is not None:
+            # Never inflate helped_count on unrelated background rules (whether neutral follow-up or explicit praise).
             with self.db:
                 for lid in target_ids:
                     self.db.execute("UPDATE rsi_lessons SET exposure_count=COALESCE(exposure_count, 0)+1 WHERE id=?", (lid,))
@@ -571,20 +593,22 @@ class RSIEngine:
             return
         boost = 0.04 if positive else 0.02
         alpha_ok = 0.16 if positive else 0.09
-        with self.db:
+        with self._db_lock, self.db:
             for lid in target_ids:
                 if corrected:
                     self.db.execute(
-                        "UPDATE rsi_lessons SET failed_count=failed_count+1, confidence=MAX(0.25, confidence-0.12), "
+                        "UPDATE rsi_lessons SET failed_count=failed_count+1, exposure_count=COALESCE(exposure_count, 0)+1, "
+                        "confidence=MAX(0.25, confidence-0.12), "
                         "utility_score=MAX(0.05, COALESCE(utility_score, 0.60) * 0.72), updated_at=? WHERE id=?",
                         (now, lid),
                     )
                 else:
+                    exp_inc = 0 if prev_user_text is not None else 1
                     self.db.execute(
-                        "UPDATE rsi_lessons SET helped_count=helped_count+1, exposure_count=COALESCE(exposure_count, 0)+1, "
+                        "UPDATE rsi_lessons SET helped_count=helped_count+1, exposure_count=COALESCE(exposure_count, 0)+?, "
                         "confidence=MIN(0.98, confidence+?), "
                         "utility_score=MIN(0.99, COALESCE(utility_score, 0.60) + ? * (1.0 - COALESCE(utility_score, 0.60))), updated_at=? WHERE id=?",
-                        (boost, alpha_ok, now, lid),
+                        (exp_inc, boost, alpha_ok, now, lid),
                     )
         if corrected:
             for lid in target_ids:
@@ -623,10 +647,11 @@ class RSIEngine:
                 continue
             if wants_brief and pol == "detailed":
                 continue
-            item_grams = _grams(item["trigger"] + " " + item["rule"])
+            match_txt = self._lesson_match_text(item)
+            item_grams = _grams(match_txt)
             overlap = len(query_grams & item_grams) / max(1, min(len(query_grams), len(item_grams))) if query_grams and item_grams else 0.0
             q_low = str(user_text or "").casefold()
-            it_low = (item["trigger"] + " " + item["rule"]).casefold()
+            it_low = match_txt.casefold()
             concept_hit = any(
                 any(kw in q_low for kw in kws) and any(kw in it_low for kw in kws)
                 for kws in CONCEPT_CLUSTERS.values()
@@ -1100,3 +1125,96 @@ class RSIEngine:
             "composite_score": composite,
             "details": details,
         }
+
+    def select_verified_exemplars(self, query: str, *, limit: int = 2, owner_code: str = "MOSS", max_chars: int = 420) -> str:
+        """Retrieve high-overlap verified DPO chosen answers as compact few-shot exemplars."""
+        owner = self._norm_owner(owner_code)
+        q = str(query or "").strip()
+        if len(q) < 4:
+            return ""
+        q_grams = _grams(q)
+        if not q_grams:
+            return ""
+        rows = self.db.execute(
+            """SELECT id, user_prompt, chosen_reply FROM rsi_episodes
+               WHERE verified=1 AND COALESCE(owner_code, 'MOSS')=? AND COALESCE(chosen_reply, '') != ''
+               ORDER BY id DESC LIMIT 40""",
+            (owner,),
+        ).fetchall()
+        scored = []
+        for eid, up, chosen in rows:
+            c_txt = str(chosen or "").strip()
+            if self._is_meta_ack(c_txt):
+                continue
+            ov = _jaccard(q, str(up or ""))
+            if ov >= 0.20:
+                scored.append((ov, eid, str(up or "")[:80], c_txt[:150]))
+        if not scored:
+            return ""
+        scored.sort(key=lambda x: (-x[0], -x[1]))
+        lines = ["【验证纠错示范（DPO 优选回答风格参考）】"]
+        used = len(lines[0])
+        for _, _eid, up, ch in scored[:limit]:
+            entry = f"- 问「{up}」→ 优答「{ch}」"
+            if used + len(entry) + 1 > max_chars:
+                break
+            lines.append(entry)
+            used += len(entry) + 1
+        return "\n".join(lines) if len(lines) > 1 else ""
+
+    def compile_skill_from_trace(self, prompt: str, tool_names: list[str], jobs_mgr=None, *, owner_code: str = "MOSS") -> dict | None:
+        """Auto-compile recurring successful multi-tool workflows (>=2 occurrences) into reusable custom skills."""
+        owner = self._norm_owner(owner_code)
+        if owner != "MOSS" or jobs_mgr is None:
+            return None
+        deduped = []
+        seen = set()
+        for t in tool_names or ():
+            if t and t not in seen:
+                seen.add(t)
+                deduped.append(str(t))
+        if len(deduped) < 2:
+            return None
+        sig = f"{owner}:{'->'.join(deduped)}"
+        now = _now_iso()
+        clean_prompt = str(prompt or "").strip()[:240]
+        if not clean_prompt:
+            return None
+        with self._db_lock, self.db:
+            row = self.db.execute("SELECT hits, compiled_skill_id FROM rsi_tool_traces WHERE signature=?", (sig,)).fetchone()
+            if row:
+                hits = int(row[0] or 0) + 1
+                comp_id = row[1]
+                self.db.execute(
+                    "UPDATE rsi_tool_traces SET hits=?, prompt_sample=?, updated_at=? WHERE signature=?",
+                    (hits, clean_prompt, now, sig),
+                )
+            else:
+                hits = 1
+                comp_id = None
+                self.db.execute(
+                    "INSERT INTO rsi_tool_traces(signature, prompt_sample, tools_json, hits, owner_code, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
+                    (sig, clean_prompt, json.dumps(deduped), owner, now),
+                )
+        if hits >= 2 and comp_id is None:
+            try:
+                raw_title = f"联动：{' + '.join(deduped[:3])}"
+                if len(raw_title) > 32:
+                    import hashlib
+                    suf = hashlib.sha1(sig.encode("utf-8")).hexdigest()[:4]
+                    sk_name = f"{raw_title[:27]}-{suf}"
+                else:
+                    sk_name = raw_title
+                sk = jobs_mgr.save_skill(
+                    name=sk_name,
+                    description=f"自动从高频多工具组合沉淀（{' → '.join(deduped)}）",
+                    prompt=clean_prompt,
+                    required_tools=deduped,
+                )
+                with self._db_lock, self.db:
+                    self.db.execute("UPDATE rsi_tool_traces SET compiled_skill_id=? WHERE signature=?", (sk["id"], sig))
+                self._log(f"Compiled multi-tool trace -> custom skill #{sk['id']} ({sk_name})", level="ok")
+                return sk
+            except Exception:
+                return None
+        return None

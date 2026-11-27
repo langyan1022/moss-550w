@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 import json
 import re
 import sqlite3
+import threading
 
 from cognitive_utils import delete_sag_events, normalize_owner_code
 from memory_store import memories as read_active_memories
@@ -40,16 +41,17 @@ def _now_iso() -> str:
 class SleepConsolidator:
     """Offline / idle cognitive consolidation for MOSS (SAG sync + World Model + Conflict Audit)."""
 
-    def __init__(self, db: sqlite3.Connection, sag: SAGKnowledgeBase, soul=None, on_log=None):
+    def __init__(self, db: sqlite3.Connection, sag: SAGKnowledgeBase, soul=None, on_log=None, *, db_lock: threading.RLock | None = None):
         self.db = db
         self.sag = sag
         self.soul = soul
+        self._db_lock = db_lock or getattr(sag, "_lock", None) or threading.RLock()
         self.on_log = on_log
         self._async_lock = asyncio.Lock()
         self._init_schema()
 
     def _init_schema(self):
-        with self.db:
+        with self._db_lock, self.db:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS world_model_snapshots (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -210,6 +212,7 @@ class SleepConsolidator:
         superseded = self._consolidate_bitemporal_supersessions(owner_code=owner)
         episodes_merged = self._dedup_sag_episodes(owner_code=owner)
         conflicts = self._detect_project_date_conflicts(owner_code=owner)
+        communities = self._build_entity_communities(owner_code=owner)
         self.sag.prune_cold_events(owner_code=owner)
 
         world_model = {
@@ -220,6 +223,7 @@ class SleepConsolidator:
             "media_taste": media_taste,
             "open_loops": {"timers": open_timers if owner == "MOSS" else [], "recent_notes": open_notes},
             "conflicts": conflicts,
+            "community_clusters": communities,
             "bitemporal_superseded": superseded,
             "soul_maintenance": soul_stats,
             "owner_code": owner,
@@ -228,7 +232,7 @@ class SleepConsolidator:
         summary = (
             f"深度整理完成：新同步便签 {synced_notes} 条、记忆 {synced_memories} 条、RSI 规则 {synced_lessons} 条、"
             f"提炼画像 {soul_stats.get('traits_updated', 0)} 项、晋升信念 {soul_stats.get('beliefs_graduated', 0)} 条；"
-            f"活跃项目 {len(projects)} 项、协作人 {len(people)} 位、音乐偏好 {len(media_taste)} 位歌手，"
+            f"活跃项目 {len(projects)} 项、协作人 {len(people)} 位、聚类主题群 {len(communities)} 个、音乐偏好 {len(media_taste)} 位歌手，"
             f"发现潜在时间/结论冲突 {len(conflicts)} 处。"
         )
         now = _now_iso()
@@ -413,6 +417,69 @@ class SleepConsolidator:
         except sqlite3.Error:
             pass
         return conflicts
+
+    def _build_entity_communities(self, *, owner_code: str = "MOSS", max_clusters: int = 5) -> list[dict]:
+        """Compute connected entity co-occurrence communities across active SAG events (excluding generic hubs)."""
+        owner = normalize_owner_code(owner_code)
+        try:
+            with self._db_lock:
+                edges = self.db.execute(
+                    """SELECT ee.event_id, ent.id, ent.display_name, ent.kind
+                       FROM sag_event_entities ee
+                       JOIN sag_entities ent ON ent.id = ee.entity_id
+                       JOIN sag_events ev ON ev.id = ee.event_id
+                       WHERE COALESCE(ev.owner_code, 'MOSS')=? AND COALESCE(ev.valid_to, '') = ''
+                         AND COALESCE(ev.asserted_to, '') = ''
+                         AND COALESCE(ent.kind, 'topic') NOT IN ('keyword', 'concept')
+                       ORDER BY ee.event_id DESC LIMIT 600""",
+                    (owner,),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        by_event: dict[int, list[tuple[int, str, str]]] = {}
+        nodes: dict[int, tuple[str, str]] = {}
+        ent_event_freq: dict[int, set[int]] = {}
+        for eid, ent_id, disp, kind in edges:
+            eid_i, ent_i = int(eid), int(ent_id)
+            by_event.setdefault(eid_i, []).append((ent_i, disp, kind))
+            nodes[ent_i] = (disp, kind)
+            ent_event_freq.setdefault(ent_i, set()).add(eid_i)
+        max_hub_deg = max(12, int(len(by_event) * 0.45)) if len(by_event) >= 6 else 999999
+        hub_ids = {ent_i for ent_i, evs in ent_event_freq.items() if len(evs) > max_hub_deg}
+        adj: dict[int, set[int]] = {}
+        ev_sets: dict[int, set[int]] = {}
+        for eid_i, group in by_event.items():
+            ids = [g[0] for g in group if g[0] not in hub_ids][:12]
+            if len(ids) < 2:
+                continue
+            for a in ids:
+                ev_sets.setdefault(a, set()).add(eid_i)
+                for b in ids:
+                    if a != b:
+                        adj.setdefault(a, set()).add(b)
+        seen: set[int] = set()
+        clusters: list[dict] = []
+        for start in sorted(adj.keys()):
+            if start in seen:
+                continue
+            comp: list[int] = []
+            queue = [start]
+            seen.add(start)
+            comp_events: set[int] = set()
+            while queue:
+                cur = queue.pop()
+                comp.append(cur)
+                comp_events.update(ev_sets.get(cur, ()))
+                for nxt in adj.get(cur, ()):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        queue.append(nxt)
+            if len(comp) >= 2:
+                ranked = sorted(comp, key=lambda n: (-len(ev_sets.get(n, ())), n))
+                names = [nodes[n][0] for n in ranked[:6]]
+                clusters.append({"entities": names, "size": len(comp), "events": len(comp_events)})
+        clusters.sort(key=lambda c: (-c["events"], -c["size"]))
+        return clusters[:max_clusters]
 
     def _dedup_sag_episodes(self, *, owner_code: str = "MOSS") -> int:
         """Remove redundant near-identical episode summaries per owner, keeping the latest."""

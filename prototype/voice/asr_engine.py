@@ -215,6 +215,19 @@ def _worker():
                 stream_buffers.pop(sid, None)
                 print('""', file=output, flush=True)
                 continue
+            if op == "stream_vad":
+                entry = stream_buffers.get(sid)
+                pcm = bytes(entry[0]) if entry else b""
+                pcm_tail = pcm[-48_000:]
+                if len(pcm_tail) % 2:
+                    pcm_tail = pcm_tail[:-1]
+                has_speech = False
+                if len(pcm_tail) >= 3200:
+                    s_arr = np.frombuffer(pcm_tail, dtype="<i2").astype(np.float32) / 32768
+                    s_gain = min(6.0, 0.20 / max(float(np.abs(s_arr).max()), 0.001))
+                    has_speech = bool(backend.get_speech_timestamps(s_arr * max(s_gain, 1.0), vad, sampling_rate=SAMPLE_RATE))
+                print(json.dumps({"speech": has_speech, "buffered_bytes": len(pcm)}), file=output, flush=True)
+                continue
             if op == "stream_chunk":
                 try:
                     chunk = base64.b64decode(cmd.get("b64") or "", validate=True)

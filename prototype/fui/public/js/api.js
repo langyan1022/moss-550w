@@ -432,6 +432,12 @@ export function createMossApi({
         window.dispatchEvent(new CustomEvent('moss-brain-alert', { detail: alert }));
       } catch {}
     });
+    eventSource.addEventListener('brain-alert-sync', (ev) => {
+      try {
+        const sync = JSON.parse(ev.data);
+        window.dispatchEvent(new CustomEvent('moss-brain-alert-sync', { detail: sync }));
+      } catch {}
+    });
     eventSource.addEventListener('error', () => {
       mode = 'offline';
       if (eventSource) {

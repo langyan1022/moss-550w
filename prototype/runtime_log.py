@@ -27,24 +27,14 @@ READINGS = {
     "cpu": "CPU", "disk": "磁盘", "uptime": "开机时长", "weather": "天气",
     "calendar": "本机日程", "reminders": "提醒", "system_media": "系统播放器", "mcp": "MCP",
 }
+from cognitive_utils import TOOL_DISPLAY_NAMES
+
 TOOLS = {
-    "get_time": "时钟与世界时区", "get_volume": "系统音量", "list_timers": "提醒",
-    "list_capabilities": "功能查询", "get_weather": "天气",
-    "list_media_catalog": "媒体目录", "web_search": "实时联网搜索", "get_news_headlines": "实时新闻头条",
-    "fetch_web_page": "抓取网页正文", "calculate_math": "精确数学计算", "calculate_date": "日期星期计算",
-    "read_local_file": "读取本地文件", "list_local_directory": "查看本地目录",
-    "save_note": "写入便签", "search_notes": "查询便签", "manage_note": "整理便签",
-    "save_user_memory": "写入长期记忆", "search_user_memory": "检索长期记忆", "forget_user_memory": "遗忘长期记忆",
-    "create_timer": "新建提醒", "reschedule_timer": "改期提醒", "cancel_timer": "取消提醒",
-    "get_device_status": "本机硬件遥测",
-    "query_calendar": "查询日程", "create_calendar_event": "新建日程", "cancel_calendar_event": "取消日程",
-    "record_self_lesson": "自我纠错学习", "review_self_lessons": "RSI 复盘迭代",
-    "search_knowledge": "SAG 知识图谱检索", "ingest_knowledge": "SAG 知识入库",
-    "get_situational_briefing": "态势简报", "consolidate_world_model": "夜间记忆整合",
-    "submit_background_job": "后台异步任务", "render_fui_widget": "生成交互 FUI", "save_custom_skill": "沉淀专属技能",
-    "ha_list_devices": "智能家居状态", "ha_control_device": "Home Assistant 控制", "control_physical_moss": "实体 550W 硬件动作",
-    "search_media": "媒体检索", "search_tracks": "媒体检索", "inspect_audio": "音频读取",
-    "play_audio": "媒体播放", "play_song": "媒体播放",
+    **TOOL_DISPLAY_NAMES,
+    "search_media": "媒体检索",
+    "search_tracks": "媒体检索",
+    "inspect_audio": "音频读取",
+    "play_audio": "媒体播放",
 }
 RECEIPTS = {
     "receipt": "已核实草稿写入回执",

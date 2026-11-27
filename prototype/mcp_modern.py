@@ -125,10 +125,24 @@ class McpElicitationBroker:
             "_future": fut,
         }
         self._notify()
+        dl = ACTIVE_MCP_DEADLINE.get()
+        eff_wait = max(2.0, min(float(timeout), 180.0))
+        if dl is not None:
+            try:
+                cur_when = dl.when()
+                target_when = loop.time() + eff_wait + 3.0
+                dl.reschedule(max(float(cur_when), target_when) if cur_when is not None else target_when)
+            except Exception:
+                pass
         try:
-            async with asyncio.timeout(max(2.0, min(float(timeout), 180.0))):
+            async with asyncio.timeout(eff_wait):
                 decision = await fut
-        except (TimeoutError, asyncio.CancelledError):
+        except TimeoutError:
+            return ElicitResult(action="cancel")
+        except asyncio.CancelledError:
+            cur = asyncio.current_task()
+            if cur is None or cur.cancelling() > 0:
+                raise
             return ElicitResult(action="cancel")
         finally:
             self._pending.pop(eid, None)
@@ -167,6 +181,13 @@ class McpProgressRegistry:
         self._tasks: dict[str, dict[str, Any]] = {}
         self._on_change = on_change
 
+    def _emit(self):
+        if self._on_change is not None:
+            try:
+                self._on_change()
+            except Exception:
+                pass
+
     def start(self, server: str, tool: str) -> str:
         tid = f"mcptask-{uuid4().hex[:10]}"
         self._tasks[tid] = {
@@ -184,6 +205,7 @@ class McpProgressRegistry:
             oldest = next((k for k, v in self._tasks.items() if v["status"] != "running"), None)
             if oldest:
                 self._tasks.pop(oldest, None)
+        self._emit()
         return tid
 
     def update(self, tid: str, progress: float, total: float | None, message: str | None):
@@ -195,6 +217,7 @@ class McpProgressRegistry:
         if message is not None:
             item["message"] = str(message)[:240]
         item["updated_at"] = _now_iso()
+        self._emit()
 
     def finish(self, tid: str, *, status: str = "completed", message: str = ""):
         item = self._tasks.get(tid)
@@ -204,6 +227,7 @@ class McpProgressRegistry:
         if message:
             item["message"] = str(message)[:240]
         item["updated_at"] = _now_iso()
+        self._emit()
 
     def snapshot(self) -> list[dict[str, Any]]:
         return list(reversed(list(self._tasks.values())))[:16]
@@ -211,6 +235,7 @@ class McpProgressRegistry:
 
 ACTIVE_MCP_BROKER: ContextVar[McpElicitationBroker | None] = ContextVar("active_mcp_broker", default=None)
 ACTIVE_MCP_PROGRESS: ContextVar[McpProgressRegistry | None] = ContextVar("active_mcp_progress", default=None)
+ACTIVE_MCP_DEADLINE: ContextVar[asyncio.Timeout | None] = ContextVar("active_mcp_deadline", default=None)
 
 
 def make_elicitation_callback(server_name: str, *, mode: str = "prompt", timeout: float = 45.0):

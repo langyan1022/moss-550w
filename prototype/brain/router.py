@@ -9,6 +9,7 @@ import numpy as np
 from brain.prompts import FAREWELL_RE, is_emotion_vent
 from sag_knowledge import embed_text_local
 from brain.registry import (
+    ALL_TOOL_SPECS,
     BG_JOB_TOOL,
     BRIEFING_TOOL,
     CALC_DATE_TOOL,
@@ -32,12 +33,14 @@ from brain.registry import (
     GET_NEWS_TOOL,
     HA_CONTROL_TOOL,
     HA_LIST_TOOL,
+    HA_MCP_CALL_TOOL,
     HOST_ONLY_TOOL_NAMES,
     HW_MOSS_TOOL,
     INGEST_KNOWLEDGE,
     LIST_DIR_TOOL,
     LIST_ROUTINES_TOOL,
     MANAGE_NOTE,
+    MCP_CALL_TOOL,
     MUSIC_PREF_TOOL,
     QUERY_CALENDAR,
     READ_FILE_TOOL,
@@ -56,6 +59,7 @@ from brain.registry import (
     SEARCH_NOTES,
     SLEEP_TIMER_TOOL,
     SONG,
+    UI_ACTION_TOOL,
     VOLUME,
     WEATHER,
     WEB_SEARCH,
@@ -64,6 +68,8 @@ from brain.weather_flow import WEATHER_TOPIC
 from media_chat import NEGATION
 from rsi_engine import CORRECTION_SIGNAL, EXPLICIT_TEACH_SIGNAL, SELF_ITERATE_QUERY, detect_correction_signal
 from weather_location import NO_LOOKUP
+
+_LOCAL_TOOL_ORDER_INDEX = {spec.name: i for i, spec in enumerate(ALL_TOOL_SPECS)}
 
 
 SONG_TOOL_REQUEST = re.compile(
@@ -119,7 +125,8 @@ HA_TOPIC = re.compile(
     re.I,
 )
 HW_MOSS_TOPIC = re.compile(r"实体\s*(?:moss|550w)|舵机|云台|点点头|摇摇头|红眼|镜头转向|抬头看|看我|机箱灯|实体小屏|专注中|勿扰模式|硬件协议", re.I)
-DESKTOP_UI_TOPIC = re.compile(r"前景窗口|桌面控件|界面控件|窗口布局|无障碍树|uia|屏幕上有(?:什么|哪些)(?:按钮|控件|入口)", re.I)
+MCP_TOPIC = re.compile(r"\bmcp\b|扩展工具|插件工具|外部\s*mcp|调用.{0,10}mcp", re.I)
+DESKTOP_UI_TOPIC = re.compile(r"前景窗口|桌面控件|界面控件|窗口布局|无障碍树|uia|屏幕上有(?:什么|哪些)(?:按钮|控件|入口)|点(?:击|一下)(?:屏幕|窗口|按钮)|在.{0,8}输入框", re.I)
 CALENDAR_TOPIC = re.compile(r"日程|日历|安排|计划|会议|行程|排期|改期|今天下午|明天上午|明天下午|后天(?:上午|下午|晚上)?|大后天|下周")
 DEVICE_TOPIC = re.compile(r"CPU|GPU|显卡|内存|硬盘|磁盘|电量|发烫|发热|温度|卡顿|有点卡|好卡|电脑状态|硬件", re.I)
 COMPOUND_OTHER_INTENT = re.compile(
@@ -183,7 +190,7 @@ def has_any_tool_topic(colloquial_text: str, weather_text: str, text: str, earli
             TOOL_SUBJECT, CALENDAR_TOPIC, NEWS_TOPIC, WEB_SEARCH_TOPIC, URL_TOPIC, DATE_CALC_TOPIC,
             WORLD_CLOCK_TOPIC, MEMORY_TOPIC, CAPABILITY_QUERY, FILE_READ_TOPIC, MATH_TOPIC, NOTE_TOPIC, SAG_TOPIC,
             BRIEFING_TOPIC, DREAM_TOPIC, BG_JOB_TOPIC, FUI_WIDGET_TOPIC, SKILL_TOPIC, ROUTINE_TOPIC,
-            TIMER_TOPIC, MUSIC_PREF_TOPIC, HA_TOPIC, HW_MOSS_TOPIC, DEVICE_TOPIC, SONG_TOOL_REQUEST,
+            TIMER_TOPIC, MUSIC_PREF_TOPIC, HA_TOPIC, HW_MOSS_TOPIC, MCP_TOPIC, DESKTOP_UI_TOPIC, DEVICE_TOPIC, SONG_TOOL_REQUEST,
             MEDIA_CATALOG_TOPIC, CORRECTION_SIGNAL, EXPLICIT_TEACH_SIGNAL, SELF_ITERATE_QUERY,
         )
     ):
@@ -251,11 +258,13 @@ def _add_shared_packs(
     if MUSIC_PREF_TOPIC.search(text) or (earlier_music and not conceptual_music):
         bag.extend([MUSIC_PREF_TOOL, SLEEP_TIMER_TOOL])
     if HA_TOPIC.search(text) or wide or "ha_list_devices" in earlier_tools or "ha_control_device" in earlier_tools:
-        bag.extend([HA_LIST_TOOL, HA_CONTROL_TOOL])
+        bag.extend([HA_LIST_TOOL, HA_CONTROL_TOOL, HA_MCP_CALL_TOOL])
+    if MCP_TOPIC.search(text) or "mcp_call_tool" in earlier_tools:
+        bag.append(MCP_CALL_TOOL)
     if HW_MOSS_TOPIC.search(text):
         bag.append(HW_MOSS_TOOL)
-    if DESKTOP_UI_TOPIC.search(text):
-        bag.append(DESKTOP_UIA_TOOL)
+    if DESKTOP_UI_TOPIC.search(text) or "inspect_desktop_ui" in earlier_tools:
+        bag.extend([DESKTOP_UIA_TOOL, UI_ACTION_TOOL])
     if DEVICE_TOPIC.search(text):
         bag.append(DEVICE_STATUS)
     if CAPABILITY_QUERY.search(text):
@@ -437,4 +446,9 @@ def select_tools_for_turn(
 
     seen_tools = set()
     unique_tools = [t for t in tools if not (t["name"] in seen_tools or seen_tools.add(t["name"]))]
-    return unique_tools[:10] if model_id == "local" else unique_tools
+    if model_id == "local":
+        selected = unique_tools[:10]
+        # Canonical tool order keeps prefix tool schemas stable across local 4B turns for llama.cpp KV reuse.
+        selected.sort(key=lambda t: _LOCAL_TOOL_ORDER_INDEX.get(t["name"], 999))
+        return selected
+    return unique_tools
