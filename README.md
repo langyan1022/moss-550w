@@ -7,6 +7,30 @@ MOSS 550W 是一个以**本地运行与隐私安全**为核心的个人 AI 伴�
 
 ---
 
+## 界面全景预览 / Interface Showcase
+
+> **实际运行截图（Live Capture from v8.1+ Daemon）**
+
+### 1. 桌面端 3D 战术主控台（Desktop Tactical Console）
+*Three.js WebGL 550W 实时机身渲染、双声道环形动效、全链路遥测状态条与动态视差*
+![MOSS 550W Desktop Tactical Console](./docs/images/moss_console_fullscreen.png)
+
+### 2. 神经中枢与自我演进面板（Brain Hub & RSI Evolution Deck）
+*Soul / SAG / RSI 三层记忆自检、认知指标监控、情景索引与经验蒸馏控制台*
+![MOSS 550W Brain Hub & RSI Deck](./docs/images/moss_brain_deck.png)
+
+### 3. HUD 快捷指令中心（Tactical Command Palette）
+*毫秒级模糊检索、全域工具路由、设备与曲库热控指令*
+![MOSS 550W Tactical Command Palette](./docs/images/moss_hud_cmdk.png)
+
+### 4. 移动端 PWA 战术面板（Mobile PWA Companion）
+*局域网安全授权、触控首选操控、实时音频对讲与设备状态同步*
+<p align="center">
+  <img src="./docs/images/moss_mobile_pwa.png" alt="MOSS 550W Mobile PWA Companion" width="380" />
+</p>
+
+---
+
 ## 核心能力与设计亮点
 
 - **混合推理引擎（Local + Cloud Failover）**：基于选型实测采用轻量的 Pydantic AI Slim（`pydantic-ai-slim[openai]==2.71.0`），支持本机 `llama-server`（CUDA / Vulkan / CPU）及阿里云百炼、DeepSeek、Moonshot Kimi 等兼容 OpenAI 接口的云端模型，支持工具并行调用、中断安全取消与云端静默重试/故障切换。
