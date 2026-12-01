@@ -1095,6 +1095,12 @@ def run_stage_unit():
 
     results["v82a_delegation_and_arch"] = run_cmd([sys.executable, "verify_v82a_delegation_and_arch.py"], label="verify_v82a_delegation_and_arch.py")
     print(f"  [PASS] verify_v82a_delegation_and_arch ({results['v82a_delegation_and_arch']['seconds']}s, {results['v82a_delegation_and_arch']['tail']})")
+
+    results["v82b_voice_lexicon"] = run_cmd([sys.executable, "verify_v82b_voice_lexicon.py"], label="verify_v82b_voice_lexicon.py")
+    print(f"  [PASS] verify_v82b_voice_lexicon ({results['v82b_voice_lexicon']['seconds']}s, {results['v82b_voice_lexicon']['tail']})")
+
+    results["v82b_cognition_and_pulse"] = run_cmd([sys.executable, "verify_v82b_cognition_and_pulse.py"], label="verify_v82b_cognition_and_pulse.py")
+    print(f"  [PASS] verify_v82b_cognition_and_pulse ({results['v82b_cognition_and_pulse']['seconds']}s, {results['v82b_cognition_and_pulse']['tail']})")
     return results
 
 

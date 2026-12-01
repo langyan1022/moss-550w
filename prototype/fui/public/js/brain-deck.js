@@ -2,8 +2,9 @@
  * MOSS Brain Control Deck (#dlg-brain) + Proactive Pulse Toast + Camera Vision-to-SAG
  * + Safe Declarative Generative FUI Widget Renderer (sliders, comparison tables, checklists, metrics).
  */
-import { t } from './i18n.js';
+import { onLocaleChange, t } from './i18n.js';
 import { escapeHtml as esc } from './hud/utils.js';
+import { createTracePulseView } from './brain/trace-pulse-view.js';
 
 /* ── Safe Recursive-Descent Arithmetic Evaluator for Generative FUI Calculators (zero eval) ── */
 function safeEvalExpr(expr, vars) {
@@ -273,6 +274,9 @@ export function createBrainDeckController({
   const rsiCyclesEl = document.getElementById('brain-rsi-cycles');
   const telemetrySummaryEl = document.getElementById('brain-telemetry-summary');
   const providerHealthEl = document.getElementById('brain-provider-health');
+  const tracesRefreshBtn = document.getElementById('brain-traces-refresh');
+  const soulAuditEl = document.getElementById('brain-soul-audit');
+  const tracesListEl = document.getElementById('brain-traces-list');
 
   // SAG tab elements
   const sagMetaEl = document.getElementById('brain-sag-meta');
@@ -295,6 +299,8 @@ export function createBrainDeckController({
   const pulseEnableEl = document.getElementById('brain-pulse-enabled');
   const pulseDndEl = document.getElementById('brain-pulse-dnd');
   const pulseAutoQuietEl = document.getElementById('brain-pulse-auto-quiet');
+  const pulseCritBypassEl = document.getElementById('brain-pulse-crit-bypass');
+  const pulseMutedKindsEl = document.getElementById('brain-pulse-muted-kinds');
   const pulseQuietStartEl = document.getElementById('brain-pulse-quiet-start');
   const pulseQuietEndEl = document.getElementById('brain-pulse-quiet-end');
   const pulseQuietSaveBtn = document.getElementById('brain-pulse-quiet-save');
@@ -302,6 +308,14 @@ export function createBrainDeckController({
   const dreamBtn = document.getElementById('brain-dream-btn');
   const briefingBox = document.getElementById('brain-briefing-box');
   const worldModelBox = document.getElementById('brain-world-model');
+  const pulseDigestCountEl = document.getElementById('brain-pulse-digest-count');
+  const pulseDigestDeliverBtn = document.getElementById('brain-pulse-digest-deliver');
+  const pulseDigestClearBtn = document.getElementById('brain-pulse-digest-clear');
+  const pulseDigestStatusEl = document.getElementById('brain-pulse-digest-status');
+  const pulseDigestListEl = document.getElementById('brain-pulse-digest-list');
+  const pulseBanditResetBtn = document.getElementById('brain-pulse-bandit-reset');
+  const pulseBanditStatusEl = document.getElementById('brain-pulse-bandit-status');
+  const pulseBanditGridEl = document.getElementById('brain-pulse-bandit-grid');
   const pulseBanditEl = document.getElementById('brain-pulse-bandit');
   const pulseAlertsEl = document.getElementById('brain-pulse-alerts');
 
@@ -585,13 +599,17 @@ export function createBrainDeckController({
       const bstats = pulse.bandit_stats || [];
       pulseBanditEl.textContent = bstats.length
         ? `BANDIT: ${bstats.slice(0, 4).map((b) => {
-            const p = typeof b.mean_accept === 'number'
-              ? b.mean_accept
-              : Number(b.alpha || 1) / Math.max(1e-6, Number(b.alpha || 1) + Number(b.beta || 1));
-            return `${b.kind}@${b.context_key}=${Math.round(p * 100)}% (+${b.accepts ?? 0}/-${b.dismisses ?? 0})`;
+            const p = typeof b.accept_rate === 'number'
+              ? b.accept_rate
+              : (typeof b.mean_accept === 'number'
+                ? b.mean_accept
+                : Number(b.alpha || 1) / Math.max(1e-6, Number(b.alpha || 1) + Number(b.beta || 1)));
+            const ctxSuffix = b.context_key ? `@${b.context_key}` : '';
+            return `${b.kind}${ctxSuffix}=${Math.round(p * 100)}% (+${b.accepts ?? 0}/-${b.dismisses ?? 0})`;
           }).join(' · ')}`
         : 'BANDIT: COLD-START PRIOR';
     }
+    tracePulseView.renderOverview(data);
     if (pulseAlertsEl) {
       const alerts = pulse.alerts || [];
       if (!alerts.length) {
@@ -1038,6 +1056,7 @@ export function createBrainDeckController({
           auto_quiet_night: Boolean(pulseAutoQuietEl?.checked ?? true),
           quiet_hours_start: qStart,
           quiet_hours_end: qEnd,
+          ...tracePulseView.getPulseExtraConfig(),
         }),
       });
       await refresh();
@@ -1048,6 +1067,28 @@ export function createBrainDeckController({
       if (ctrl) ctrl.disabled = false;
     }
   };
+  const tracePulseView = createTracePulseView({
+    dom: {
+      tracesRefreshBtn,
+      soulAuditEl,
+      tracesListEl,
+      pulseCritBypassEl,
+      pulseMutedKindsEl,
+      digestCountEl: pulseDigestCountEl,
+      digestDeliverBtn: pulseDigestDeliverBtn,
+      digestClearBtn: pulseDigestClearBtn,
+      digestStatusEl: pulseDigestStatusEl,
+      digestListEl: pulseDigestListEl,
+      banditResetBtn: pulseBanditResetBtn,
+      banditStatusEl: pulseBanditStatusEl,
+      banditGridEl: pulseBanditGridEl,
+    },
+    apiJson,
+    onRefresh: refresh,
+    onSavePulseConfig: savePulseCfg,
+    onLog: onAddLog,
+    isAdmin: () => getMode?.() === 'live' && document.body.dataset.authRole !== 'C',
+  });
   pulseEnableEl?.addEventListener('change', savePulseCfg);
   pulseDndEl?.addEventListener('change', savePulseCfg);
   pulseAutoQuietEl?.addEventListener('change', savePulseCfg);
@@ -1406,6 +1447,18 @@ export function createBrainDeckController({
       if (toastEl) toastEl.hidden = true;
     }
     if (dlg?.open && ids.length) void refresh();
+  });
+
+  window.addEventListener('moss-open-brain', (ev) => {
+    if (!dlg || document.body.dataset.authRole === 'C') return;
+    if (!dlg.open) dlg.showModal();
+    setTab(ev.detail?.tab || 'rsi');
+    void refresh();
+    void refreshHaDevices();
+    void refreshMcpServers();
+  });
+  onLocaleChange(() => {
+    tracePulseView.refreshI18n();
   });
 
   // Gentle 20s poll while Brain Deck dialog is open (alerts arrive immediately via SSE moss-brain-alert)

@@ -269,8 +269,36 @@ def _join_speech(pieces):
     return "".join(result)
 
 
-def apply_pronunciations(text, entries=None, *, model=None, dictionary_exclusions=()):
-    """Replace longest literal matches once, without rescanning generated speech text."""
+def entry_key(term, model=None):
+    """Canonical identity key matching _validate's uniqueness rule."""
+    return (model, _term_form(term.strip()).casefold())
+
+
+def lexicon_stats(entries=None):
+    """Return counts for user overrides, contextual rules, and the Mandarin dictionary."""
+    checked = load_entries() if entries is None else _validate(entries)
+    context_count = 0
+    if MANDARIN_LEXICON.is_file():
+        stamp = MANDARIN_LEXICON.stat()
+        _, readings = _mandarin_rules(MANDARIN_LEXICON, stamp.st_mtime_ns, stamp.st_size)
+        context_count = len(readings)
+    dict_words = 0
+    dict_idioms = 0
+    if MANDARIN_DICTIONARY.is_file():
+        revision = MANDARIN_DICTIONARY.stat()
+        words, idioms, _, _ = _dictionary(MANDARIN_DICTIONARY, revision.st_mtime_ns, revision.st_size)
+        dict_words = len(words)
+        dict_idioms = len(idioms)
+    return {
+        "user_count": len(checked),
+        "context_count": context_count,
+        "dict_words": dict_words,
+        "dict_idioms": dict_idioms,
+    }
+
+
+def _resolve_pronunciations(text, entries=None, *, model=None, dictionary_exclusions=(), collect_matches=False):
+    """Core single-pass matcher shared by apply_pronunciations and inspect_pronunciations."""
     checked = load_entries() if entries is None else _validate(entries)
     active = {}
     for entry in checked:
@@ -284,15 +312,32 @@ def apply_pronunciations(text, entries=None, *, model=None, dictionary_exclusion
     user_matches = []
     if active:
         pattern, spoken = _compile(tuple(active.values()))
-        if model != "omnivoice":
-            return pattern.sub(lambda match: spoken[match.lastindex - 1], text)
         user_matches = [(m.start(), m.end(), spoken[m.lastindex - 1]) for m in pattern.finditer(text)]
     if model != "omnivoice":
-        return text
+        if not user_matches:
+            return text, [], checked
+        chunks = []
+        matches = []
+        cursor = 0
+        for start, stop, replacement in user_matches:
+            chunks.append(text[cursor:start])
+            chunks.append(replacement)
+            if collect_matches:
+                matches.append({
+                    "term": text[start:stop],
+                    "spoken": replacement,
+                    "source": "user",
+                    "start": start,
+                    "end": stop,
+                })
+            cursor = stop
+        chunks.append(text[cursor:])
+        return "".join(chunks), matches, checked
 
     # Keep user matches even when a longer built-in overlaps them, and never
     # scan replacement text. Pick additional phrases only in unclaimed spans.
     pieces = []
+    matches = []
     end = 0
     literals = [m.span() for m in LITERAL_SPAN.finditer(text)]
     stamp = MANDARIN_LEXICON.stat()
@@ -312,6 +357,14 @@ def apply_pronunciations(text, entries=None, *, model=None, dictionary_exclusion
             if any(a < right and left < b for a, b in protected):
                 continue
             pieces.extend(((text[cursor:left], "source"), (reading, "builtin")))
+            if collect_matches:
+                matches.append({
+                    "term": text[left:right],
+                    "spoken": reading,
+                    "source": "dictionary",
+                    "start": left,
+                    "end": right,
+                })
             cursor = right
         pieces.append((text[cursor:stop], "source"))
 
@@ -319,8 +372,56 @@ def apply_pronunciations(text, entries=None, *, model=None, dictionary_exclusion
         for left, right, reading in _mandarin_matches(text, end, start, literals, rules, boundaries):
             append_dictionary_gap(end, left)
             pieces.append((reading, "builtin"))
+            if collect_matches:
+                matches.append({
+                    "term": text[left:right],
+                    "spoken": reading,
+                    "source": "context",
+                    "start": left,
+                    "end": right,
+                })
             end = right
         append_dictionary_gap(end, start)
         pieces.append((replacement, "user"))
+        if collect_matches and stop > start:
+            matches.append({
+                "term": text[start:stop],
+                "spoken": replacement,
+                "source": "user",
+                "start": start,
+                "end": stop,
+            })
         end = stop
-    return _join_speech(pieces)
+    return _join_speech(pieces), matches, checked
+
+
+def apply_pronunciations(text, entries=None, *, model=None, dictionary_exclusions=()):
+    """Replace longest literal matches once, without rescanning generated speech text."""
+    spoken, _, _ = _resolve_pronunciations(
+        text,
+        entries=entries,
+        model=model,
+        dictionary_exclusions=dictionary_exclusions,
+        collect_matches=False,
+    )
+    return spoken
+
+
+def inspect_pronunciations(text, model="omnivoice", dictionary_exclusions=(), *, entries=None):
+    """Inspect pronunciation matches using the same core matcher as apply_pronunciations."""
+    if not isinstance(text, str):
+        raise ValueError("待分析文本必须是字符串。")
+    spoken, matches, checked = _resolve_pronunciations(
+        text,
+        entries=entries,
+        model=model,
+        dictionary_exclusions=dictionary_exclusions,
+        collect_matches=True,
+    )
+    return {
+        "original": text,
+        "spoken": spoken,
+        "changed": spoken != text,
+        "matches": matches,
+        "stats": lexicon_stats(checked),
+    }

@@ -95,6 +95,124 @@ function turnTagMeta(turn) {
   return null;
 }
 
+function traceRouteState(route) {
+  const r = String(route || '').toLowerCase();
+  if (r.includes('failover') || r.includes('error')) return 'warn';
+  if (r === 'local' || r === 'direct_rule' || r === 'direct') return 'ok';
+  return 'data';
+}
+
+function formatTraceEntry(item) {
+  if (item == null) return '';
+  if (typeof item === 'string' || typeof item === 'number') return String(item);
+  if (typeof item !== 'object') return '';
+  if (item.rule && item.reason) return `${item.id ? `L#${item.id} ` : ''}${item.rule} (${item.reason})`;
+  if (item.rule) return `${item.id ? `L#${item.id} ` : ''}${item.rule}`;
+  if (item.key && item.value) return `${item.key}: ${item.value}`;
+  if (item.statement) return String(item.statement);
+  if (item.title && item.id) return `E#${item.id} ${item.title}`;
+  if (item.title) return String(item.title);
+  if (item.name && item.ms != null) return `${item.name} (${Math.round(Number(item.ms))}ms)`;
+  if (item.name) return String(item.name);
+  if (item.label) return String(item.label);
+  if (item.summary) return String(item.summary);
+  if (item.reason) return String(item.reason);
+  return '';
+}
+
+function renderTurnTraceMatrix(turn, expandedSet) {
+  const tr = turn?.trace;
+  if (!tr || typeof tr !== 'object') return null;
+
+  const routeRaw = String(tr.route || 'local').trim();
+  const routeCode = routeRaw.toUpperCase();
+  const routeState = traceRouteState(routeRaw);
+  const provider = String(tr.provider || '').trim();
+  const model = String(tr.model || '').trim();
+  const msVal = Number.isFinite(Number(tr.reply_ms))
+    ? Math.round(Number(tr.reply_ms))
+    : (Number.isFinite(Number(turn.reply_ms)) ? Math.round(Number(turn.reply_ms)) : null);
+  const tools = (Array.isArray(tr.tools) ? tr.tools : []).map(formatTraceEntry).filter(Boolean);
+  const soulHits = (Array.isArray(tr.soul_hits) ? tr.soul_hits : []).map(formatTraceEntry).filter(Boolean);
+  const sagHits = (Array.isArray(tr.sag_hits) ? tr.sag_hits : []).map(formatTraceEntry).filter(Boolean);
+  const rsiApplied = (Array.isArray(tr.rsi_applied) ? tr.rsi_applied : []).map(formatTraceEntry).filter(Boolean);
+  const rsiSuppressed = (Array.isArray(tr.rsi_suppressed) ? tr.rsi_suppressed : []).map(formatTraceEntry).filter(Boolean);
+
+  const pillParts = [routeCode];
+  if (msVal !== null) pillParts.push(`${msVal}ms`);
+  if (tools.length) pillParts.push(t('trace.badge_tools', { n: tools.length }));
+  if (soulHits.length) pillParts.push(t('trace.badge_soul', { n: soulHits.length }));
+  if (sagHits.length) pillParts.push(t('trace.badge_sag', { n: sagHits.length }));
+  if (rsiApplied.length) pillParts.push(t('trace.badge_rsi', { n: rsiApplied.length }));
+  if (rsiSuppressed.length) pillParts.push(t('trace.badge_blocked', { n: rsiSuppressed.length }));
+
+  const isOpen = expandedSet.has(turn.id);
+  const wrap = document.createElement('div');
+  wrap.className = 'moss-turn-trace';
+  wrap.dataset.state = routeState;
+
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'moss-trace-pill fui-num';
+  trigger.setAttribute('aria-expanded', String(isOpen));
+  trigger.innerHTML = `<span class="moss-trace-pill__bar" aria-hidden="true"></span>`
+    + `<span class="moss-trace-pill__text">${escapeHtml(pillParts.join(' · '))}</span>`
+    + `<span class="moss-trace-pill__chev" aria-hidden="true">${isOpen ? '▾' : '▸'}</span>`;
+
+  const matrix = document.createElement('div');
+  matrix.className = 'moss-trace-matrix';
+  matrix.hidden = !isOpen;
+
+  const engineLabel = [provider ? provider.toUpperCase() : '', model].filter(Boolean).join(' / ') || '—';
+  const toolsHtml = tools.length
+    ? tools.map((name) => `<span class="moss-trace-chip fui-num" data-state="ok">${escapeHtml(name)}</span>`).join('')
+    : `<span class="moss-trace-empty fui-num">${escapeHtml(t('trace.none'))}</span>`;
+
+  const renderCell = (labelKey, items, state) => {
+    const itemsHtml = items.length
+      ? `<ul class="moss-trace-cell__list">${items.slice(0, 6).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>`
+      : `<span class="moss-trace-empty fui-num">${escapeHtml(t('trace.none'))}</span>`;
+    return `<div class="moss-trace-cell" data-state="${items.length ? state : 'idle'}">`
+      + `<div class="moss-trace-cell__head"><span class="fui-label">${escapeHtml(t(labelKey))}</span><span class="fui-badge fui-num" data-state="${items.length ? state : 'idle'}">${items.length}</span></div>`
+      + `${itemsHtml}</div>`;
+  };
+
+  matrix.innerHTML = `<div class="moss-trace-matrix__head">`
+    + `<span class="fui-label">${escapeHtml(t('trace.matrix_title'))}</span>`
+    + `<button type="button" class="fui-btn moss-trace-brain-btn" data-cs-only="true">${escapeHtml(t('trace.open_brain'))}</button>`
+    + `</div>`
+    + `<div class="moss-trace-kv">`
+    + `<div><span class="fui-label">${escapeHtml(t('trace.route'))}</span><span class="fui-badge fui-num" data-state="${routeState}">${escapeHtml(routeCode)}</span></div>`
+    + `<div><span class="fui-label">${escapeHtml(t('trace.provider'))}</span><span class="fui-num moss-trace-kv__val">${escapeHtml(engineLabel)}</span></div>`
+    + `<div><span class="fui-label">${escapeHtml(t('trace.latency'))}</span><span class="fui-num moss-trace-kv__val">${msVal !== null ? `${msVal}ms` : '—'}</span></div>`
+    + `</div>`
+    + `<div class="moss-trace-tools-row"><span class="fui-label">${escapeHtml(t('trace.tools'))}</span><div class="moss-trace-chips">${toolsHtml}</div></div>`
+    + `<div class="moss-trace-grid">`
+    + renderCell('trace.soul_hits', soulHits, 'data')
+    + renderCell('trace.sag_hits', sagHits, 'data')
+    + renderCell('trace.rsi_applied', rsiApplied, 'ok')
+    + renderCell('trace.rsi_suppressed', rsiSuppressed, 'warn')
+    + `</div>`;
+
+  const brainJump = matrix.querySelector('.moss-trace-brain-btn');
+  brainJump?.addEventListener('click', () => {
+    window.dispatchEvent(new CustomEvent('moss-open-brain', { detail: { tab: 'rsi', turnId: turn.id } }));
+  });
+
+  trigger.addEventListener('click', () => {
+    const nextOpen = matrix.hidden;
+    matrix.hidden = !nextOpen;
+    trigger.setAttribute('aria-expanded', String(nextOpen));
+    const chev = trigger.querySelector('.moss-trace-pill__chev');
+    if (chev) chev.textContent = nextOpen ? '▾' : '▸';
+    if (nextOpen) expandedSet.add(turn.id);
+    else expandedSet.delete(turn.id);
+  });
+
+  wrap.append(trigger, matrix);
+  return wrap;
+}
+
 export function createDialogueController({
   onSendMessage,
   onMediaIntent,
@@ -147,6 +265,7 @@ export function createDialogueController({
   let composing = false;
   const drafts = new Map();
   const renderedTurns = new Map();
+  const expandedTraceTurns = new Set();
   let renderedChatId = null;
   let renderEpoch = 0;
   let lastRenderEpoch = 0;
@@ -447,6 +566,12 @@ export function createDialogueController({
       body.append(meta);
     }
 
+    // Neural Decision Trace Pill & Collapsible Inline Matrix (v8.2-B)
+    const traceMatrixNode = renderTurnTraceMatrix(turn, expandedTraceTurns);
+    if (traceMatrixNode) {
+      body.append(traceMatrixNode);
+    }
+
     aiLi.append(body);
 
     // Inline Action & Contextual HUD Popup Triggers
@@ -675,6 +800,7 @@ export function createDialogueController({
       turn.reply_context?.request_id || '',
       `${trLen}:${lastTr?.status || ''}:${lastTr?.ms || ''}`,
       turn.failover_provider ? JSON.stringify(turn.failover_provider) : '',
+      turn.trace ? JSON.stringify(turn.trace) : '',
       turn.reply_ms ?? '',
       turn.token_usage?.total ?? '',
       widgetSignature(turn.fui_widget),

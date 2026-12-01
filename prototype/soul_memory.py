@@ -66,6 +66,12 @@ _EPISODIC_CUE_RE = re.compile(
     r"(?:下周|明天|后天|周[一二三四五六日]|月底|下个月|\d{1,2}月\d{1,2}[日号]?|"
     r"定好|决定|方案|项目|上线|截止|DDL|汇报|评审|约定|负责|分工)"
 )
+_QUOTED_SEG_RE = re.compile(r'“[^”]*”|「[^」]*」|"[^"]*"')
+_NEGATED_PREFIX_RE = re.compile(r"(?:不要|别再|别|不再|并不是|并非|不是|没|不)$")
+_NEGATED_TURN_RE = re.compile(
+    r"(?:不过敏|没过敏|不耐受已好|不再忌口|不要叫我|别叫我|别再叫我|"
+    r"不再(?:住|常驻|工作|定居)|并不(?:喜欢|偏爱|常驻|用)|不是(?:住在|常驻|做))"
+)
 
 
 def _now_iso() -> str:
@@ -142,6 +148,17 @@ class SoulEngine:
                     turn_id TEXT PRIMARY KEY,
                     owner_code TEXT NOT NULL DEFAULT 'MOSS',
                     distilled_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS soul_distill_audit (
+                    owner_code TEXT PRIMARY KEY,
+                    scanned_total INTEGER NOT NULL DEFAULT 0,
+                    traits_updated_total INTEGER NOT NULL DEFAULT 0,
+                    episodes_indexed_total INTEGER NOT NULL DEFAULT 0,
+                    skipped_quoted INTEGER NOT NULL DEFAULT 0,
+                    skipped_negated INTEGER NOT NULL DEFAULT 0,
+                    skipped_question INTEGER NOT NULL DEFAULT 0,
+                    skipped_sensitive INTEGER NOT NULL DEFAULT 0,
+                    last_distilled_at TEXT NOT NULL DEFAULT ''
                 );
             """)
             for table, col_def in (
@@ -606,6 +623,10 @@ class SoulEngine:
         scanned = 0
         traits_updated = 0
         episodes_indexed = 0
+        skipped_quoted = 0
+        skipped_negated = 0
+        skipped_question = 0
+        skipped_sensitive = 0
         now = _now_iso()
         _interrogatives = {"什么", "啥", "谁", "哪", "哪儿", "哪里", "哪座", "哪个", "怎么", "怎样", "如何", "为什么", "为啥", "多少", "几"}
 
@@ -625,6 +646,9 @@ class SoulEngine:
                 continue
             scanned += 1
             short_ptr = f"turn:{tid[:8]}"
+            turn_sensitive = (user_text != raw_u) or bool(SAFETY_BYPASS_RE.search(raw_u))
+            if turn_sensitive:
+                skipped_sensitive += 1
 
             is_question = (
                 user_text.strip().endswith(("?", "？"))
@@ -633,46 +657,73 @@ class SoulEngine:
                     user_text.strip(),
                 ))
             )
-            unquoted_user = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"', " ", user_text).strip()
+            if is_question:
+                skipped_question += 1
+            quoted_segs = _QUOTED_SEG_RE.findall(user_text)
+            unquoted_user = _QUOTED_SEG_RE.sub(" ", user_text).strip()
+            if quoted_segs:
+                quoted_blob = " ".join(quoted_segs)
+                if not unquoted_user or any(p.search(quoted_blob) for _, _, p in _DISTILL_RULES) or _EPISODIC_CUE_RE.search(quoted_blob):
+                    skipped_quoted += 1
+            turn_negated = False
+            turn_traits_before = traits_updated
             if not is_question and unquoted_user:
                 for trait_key, cat, pattern in _DISTILL_RULES:
                     m = pattern.search(unquoted_user)
                     if m:
+                        prefix = unquoted_user[max(0, m.start() - 4):m.start()].strip()
+                        if prefix and _NEGATED_PREFIX_RE.search(prefix):
+                            if not turn_negated:
+                                skipped_negated += 1
+                                turn_negated = True
+                            continue
                         val = next((g for g in m.groups() if g and g.strip()), "").strip()
                         if trait_key == "work_city" and ("附近" in val or val in {"公司", "家", "家里", "酒店"}):
                             val = ""
-                        if (
-                            val
-                            and len(val) <= 48
-                            and val not in _interrogatives
-                            and not re.search(r"[？?]|(?:吗|呢|么|多久|多少|为什么)$", val)
-                            and not SAFETY_BYPASS_RE.search(val)
-                        ):
-                            if trait_key == "diet_allergy" and re.search(r"不过敏|没过敏|不耐受已好", unquoted_user):
-                                continue
-                            if trait_key == "diet_avoid" and re.search(r"不再忌口|(?<!不)(?<!别)(?<!没)(?<!非)能吃", unquoted_user):
-                                continue
-                            prev = self.get_profile_trait(trait_key, owner_code=owner)
-                            if prev and prev.get("source") == "user_edit":
-                                continue
-                            if trait_key in MULTI_VALUE_PROFILE_KEYS:
-                                if prev and prev.get("value"):
-                                    parts = [x.strip() for x in re.split(r"[、，,和与/]+", prev["value"]) if x.strip()]
-                                    if val not in parts:
-                                        parts.append(val)
-                                    val = "、".join(parts[:6])
-                            self.upsert_profile(
-                                key=trait_key,
-                                value=val,
-                                category=cat,
-                                confidence=0.84,
-                                salience=1.08,
-                                source="distill",
-                                source_ref=short_ptr,
-                                sync_sag=True,
-                                owner_code=owner,
-                            )
-                            traits_updated += 1
+                        if not val or len(val) > 48:
+                            continue
+                        if "[REDACTED" in val or SAFETY_BYPASS_RE.search(val):
+                            if not turn_sensitive:
+                                skipped_sensitive += 1
+                                turn_sensitive = True
+                            continue
+                        if val in _interrogatives or re.search(r"[？?]|(?:吗|呢|么|多久|多少|为什么)$", val):
+                            skipped_question += 1
+                            continue
+                        if trait_key == "diet_allergy" and re.search(r"不过敏|没过敏|不耐受已好", unquoted_user):
+                            if not turn_negated:
+                                skipped_negated += 1
+                                turn_negated = True
+                            continue
+                        if trait_key == "diet_avoid" and re.search(r"不再忌口|(?<!不)(?<!别)(?<!没)(?<!非)能吃", unquoted_user):
+                            if not turn_negated:
+                                skipped_negated += 1
+                                turn_negated = True
+                            continue
+                        prev = self.get_profile_trait(trait_key, owner_code=owner)
+                        if prev and prev.get("source") == "user_edit":
+                            continue
+                        if trait_key in MULTI_VALUE_PROFILE_KEYS:
+                            if prev and prev.get("value"):
+                                parts = [x.strip() for x in re.split(r"[、，,和与/]+", prev["value"]) if x.strip()]
+                                if val not in parts:
+                                    parts.append(val)
+                                val = "、".join(parts[:6])
+                        self.upsert_profile(
+                            key=trait_key,
+                            value=val,
+                            category=cat,
+                            confidence=0.84,
+                            salience=1.08,
+                            source="distill",
+                            source_ref=short_ptr,
+                            sync_sag=True,
+                            owner_code=owner,
+                        )
+                        traits_updated += 1
+                if traits_updated == turn_traits_before and not turn_negated and _NEGATED_TURN_RE.search(unquoted_user):
+                    skipped_negated += 1
+                    turn_negated = True
 
             # Episodic distillation: log concrete project/plan/decision turns with exact turn back-pointer.
             if (len(unquoted_user) >= 10 and not is_question and _EPISODIC_CUE_RE.search(unquoted_user)
@@ -695,9 +746,91 @@ class SoulEngine:
                     (tid, owner, now),
                 )
 
+        if scanned or skipped_quoted or skipped_negated or skipped_question or skipped_sensitive:
+            with self.db:
+                self.db.execute(
+                    """INSERT INTO soul_distill_audit
+                       (owner_code, scanned_total, traits_updated_total, episodes_indexed_total,
+                        skipped_quoted, skipped_negated, skipped_question, skipped_sensitive, last_distilled_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(owner_code) DO UPDATE SET
+                         scanned_total = soul_distill_audit.scanned_total + excluded.scanned_total,
+                         traits_updated_total = soul_distill_audit.traits_updated_total + excluded.traits_updated_total,
+                         episodes_indexed_total = soul_distill_audit.episodes_indexed_total + excluded.episodes_indexed_total,
+                         skipped_quoted = soul_distill_audit.skipped_quoted + excluded.skipped_quoted,
+                         skipped_negated = soul_distill_audit.skipped_negated + excluded.skipped_negated,
+                         skipped_question = soul_distill_audit.skipped_question + excluded.skipped_question,
+                         skipped_sensitive = soul_distill_audit.skipped_sensitive + excluded.skipped_sensitive,
+                         last_distilled_at = excluded.last_distilled_at""",
+                    (
+                        owner, scanned, traits_updated, episodes_indexed,
+                        skipped_quoted, skipped_negated, skipped_question, skipped_sensitive, now,
+                    ),
+                )
+
         if traits_updated or episodes_indexed:
             self._log(f"Distilled {scanned} turn(s) [{owner}]: +{traits_updated} profile, +{episodes_indexed} episode(s)", level="info")
-        return {"scanned": scanned, "traits_updated": traits_updated, "episodes_indexed": episodes_indexed}
+        return {
+            "scanned": scanned,
+            "traits_updated": traits_updated,
+            "episodes_indexed": episodes_indexed,
+            "skipped_quoted": skipped_quoted,
+            "skipped_negated": skipped_negated,
+            "skipped_question": skipped_question,
+            "skipped_sensitive": skipped_sensitive,
+            "audit": self.audit_snapshot(owner_code=owner),
+        }
+
+    def audit_snapshot(self, *, owner_code: str = "MOSS") -> dict:
+        """Return cumulative anti-miswrite distillation audit summary strictly scoped to owner_code."""
+        owner = self._norm_owner(owner_code)
+        try:
+            row = self.db.execute(
+                """SELECT scanned_total, traits_updated_total, episodes_indexed_total,
+                          skipped_quoted, skipped_negated, skipped_question, skipped_sensitive, last_distilled_at
+                   FROM soul_distill_audit WHERE owner_code=?""",
+                (owner,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if not row:
+            return {
+                "owner_code": owner,
+                "scanned_total": 0,
+                "traits_updated_total": 0,
+                "episodes_indexed_total": 0,
+                "skipped_quoted": 0,
+                "skipped_negated": 0,
+                "skipped_question": 0,
+                "skipped_sensitive": 0,
+                "skipped_quotes": 0,
+                "skipped_negations": 0,
+                "skipped_questions": 0,
+                "skipped_secrets": 0,
+                "last_distilled_at": "",
+                "last_distill_at": "",
+            }
+        q_cnt = int(row[3] or 0)
+        n_cnt = int(row[4] or 0)
+        u_cnt = int(row[5] or 0)
+        s_cnt = int(row[6] or 0)
+        last_ts = str(row[7] or "")
+        return {
+            "owner_code": owner,
+            "scanned_total": int(row[0] or 0),
+            "traits_updated_total": int(row[1] or 0),
+            "episodes_indexed_total": int(row[2] or 0),
+            "skipped_quoted": q_cnt,
+            "skipped_negated": n_cnt,
+            "skipped_question": u_cnt,
+            "skipped_sensitive": s_cnt,
+            "skipped_quotes": q_cnt,
+            "skipped_negations": n_cnt,
+            "skipped_questions": u_cnt,
+            "skipped_secrets": s_cnt,
+            "last_distilled_at": last_ts,
+            "last_distill_at": last_ts,
+        }
 
     def invalidate_episodes_matching(self, keyword_or_text: str, *, owner_code: str = "MOSS") -> int:
         """Delete outdated SAG episode summaries that mention a forgotten or superseded fact."""
@@ -936,6 +1069,7 @@ class SoulEngine:
             "beliefs": beliefs,
             "memories": mems,
             "markdown": self.export_markdown_bundle(owner_code=owner),
+            "audit": self.audit_snapshot(owner_code=owner),
             "stats": {
                 "profile_count": len(profile),
                 "active_beliefs": sum(1 for b in beliefs if b["status"] == "active"),

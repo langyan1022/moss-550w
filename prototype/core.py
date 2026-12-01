@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import errno
@@ -17,6 +18,7 @@ from uuid import UUID, uuid4
 
 from openai import OpenAIError
 
+from cognitive_utils import redact_secrets
 from memory_store import (
     chat_title, find_memory, ignore_personal_memory, install_schema, limits, memories, memory_command,
     normalize_owner_code, now, remove_memory, save_memory,
@@ -26,6 +28,7 @@ from semantic_memory import LocalMemoryIndex
 from personality import DEFAULT_PERSONALITY, PERSONALITIES, personality_list, valid_personality
 from everyday import everyday_reply, readback_source, reading_script, requests_readback
 from assistant_brain import answer as holo_answer, weather_retry_intent
+from brain.engine import sanitize_turn_trace
 from local_overview import LOCAL_CLOCK
 from assistant_notes import NoteStore, parse_bare_note_ordinal, parse_note
 from assistant_timers import TimerStore, parse_timer
@@ -459,6 +462,7 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
         self.media = MediaChat(self.drafts.parent)
         self._slots: dict[str, _RunSlot] = {self.DEFAULT_OWNER: _RunSlot(self.DEFAULT_OWNER)}
         self._ephemeral_turns: dict[str, dict] = {}
+        self._turn_traces: dict[str, deque] = {}
         self.index = LocalMemoryIndex(memory_url, self.db) if memory_url else None
         self._published_index_error = None
         self._indexed_memories = None
@@ -924,6 +928,51 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
             pass
         return owners
 
+    def _trace_ring_entry(self, turn: dict, owner: str) -> dict:
+        trace = sanitize_turn_trace(turn.get("trace"), turn)
+        turn["trace"] = trace
+        return {
+            "turn_id": str(turn.get("id") or ""), "chat_id": str(turn.get("chat_id") or ""), "owner_code": owner,
+            "user_preview": redact_secrets(str(turn.get("user") or "")).replace("\n", " ").strip()[:60],
+            "created_at": str(turn.get("created_at") or ""), "replied_at": str(turn.get("replied_at") or ""),
+            **trace,
+        }
+
+    def _record_turn_trace(self, turn: dict) -> dict:
+        owner = self.normalize_owner(turn.get("owner_code") or (self.chat_owner(turn["chat_id"]) if turn.get("chat_id") else None))
+        entry = self._trace_ring_entry(turn, owner)
+        tid = entry["turn_id"]
+        buf = self._turn_traces.setdefault(owner, deque(maxlen=16))
+        if tid and any(it.get("turn_id") == tid for it in buf):
+            buf = deque((it for it in buf if it.get("turn_id") != tid), maxlen=16)
+            self._turn_traces[owner] = buf
+        buf.append(entry)
+        return turn["trace"]
+
+    def recent_turn_traces(self, owner_code=None, limit: int = 16) -> list[dict]:
+        owner = self.normalize_owner(owner_code)
+        lim = max(1, min(16, int(limit or 16)))
+        buf = self._turn_traces.get(owner)
+        if not buf:
+            with self._db_lock:
+                rows = self.db.execute(
+                    "SELECT t.id, t.chat_id, t.doc FROM turns t JOIN chats c ON c.id = t.chat_id "
+                    "WHERE COALESCE(c.owner_code, 'MOSS')=? AND json_extract(t.doc, '$.status')='replied' "
+                    "ORDER BY t.rowid DESC LIMIT 16",
+                    (owner,),
+                ).fetchall()
+            buf = deque(maxlen=16)
+            for tid, cid, raw_doc in reversed(rows):
+                try:
+                    doc = json.loads(raw_doc)
+                    doc.setdefault("id", tid)
+                    doc.setdefault("chat_id", cid)
+                    buf.append(self._trace_ring_entry(doc, owner))
+                except (TypeError, json.JSONDecodeError):
+                    continue
+            self._turn_traces[owner] = buf
+        return list(reversed(buf))[:lim]
+
     def _update(self, turn, pending=None, **changes):
         updated = {**turn, **changes}
         if updated["status"] not in ACTIVE:
@@ -936,6 +985,8 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
         if updated["id"] in getattr(self, "_ephemeral_turns", ()):
             self._ephemeral_turns[updated["id"]] = updated
             return updated
+        if updated.get("status") == "replied":
+            self._record_turn_trace(updated)
         with self._db_lock, self.db:
             self.db.execute("UPDATE turns SET doc=? WHERE id=?",
                             (json.dumps(updated, ensure_ascii=False), updated["id"]))
@@ -1596,6 +1647,8 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
         return calendar_list_reply(intent, list_events(self.db, intent))
 
     def _insert_turn(self, turn):
+        if turn.get("status") == "replied":
+            self._record_turn_trace(turn)
         with self._db_lock:
             if not self.db.execute("SELECT 1 FROM turns WHERE chat_id=? LIMIT 1", (turn["chat_id"],)).fetchone():
                 title = "便签" if turn.get("source") == "notes" else chat_title(turn["user"])

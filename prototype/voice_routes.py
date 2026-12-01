@@ -8,6 +8,7 @@ from uuid import uuid4
 import aiohttp
 from aiohttp import web
 
+from voice.pronunciation import entry_key, lexicon_stats, load_entries, save_entries
 from voice_output import SPEECH_RATES, SpeechInputError
 
 
@@ -279,6 +280,117 @@ def install_voice_routes(
         except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
             return web.json_response({"error": str(exc) or "本机语音合成超时"}, status=503)
 
+    pronunciation_lock = asyncio.Lock()
+
+    def _is_cs_admin(request) -> bool:
+        ident = request.get("moss_identity")
+        if isinstance(ident, dict) and ident.get("role"):
+            return ident.get("role") == "CS"
+        auth_check = request.app.get("moss_auth_check")
+        if callable(auth_check):
+            ok, resolved = auth_check(request)
+            if not ok:
+                return False
+            return isinstance(resolved, dict) and resolved.get("role") == "CS"
+        return True
+
+    async def list_pronunciations(request):
+        try:
+            def _load():
+                entries = load_entries()
+                return entries, lexicon_stats(entries)
+
+            entries, stats = await asyncio.to_thread(_load)
+            return web.json_response(
+                {"entries": entries, "stats": stats, "can_edit": _is_cs_admin(request)},
+                headers={"Cache-Control": "no-store"},
+            )
+        except (ValueError, OSError) as exc:
+            return web.json_response({"error": str(exc)}, status=500, headers={"Cache-Control": "no-store"})
+
+    async def preview_pronunciation(request):
+        try:
+            body = await read_json_dict(request)
+            text = body.get("text")
+            category = body.get("category", "reply")
+            if category in (None, ""):
+                category = "reply"
+            result = await asyncio.to_thread(speech.preview_pronunciation, text, category)
+            return web.json_response(result, headers={"Cache-Control": "no-store"})
+        except (SpeechInputError, ValueError, UnicodeDecodeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400, headers={"Cache-Control": "no-store"})
+
+    async def mutate_pronunciations(request):
+        if not _is_cs_admin(request):
+            ident = request.get("moss_identity")
+            role = ident.get("role", "C") if isinstance(ident, dict) else "C"
+            return web.json_response(
+                {
+                    "error": "当前为 C 级普通权限，修改发音词典需 CS 管理员授权。",
+                    "required_role": "CS",
+                    "role": role,
+                },
+                status=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            body = await read_json_dict(request)
+            action = str(body.get("action") or "").strip().lower()
+            if action not in ("upsert", "delete"):
+                raise ValueError("action 仅支持 upsert 或 delete。")
+            raw_term = body.get("term")
+            if not isinstance(raw_term, str) or not raw_term.strip():
+                raise ValueError("term 不能为空。")
+            raw_model = body.get("model")
+            model = None if raw_model in (None, "") else raw_model
+            if model is not None and not isinstance(model, str):
+                raise ValueError("model 必须是字符串。")
+            raw_spoken = body.get("spoken")
+            if action == "upsert" and (not isinstance(raw_spoken, str) or not raw_spoken.strip()):
+                raise ValueError("spoken 不能为空。")
+
+            def _apply_mutation():
+                entries = load_entries()
+                target = entry_key(raw_term, model)
+                if action == "upsert":
+                    new_entry = {"term": raw_term.strip(), "spoken": raw_spoken.strip()}
+                    if model is not None:
+                        new_entry["model"] = model
+                    updated = []
+                    replaced = False
+                    for item in entries:
+                        if entry_key(item["term"], item.get("model")) == target:
+                            updated.append(new_entry)
+                            replaced = True
+                        else:
+                            updated.append(item)
+                    if not replaced:
+                        updated.append(new_entry)
+                    saved = save_entries(updated)
+                else:
+                    remaining = [
+                        item for item in entries
+                        if entry_key(item["term"], item.get("model")) != target
+                    ]
+                    if len(remaining) == len(entries):
+                        raise LookupError(f"未找到发音词条：{raw_term.strip()}")
+                    saved = save_entries(remaining)
+                speech.invalidate_pronunciation_cache()
+                return saved, lexicon_stats(saved)
+
+            async with pronunciation_lock:
+                saved, stats = await asyncio.to_thread(_apply_mutation)
+            return web.json_response(
+                {"entries": saved, "stats": stats, "can_edit": True},
+                headers={"Cache-Control": "no-store"},
+            )
+        except LookupError as exc:
+            return web.json_response({"error": str(exc)}, status=404, headers={"Cache-Control": "no-store"})
+        except (ValueError, UnicodeDecodeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400, headers={"Cache-Control": "no-store"})
+        except OSError as exc:
+            return web.json_response({"error": str(exc) or "写入发音词典失败"}, status=500, headers={"Cache-Control": "no-store"})
+
     app.on_shutdown.append(stop_speech)
     app.on_cleanup.append(close_voice)
     app.add_routes([
@@ -293,4 +405,7 @@ def install_voice_routes(
         web.post("/api/speak", speak),
         web.post("/api/speak-batch", speak),
         web.post("/api/prepare-speech", prepare_speech),
+        web.get("/api/voice/pronunciations", list_pronunciations),
+        web.post("/api/voice/pronunciations/preview", preview_pronunciation),
+        web.post("/api/voice/pronunciations", mutate_pronunciations),
     ])

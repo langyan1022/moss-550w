@@ -43,6 +43,7 @@ from brain.weather_flow import (
     weather_result,
     weather_retry_intent,
 )
+from cognitive_utils import redact_secrets
 from colloquial_zh import normalize_colloquial_erhua, normalize_weather_erhua
 from holo_kernel import run_holo
 from local_overview import LOCAL_CLOCK
@@ -50,6 +51,7 @@ from media_chat import NEGATION
 from memory_store import ignore_personal_memory, other_person_query
 from personality import personality_prompt
 from reply_length import reply_length
+from rsi_engine import BRIEF_OVERRIDE_RE, DETAIL_OVERRIDE_RE, _rule_verbosity_polarity
 from weather_forecast import WEATHER_DAYS, forecast_focus
 from weather_location import (
     BROWSER_REFERENCE,
@@ -73,6 +75,110 @@ from weather_location import (
     weather_place_answer,
 )
 from weather_places import known_city
+
+
+def _extract_soul_hits(static_block: str, profile_block: str) -> list[str]:
+    hits: list[str] = []
+    in_beliefs = False
+    for ln in (static_block or "").splitlines():
+        s = ln.strip()
+        if "Soul Beliefs" in s or "长期协作信念" in s:
+            in_beliefs = True
+            continue
+        if s.startswith("【"):
+            in_beliefs = False
+            continue
+        if in_beliefs and s.startswith("- "):
+            clean = redact_secrets(s[2:].strip())[:48]
+            if clean:
+                hits.append(f"belief:{clean}")
+    for ln in (profile_block or "").splitlines():
+        s = ln.strip()
+        if s.startswith("- "):
+            clean = redact_secrets(s[2:].strip())[:48]
+            if clean:
+                hits.append(clean)
+    return hits[:6]
+
+
+_DIRECT_RULE_SOURCES = frozenset({
+    "memory", "smalltalk", "acknowledgement", "notes", "timer", "calendar",
+    "media", "context", "desktop", "readback", "readback_unavailable", "narration", "transport",
+})
+
+
+def sanitize_turn_trace(raw, turn=None) -> dict:
+    """Build or sanitize a lightweight redacted turn.trace dict covering all 5 route types."""
+    t = turn if isinstance(turn, dict) else {}
+    src = raw if isinstance(raw, dict) else {}
+    djob = t.get("delegated_job") or t.get("weather_job")
+    fp = t.get("failover_provider") if isinstance(t.get("failover_provider"), dict) else None
+    route = str(src.get("route") or "").strip()
+    provider = str(src.get("provider") or "").strip()
+    model = str(src.get("model") or "").strip()
+    if not route:
+        if isinstance(djob, dict):
+            route = "delegated"
+            provider = f"delegated:{djob.get('kind') or 'job'}"
+            model = ""
+        elif (
+            t.get("source") in _DIRECT_RULE_SOURCES
+            or t.get("reply_source") == "receipt"
+            or t.get("weather_clarification")
+            or t.get("weather_choices")
+            or t.get("browser_position_available")
+        ):
+            route = "direct_rule"
+            provider = "rule"
+            model = ""
+        elif fp:
+            route = "failover"
+            provider = str(fp.get("to") or t.get("model_id") or "")
+            model = str(fp.get("model") or t.get("model") or "")
+        else:
+            pid = str(t.get("effective_model_id") or t.get("model_id") or "local")
+            route = "local" if pid == "local" else "cloud"
+            provider = pid
+            model = str(t.get("model") or "")
+    ms_val = src.get("reply_ms") if src.get("reply_ms") is not None else t.get("reply_ms")
+    reply_ms = round(float(ms_val), 1) if isinstance(ms_val, (int, float)) and ms_val >= 0 else 0.0
+    raw_tools = src.get("tools") if isinstance(src.get("tools"), list) else (t.get("holo_tools") or [])
+
+    def _clean_rsi(items):
+        out = []
+        for it in (items if isinstance(items, list) else [])[:6]:
+            if isinstance(it, dict):
+                out.append({k: (redact_secrets(str(v))[:60] if isinstance(v, str) else v) for k, v in it.items()})
+            elif it:
+                out.append(redact_secrets(str(it))[:60])
+        return out
+
+    return {
+        "route": route[:24],
+        "provider": redact_secrets(provider)[:40],
+        "model": redact_secrets(model)[:64],
+        "reply_ms": reply_ms,
+        "tools": [redact_secrets(str(x))[:40] for x in dict.fromkeys(raw_tools) if x][:8],
+        "soul_hits": [redact_secrets(str(x))[:48] for x in (src.get("soul_hits") or []) if x][:6],
+        "sag_hits": [redact_secrets(str(x))[:56] for x in (src.get("sag_hits") or []) if x][:6],
+        "rsi_applied": _clean_rsi(src.get("rsi_applied")),
+        "rsi_suppressed": _clean_rsi(src.get("rsi_suppressed")),
+    }
+
+
+def _make_direct_trace(tools: list[str]) -> dict:
+    clean_tools = [redact_secrets(str(t))[:40] for t in dict.fromkeys(tools) if t][:8]
+    return {
+        "route": "direct_rule",
+        "provider": "rule",
+        "model": "",
+        "reply_ms": 0.0,
+        "tools": clean_tools,
+        "soul_hits": [],
+        "sag_hits": [],
+        "rsi_applied": [],
+        "rsi_suppressed": [],
+    }
 
 
 async def answer(
@@ -108,13 +214,16 @@ async def answer(
     location = None
     follow_forecast = False
 
-    def _record_done(*, personal_ctx: bool = False, extra_tokens: dict | None = None):
+    def _record_done(*, personal_ctx: bool = False, extra_tokens: dict | None = None, trace: dict | None = None):
         row = moss._get(turn["id"])
-        patch_d: dict = {"reply_ms": round((monotonic() - turn_started) * 1000, 1)}
+        reply_ms = round((monotonic() - turn_started) * 1000, 1)
+        patch_d: dict = {"reply_ms": reply_ms}
         if extra_tokens and extra_tokens.get("total", 0) > 0:
             patch_d["token_usage"] = dict(extra_tokens)
         if personal_ctx:
             patch_d["_used_personal_context"] = True
+        if isinstance(trace, dict):
+            patch_d["trace"] = sanitize_turn_trace({**trace, "reply_ms": reply_ms}, row)
         return moss._update(row, **patch_d)
 
     def retain_weather_memory(versions, **changes):
@@ -172,7 +281,7 @@ async def answer(
             retry["city"], retry["period"], versions, location=place,
             previous=retry.get("previous"), part_of_day=retry["part_of_day"], focus=retry["focus"],
         )
-        _record_done()
+        _record_done(trace=_make_direct_trace(["get_weather"]))
         return reply_out
 
     plain = unicodedata.normalize("NFKC", text).strip()
@@ -340,7 +449,7 @@ async def answer(
                 focus = previous_weather.get("focus") or []
             part = part_of_day if direct_forecast or matched_pending or choice_matched or part_followup or day_follow else None
             reply_out = await finish_weather(name, period, versions, location=location, previous=lookup_previous, part_of_day=part, focus=focus)
-            _record_done()
+            _record_done(trace=_make_direct_trace(["get_weather"]))
             return reply_out
         if follow_forecast and location and OTHER_REQUEST.search(text):
             required = WEATHER
@@ -476,22 +585,29 @@ async def answer(
 
     if named and not compound_request and (allowed_tools is None or "play_song" in allowed_tools):
         reply_out = await dispatch("play_song", {})
-        _record_done()
+        _record_done(trace=_make_direct_trace(used or ["play_song"]))
         return reply_out
     if required in (CAPABILITIES, CLOCK) and (allowed_tools is None or required["name"] in allowed_tools):
         reply_out = await dispatch(required["name"], {})
-        _record_done()
+        _record_done(trace=_make_direct_trace(used or [required["name"]]))
         return reply_out
     if jev is not None and (allowed_tools is None or "draft_chat_reply" in allowed_tools):
         reply_out = await dispatch("draft_chat_reply", {})
-        _record_done()
+        _record_done(trace=_make_direct_trace(used or ["draft_chat_reply"]))
         return reply_out
 
     is_local_model = moss.model_id == "local"
     playbook_block = ""
+    playbook_ids: list[int] = []
     exemplar_block = ""
+    active_rsi_lessons: list[dict] = []
+    if hasattr(moss.rsi, "list_lessons"):
+        try:
+            active_rsi_lessons = moss.rsi.list_lessons(status="active", limit=16, owner_code=turn_owner)
+        except Exception:
+            active_rsi_lessons = []
     if not literal_repeat and not required:
-        playbook_block, _ = moss.rsi.select_playbook(
+        playbook_block, playbook_ids = moss.rsi.select_playbook(
             text, allow_personal=allow_own_personal, owner_code=turn_owner,
         )
         if allow_own_personal and hasattr(moss.rsi, "select_verified_exemplars"):
@@ -536,6 +652,7 @@ async def answer(
     soul_block = "\n".join(filter(None, (soul_static_block, soul_profile_block)))
 
     sag_auto_block = ""
+    sag_hit_items: list[dict] = []
     if not literal_repeat and not required and not one_action and not FAREWELL_RE.fullmatch(plain) and len(plain) >= 6:
         try:
             if getattr(moss, "sag", None) is not None:
@@ -546,9 +663,11 @@ async def answer(
                     owner_code=turn_owner,
                 )
                 sag_auto_block = sag_res.get("evidence_text") or ""
+                sag_hit_items = list(sag_res.get("items") or [])
         except Exception as exc:
             getattr(moss, "sag", None) and moss.sag._log(f"sag auto_recall failed: {exc}", level="warn")
             sag_auto_block = ""
+            sag_hit_items = []
 
     wm_skill_lines = []
     if compound_request and not literal_repeat:
@@ -640,11 +759,52 @@ async def answer(
     eff_sag = _fit_lines_budget(sag_auto_block, 560 if local_wide_ctx else 280) if (is_local_model and sag_auto_block) else sag_auto_block
     eff_pers = _fit_lines_budget(personality_block, 320 if local_wide_ctx else 220) if (is_local_model and personality_block) else personality_block
     eff_playbook = _fit_lines_budget(playbook_block, 960 if local_wide_ctx else 620) if (is_local_model and playbook_block) else playbook_block
-    if eff_playbook and not turn.get("_scheduled_readonly"):
-        kept_ids = [int(m) for m in re.findall(r"\[L#(\d+)/", eff_playbook)]
-        if kept_ids:
-            moss.rsi.mark_applied(kept_ids, owner_code=turn_owner)
-            moss._update(current(), _rsi_applied_ids=kept_ids)
+    kept_rsi_ids = [int(m) for m in re.findall(r"\[L#(\d+)/", eff_playbook)] if eff_playbook else []
+    if kept_rsi_ids and not turn.get("_scheduled_readonly"):
+        moss.rsi.mark_applied(kept_rsi_ids, owner_code=turn_owner)
+        moss._update(current(), _rsi_applied_ids=kept_rsi_ids)
+    lesson_by_id = {int(it["id"]): it for it in active_rsi_lessons if it.get("id") is not None}
+    rsi_applied_trace: list[dict] = [
+        {
+            "id": lid,
+            "scope": str((lesson_by_id.get(lid) or {}).get("scope") or "fact"),
+            "rule": redact_secrets(str((lesson_by_id.get(lid) or {}).get("rule") or f"L#{lid}"))[:60],
+        }
+        for lid in kept_rsi_ids[:6]
+    ]
+    rsi_suppressed_trace: list[dict] = []
+    kept_set = set(kept_rsi_ids)
+    playbook_set = set(playbook_ids)
+    wants_detail = bool(DETAIL_OVERRIDE_RE.search(str(text or "")))
+    wants_brief = (not wants_detail) and bool(BRIEF_OVERRIDE_RE.search(str(text or "")))
+    for it in active_rsi_lessons:
+        lid = it.get("id")
+        if lid is None or int(lid) in kept_set:
+            continue
+        reason = ""
+        if literal_repeat:
+            reason = "literal_repeat"
+        elif required:
+            continue
+        elif not allow_own_personal and it.get("scope") == "preference":
+            reason = "ignore_personal"
+        else:
+            pol = _rule_verbosity_polarity(str(it.get("rule") or ""))
+            if wants_detail and pol == "brief":
+                reason = "detail_override"
+            elif wants_brief and pol == "detailed":
+                reason = "brief_override"
+            elif int(lid) in playbook_set:
+                reason = "budget_trimmed"
+        if reason:
+            rsi_suppressed_trace.append({
+                "id": int(lid),
+                "scope": str(it.get("scope") or "fact"),
+                "reason": reason,
+                "rule": redact_secrets(str(it.get("rule") or ""))[:60],
+            })
+            if len(rsi_suppressed_trace) >= 6:
+                break
     eff_instructions = _fit_memory_json_budget(instructions, 820 if local_wide_ctx else 460) if (is_local_model and instructions) else instructions
     eff_wm = _fit_lines_budget("\n".join(wm_skill_lines), 520 if local_wide_ctx else 320) if is_local_model else "\n".join(wm_skill_lines)
 
@@ -711,9 +871,13 @@ async def answer(
         except Exception:
             pass
 
+    failover_info: dict | None = None
+
     def on_failover(from_pid, to_pid, to_model, reason):
+        nonlocal failover_info
+        failover_info = {"from": from_pid, "to": to_pid, "model": to_model, "reason": redact_secrets(str(reason or ""))[:120]}
         try:
-            moss._update(current(), failover_provider={"from": from_pid, "to": to_pid, "model": to_model, "reason": reason[:120]})
+            moss._update(current(), failover_provider=dict(failover_info))
         except Exception:
             pass
 
@@ -772,7 +936,50 @@ async def answer(
         (set(used) & _personal_tools)
         or (allow_own_personal and (sag_auto_block or wm_skill_lines or ("用户画像档案" in soul_block) or ("长期协作信念" in soul_block)))
     )
-    row = _record_done(personal_ctx=used_personal, extra_tokens=usage_totals)
+    active_soul_static = eff_soul_static if (is_local_model and not failover_info) else soul_static_block
+    active_soul_profile = eff_soul_profile if (is_local_model and not failover_info) else soul_profile_block
+    soul_hits_trace = _extract_soul_hits(active_soul_static, active_soul_profile) if allow_own_personal else []
+    active_sag_text = eff_sag if (is_local_model and not failover_info) else sag_auto_block
+    sag_hits_trace: list[str] = []
+    if active_sag_text:
+        for it in sag_hit_items:
+            eid = it.get("id")
+            if eid is not None and f"[E#{eid}/" not in active_sag_text:
+                continue
+            label = redact_secrets(f"E#{eid}/{it.get('source') or 'doc'} {str(it.get('title') or '')[:30]}").strip()
+            if label and label not in sag_hits_trace:
+                sag_hits_trace.append(label)
+            if len(sag_hits_trace) >= 6:
+                break
+    traced_tools = [
+        redact_secrets(str(t))[:40]
+        for t in dict.fromkeys([*(str(e.get("name") or "") for e in tool_trace_list if e.get("name")), *used])
+        if t
+    ][:8]
+    if failover_info:
+        trace_route = "failover"
+        trace_provider = str(failover_info.get("to") or moss.model_id)
+        trace_model = str(failover_info.get("model") or moss.model_name)
+    elif is_local_model:
+        trace_route = "local"
+        trace_provider = "local"
+        trace_model = str(moss.model_name or "")
+    else:
+        trace_route = "cloud"
+        trace_provider = str(moss.model_id or "cloud")
+        trace_model = str(moss.model_name or "")
+    turn_trace = {
+        "route": trace_route,
+        "provider": redact_secrets(trace_provider)[:40],
+        "model": redact_secrets(trace_model)[:64],
+        "reply_ms": 0.0,
+        "tools": traced_tools,
+        "soul_hits": soul_hits_trace,
+        "sag_hits": sag_hits_trace,
+        "rsi_applied": rsi_applied_trace,
+        "rsi_suppressed": rsi_suppressed_trace,
+    }
+    row = _record_done(personal_ctx=used_personal, extra_tokens=usage_totals, trace=turn_trace)
     ok_calls: list[str] = []
     seen_traced: set[str] = set()
     for tr in tool_trace_list:

@@ -20,7 +20,8 @@ import wave
 import win32job
 
 from device_status import GIB, memory_sample
-from voice.pronunciation import apply_pronunciations
+from voice import pronunciation as _pronunciation
+from voice.pronunciation import apply_pronunciations, inspect_pronunciations
 from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
 
 SPEECH_RATES = {"reply": 1.15, "media": 1.18, "confirm": 1.10, "notice": 1.08,
@@ -452,13 +453,15 @@ class MossSpeech:
         room_version = f"steps{SPEECH_STEPS}-room1" if room_amount == 100 else f"steps{SPEECH_STEPS}-room-percent{room_amount}"
         version = [models.read_text(encoding="utf-8").strip(), text, room_version, str(SPEECH_RATES["media"])]
         for name in ("clone_omnivoice.py", "reference.wav", "pronunciations.json", "omni_room.py"):
-            version.append(str((self.root / name).stat().st_mtime_ns))
+            path = _pronunciation.LEXICON if name == "pronunciations.json" else self.root / name
+            version.append(str(path.stat().st_mtime_ns))
         digest = hashlib.sha256("\0".join(version).encode("utf-8")).hexdigest()
         return self.announcements / (digest + ".wav")
 
     def _status_voice_stamp(self):
         files = (self.studio / "models/models--k2-fsa--OmniVoice/refs/main",
-                 *(self.root / name for name in STATUS_VOICE_FILES))
+                 *(_pronunciation.LEXICON if name == "pronunciations.json" else self.root / name
+                   for name in STATUS_VOICE_FILES))
         if registration := os.environ.get("MOSS_OMNIVOICE_REGISTRATION"):
             files += (Path(registration),)
         neutral_cuda = self.root / "reference-seeds/neutral-cuda.pt"
@@ -503,20 +506,49 @@ class MossSpeech:
         except (EOFError, wave.Error):
             return False
 
-    def _spoken(self, text, category):
+    def _prepare_spoken_input(self, text, category):
+        if not isinstance(category, str) or category not in SPEECH_RATES:
+            raise SpeechInputError("未知播报语气")
         if not isinstance(text, str) or not text.strip() or len(text) > 220:
             raise SpeechInputError("每次播报需要 1 至 220 个字符")
-        text = text.strip()
+        cleaned = text.strip()
         # Preserve the recorded clips, status cache keys and the number normalizer's
         # complete spans. Explicit user and contextual readings still take priority.
-        if (category, text) in RECORDED_LINES or (
-                category == "reply" and text.startswith(("电量", "系统音量"))
-                and STATUS_REPLY.fullmatch(spoken_numbers(text))):
-            protected = [(0, len(text))]
+        if (category, cleaned) in RECORDED_LINES or (
+                category == "reply" and cleaned.startswith(("电量", "系统音量"))
+                and STATUS_REPLY.fullmatch(spoken_numbers(cleaned))):
+            protected = [(0, len(cleaned))]
         else:
-            protected = [m.span() for m in NUMBER_TOKENS.finditer(text)] if category != "media" else ()
-        text = apply_pronunciations(text, model="omnivoice", dictionary_exclusions=protected)
-        return text if category == "media" else spoken_numbers(text)
+            protected = [m.span() for m in NUMBER_TOKENS.finditer(cleaned)] if category != "media" else ()
+        return cleaned, protected
+
+    def _spoken(self, text, category):
+        cleaned, protected = self._prepare_spoken_input(text, category)
+        spoken = apply_pronunciations(cleaned, model="omnivoice", dictionary_exclusions=protected)
+        return spoken if category == "media" else spoken_numbers(spoken)
+
+    def preview_pronunciation(self, text, category="reply"):
+        """Read-only preview of pronunciation substitution and final OmniVoice text."""
+        cleaned, protected = self._prepare_spoken_input(text, category)
+        report = inspect_pronunciations(cleaned, model="omnivoice", dictionary_exclusions=protected)
+        tts_text = report["spoken"] if category == "media" else spoken_numbers(report["spoken"])
+        return {
+            "original": report["original"],
+            "spoken": report["spoken"],
+            "tts_text": tts_text,
+            "changed": bool(report["changed"] or tts_text != cleaned),
+            "matches": report["matches"],
+            "stats": report["stats"],
+        }
+
+    def invalidate_pronunciation_cache(self):
+        """Clear in-memory spoken WAV cache and refresh voice fingerprint for immediate hot-reload."""
+        with self._lines_lock:
+            cleared = len(self.lines)
+            self.lines.clear()
+        self._status_fingerprint = None
+        self._status_worker_stamp = self._status_voice_stamp()
+        return {"cleared_lines": cleared}
 
     def _cached(self, key):
         status_path, _ = self._status_cache_path(key)

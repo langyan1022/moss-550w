@@ -137,13 +137,18 @@ def install_brain_iot_routes(
             return web.json_response({"error": str(exc)}, status=400)
 
     def _brain_overview_payload(*, is_admin: bool = True, owner_code: str = "MOSS"):
-        diag = moss.self_diagnostics(owner_code=owner_code)
+        norm_own = moss.normalize_owner(owner_code)
+        diag = moss.self_diagnostics(owner_code=norm_own)
+        recent_traces = moss.recent_turn_traces(owner_code=norm_own, limit=16)
+        soul_audit = moss.soul.audit_snapshot(owner_code=norm_own)
         if not is_admin:
             iot_snap = moss.iot.status_snapshot()
             return {
                 "rsi": {"active_count": 0, "retired_count": 0, "episode_count": 0, "dpo_export_count": 0, "lessons": []},
                 "sag": {"event_count": 0, "entity_count": 0, "edge_count": 0},
                 "soul": {"beliefs": 0, "profile": 0},
+                "soul_audit": soul_audit,
+                "recent_traces": recent_traces,
                 "pulse": {"enabled": False, "alerts": []},
                 "world_model": None,
                 "jobs": [],
@@ -163,7 +168,6 @@ def install_brain_iot_routes(
         reply_ms_sum = 0
         reply_ms_cnt = 0
         try:
-            norm_own = moss.normalize_owner(owner_code)
             for (raw_doc,) in moss.db.execute(
                 "SELECT t.doc FROM turns t LEFT JOIN chats c ON c.id = t.chat_id "
                 "WHERE COALESCE(c.owner_code, 'MOSS')=? ORDER BY t.rowid DESC LIMIT 40",
@@ -182,11 +186,14 @@ def install_brain_iot_routes(
                     reply_ms_cnt += 1
         except Exception:
             pass
+        soul_snap = moss.soul.snapshot(owner_code=norm_own)
         return {
             "rsi": moss.rsi.status_snapshot(),
             "sag": moss.sag.status_snapshot(),
-            "soul": moss.soul.snapshot()["stats"],
-            "pulse": moss.pulse.status_snapshot(owner_code=owner_code),
+            "soul": soul_snap["stats"],
+            "soul_audit": soul_snap["audit"],
+            "recent_traces": recent_traces,
+            "pulse": moss.pulse.status_snapshot(owner_code=norm_own),
             "world_model": moss.consolidator.latest_snapshot(),
             "jobs": moss.jobs.list_jobs(),
             "watchers": moss.jobs.list_watchers(),
@@ -401,6 +408,26 @@ def install_brain_iot_routes(
             headers={"Cache-Control": "no-store"},
         )
 
+    async def brain_traces(request):
+        ident = request.get("moss_identity") or {}
+        owner = moss.normalize_owner(ident.get("code") or moss.DEFAULT_OWNER)
+        limit = 16
+        if "limit" in request.query:
+            try:
+                limit = max(1, min(16, int(request.query["limit"])))
+            except ValueError:
+                pass
+        traces = moss.recent_turn_traces(owner_code=owner, limit=limit)
+        return web.json_response(
+            {
+                "owner_code": owner,
+                "traces": traces,
+                "recent_traces": traces,
+                "soul_audit": moss.soul.audit_snapshot(owner_code=owner),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     async def brain_consolidate(request):
         result = await moss.consolidator.run_consolidation_async(trigger="api")
         return web.json_response({"consolidation": result, "overview": _brain_overview_payload()},
@@ -475,15 +502,60 @@ def install_brain_iot_routes(
         return web.json_response({"files": bundle, "combined_markdown": combined}, headers={"Cache-Control": "no-store"})
 
     async def proactive_config(request):
+        ident = request.get("moss_identity") or {}
+        owner = moss.normalize_owner(ident.get("code") or moss.DEFAULT_OWNER)
         try:
             body = await request.json()
             if not isinstance(body, dict):
                 raise ValueError("需要配置对象")
             cfg = moss.pulse.update_config(body)
-            return web.json_response({"config": cfg, "pulse": moss.pulse.status_snapshot()},
+            return web.json_response({"config": cfg, "pulse": moss.pulse.status_snapshot(owner_code=owner)},
                                      headers={"Cache-Control": "no-store"})
         except (ValueError, TypeError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
+
+    async def proactive_digest_flush(request):
+        ident = request.get("moss_identity") or {}
+        owner = moss.normalize_owner(ident.get("code") or moss.DEFAULT_OWNER)
+        try:
+            raw_text = (await request.text()).strip()
+            body = json.loads(raw_text) if raw_text else {}
+            if not isinstance(body, dict):
+                raise ValueError("请求体必须是 JSON 对象。")
+        except (ValueError, UnicodeDecodeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        deliver = bool(body.get("deliver", True))
+        res = moss.pulse.flush_quiet_digest(owner_code=owner, deliver=deliver)
+        return web.json_response(
+            {
+                "flushed_count": res["flushed_count"],
+                "alert": res["alert"],
+                "pulse": moss.pulse.status_snapshot(owner_code=owner),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def proactive_bandit_reset(request):
+        ident = request.get("moss_identity") or {}
+        owner = moss.normalize_owner(ident.get("code") or moss.DEFAULT_OWNER)
+        try:
+            raw_text = (await request.text()).strip()
+            body = json.loads(raw_text) if raw_text else {}
+            if not isinstance(body, dict):
+                raise ValueError("请求体必须是 JSON 对象。")
+        except (ValueError, UnicodeDecodeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        raw_kind = body.get("kind")
+        kind = str(raw_kind).strip() if isinstance(raw_kind, str) and raw_kind.strip() else None
+        reset_count = moss.pulse.reset_bandit(kind=kind)
+        return web.json_response(
+            {
+                "reset_count": reset_count,
+                "kind": kind,
+                "pulse": moss.pulse.status_snapshot(owner_code=owner),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def proactive_briefing(request):
         sample = await device_status.read()
@@ -861,6 +933,7 @@ def install_brain_iot_routes(
         web.post("/api/sag/query", sag_query),
         web.post("/api/sag/invalidate", sag_invalidate),
         web.get("/api/brain/overview", brain_overview),
+        web.get("/api/brain/traces", brain_traces),
         web.post("/api/brain/consolidate", brain_consolidate),
         web.get("/api/soul", soul_snapshot),
         web.post("/api/soul/profile", soul_profile_upsert),
@@ -870,6 +943,8 @@ def install_brain_iot_routes(
         web.post("/api/soul/distill", soul_distill_now),
         web.get("/api/soul/export", soul_export_md),
         web.post("/api/proactive/config", proactive_config),
+        web.post("/api/proactive/digest/flush", proactive_digest_flush),
+        web.post("/api/proactive/bandit/reset", proactive_bandit_reset),
         web.post("/api/proactive/briefing", proactive_briefing),
         web.post(r"/api/proactive/alerts/{alert_id:[0-9]{1,9}}/dismiss", proactive_dismiss),
         web.get("/api/push/vapid-key", push_vapid_key),

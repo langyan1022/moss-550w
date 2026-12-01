@@ -1,4 +1,5 @@
 import { onLocaleChange, t } from './i18n.js';
+import { createVoiceLexiconController } from './voice-lexicon.js';
 
 const base = '/api/console-settings';
 
@@ -516,10 +517,41 @@ function installConsoleSettings() {
     }
   });
 
+  const lexiconCard = get('set-lexicon-card');
+  const voiceLexicon = createVoiceLexiconController({
+    dom: {
+      card: lexiconCard,
+      refreshBtn: get('set-lexicon-refresh'),
+      statWords: get('set-lexicon-stat-words'),
+      statIdioms: get('set-lexicon-stat-idioms'),
+      statContext: get('set-lexicon-stat-context'),
+      statUser: get('set-lexicon-stat-user'),
+      previewForm: get('set-lexicon-preview-form'),
+      previewInput: get('set-lexicon-preview-input'),
+      previewBtn: get('set-lexicon-preview-btn'),
+      speakBtn: get('set-lexicon-speak-btn'),
+      samplesWrap: get('set-lexicon-samples'),
+      trackEl: get('set-lexicon-track'),
+      ttsOutEl: get('set-lexicon-tts-out'),
+      statusEl: get('set-lexicon-status'),
+      overrideForm: get('set-lexicon-form'),
+      termInput: get('set-lexicon-term'),
+      spokenInput: get('set-lexicon-spoken'),
+      modelSelect: get('set-lexicon-model'),
+      saveBtn: get('set-lexicon-save-btn'),
+      cancelBtn: get('set-lexicon-cancel-btn'),
+      listEl: get('set-lexicon-list'),
+    },
+    requestJson: (url, body, signal) => requestApi(url, body, signal),
+    isLive: () => !demo && document.body.dataset.backend !== 'simulated',
+    isAdmin: canAccess,
+  });
+
   function syncVisibility() {
     const showProvider = visible(providerSection);
     const showLibrary = visible(librarySection);
     const showOnlineMusic = Boolean(omSection && visible(omSection));
+    const showLexicon = Boolean(lexiconCard && dialog.open && !lexiconCard.closest('[hidden]') && !document.hidden);
     if (!dialog.open) {
       apiKey.value = '';
       providerDirty = false;
@@ -530,11 +562,13 @@ function installConsoleSettings() {
       omDirty = false;
       omLoaded = false;
       syncSecretBadges();
+      voiceLexicon.stopAudio();
     }
     if (showProvider && !providersLoaded && !providerDirty) void loadProviders();
     if (showProvider && !cascadeLoaded) void syncCascade();
     if (showLibrary && !libraryShown) void loadLibrary();
     if (showOnlineMusic && !omLoaded && !omDirty) void loadOnlineMusic();
+    voiceLexicon.syncVisibility(showLexicon);
     if (!showLibrary || !canAccess()) {
       clearTimeout(scanPoll);
       libraryRead?.abort();
@@ -553,6 +587,11 @@ function installConsoleSettings() {
   librarySection.addEventListener('toggle', syncVisibility);
   omSection?.addEventListener('toggle', syncVisibility);
   window.addEventListener('moss-settings-tab', syncVisibility);
+  window.addEventListener('moss-auth-switched', () => {
+    voiceLexicon.resetCache();
+    syncVisibility();
+  });
+  window.addEventListener('pagehide', () => voiceLexicon.stopAudio());
   document.addEventListener('visibilitychange', syncVisibility);
   onLocaleChange(() => {
     for (const [node, value] of statusText) {
@@ -563,6 +602,7 @@ function installConsoleSettings() {
     syncSecretBadges();
     updateAvailability();
     renderLibrary();
+    voiceLexicon.refreshI18n();
   });
   syncVisibility();
 }
