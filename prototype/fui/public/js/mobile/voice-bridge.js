@@ -39,6 +39,7 @@ export function createMobileVoiceBridge({
   onSendText,
   onFlashError,
   onAuthRequired,
+  onCaptionState,
 }) {
   let ttsOn = (() => { try { return localStorage.getItem('moss-mobile.tts') === '1'; } catch { return false; } })();
   if (ttsBtn) {
@@ -71,6 +72,10 @@ export function createMobileVoiceBridge({
   let liveVoiceSeq = 1;
   let micLockRelease = null;
 
+  function emitCaptionInactive() {
+    onCaptionState?.({ active: false, text: '', index: 0, total: 0, progress: 0 });
+  }
+
   function stopSpeakAudio() {
     if (activeSpeakAbort) {
       activeSpeakAbort.abort();
@@ -84,6 +89,7 @@ export function createMobileVoiceBridge({
       URL.revokeObjectURL(activeSpeakUrl);
       activeSpeakUrl = '';
     }
+    emitCaptionInactive();
   }
 
   function splitSpeakSegments(text) {
@@ -114,27 +120,61 @@ export function createMobileVoiceBridge({
     return segs.filter(Boolean);
   }
 
-  async function playSpeakBlob(blob, signal) {
+  async function playSpeakBlob(blob, signal, meta = {}) {
     if (signal.aborted || !blob || !blob.size) return;
     const url = URL.createObjectURL(blob);
     const player = new Audio(url);
     activeSpeakAudio = player;
     activeSpeakUrl = url;
+    const capText = String(meta.text || '').trim();
+    const capTotal = Math.max(1, Number(meta.total) || 1);
+    const capIndex = Math.min(capTotal, Math.max(1, Number(meta.index) || 1));
+    const emitCaption = (progress) => {
+      if (signal.aborted || activeSpeakAudio !== player) return;
+      onCaptionState?.({
+        active: true,
+        text: capText,
+        index: capIndex,
+        total: capTotal,
+        progress: Math.max(0, Math.min(1, Number(progress) || 0)),
+      });
+    };
     await new Promise((resolve) => {
+      let finished = false;
       const finish = () => {
+        if (finished) return;
+        finished = true;
         signal.removeEventListener('abort', onAbort);
+        player.removeEventListener('timeupdate', onTimeUpdate);
+        player.removeEventListener('loadedmetadata', onMeta);
+        player.removeEventListener('ended', onEnded);
+        player.removeEventListener('error', finish);
         URL.revokeObjectURL(url);
         if (activeSpeakUrl === url) activeSpeakUrl = '';
         if (activeSpeakAudio === player) activeSpeakAudio = null;
         resolve();
+      };
+      const onTimeUpdate = () => {
+        const dur = Number(player.duration);
+        const cur = Number(player.currentTime) || 0;
+        const pct = Number.isFinite(dur) && dur > 0 ? cur / dur : 0;
+        emitCaption(pct);
+      };
+      const onMeta = () => emitCaption(0);
+      const onEnded = () => {
+        emitCaption(1);
+        finish();
       };
       const onAbort = () => {
         try { player.pause(); } catch { /* ignore */ }
         finish();
       };
       signal.addEventListener('abort', onAbort, { once: true });
-      player.addEventListener('ended', finish, { once: true });
+      player.addEventListener('timeupdate', onTimeUpdate);
+      player.addEventListener('loadedmetadata', onMeta, { once: true });
+      player.addEventListener('ended', onEnded, { once: true });
       player.addEventListener('error', finish, { once: true });
+      emitCaption(0);
       player.play().catch(finish);
     });
   }
@@ -145,7 +185,10 @@ export function createMobileVoiceBridge({
     const aborter = new AbortController();
     activeSpeakAbort = aborter;
     const segs = splitSpeakSegments(text);
-    if (!segs.length) return;
+    if (!segs.length) {
+      if (activeSpeakAbort === aborter) activeSpeakAbort = null;
+      return;
+    }
     try {
       for (let i = 0; i < segs.length; i += 2) {
         if (aborter.signal.aborted) break;
@@ -162,13 +205,14 @@ export function createMobileVoiceBridge({
             const b0 = form.get('0');
             const b1 = form.get('1');
             if (b0 instanceof Blob && b1 instanceof Blob && b0.size > 44 && b1.size > 44) {
-              await playSpeakBlob(b0, aborter.signal);
-              await playSpeakBlob(b1, aborter.signal);
+              await playSpeakBlob(b0, aborter.signal, { text: pair[0], index: i + 1, total: segs.length });
+              await playSpeakBlob(b1, aborter.signal, { text: pair[1], index: i + 2, total: segs.length });
               continue;
             }
           }
         }
-        for (const seg of pair) {
+        for (let j = 0; j < pair.length; j++) {
+          const seg = pair[j];
           if (aborter.signal.aborted) break;
           const resp = await fetch('/api/speak', {
             method: 'POST',
@@ -177,11 +221,14 @@ export function createMobileVoiceBridge({
             body: JSON.stringify({ text: seg, category: 'reply', room_amount: 100 }),
           });
           if (!resp.ok) break;
-          await playSpeakBlob(await resp.blob(), aborter.signal);
+          await playSpeakBlob(await resp.blob(), aborter.signal, { text: seg, index: i + j + 1, total: segs.length });
         }
       }
     } catch { /* ignore */ } finally {
-      if (activeSpeakAbort === aborter) activeSpeakAbort = null;
+      if (activeSpeakAbort === aborter) {
+        activeSpeakAbort = null;
+        emitCaptionInactive();
+      }
     }
   }
 

@@ -30,6 +30,7 @@ import { createVoiceEngine } from './voice.js';
 import '/static/agent-transport.js';
 
 let lastSleepTurnId = '';
+let modeArmedSleep = false;
 let lastNotifiedTurnId = '';
 let pendingDelegated = new Set();
 const weatherSubmissions = createWeatherSubmissions();
@@ -182,7 +183,11 @@ const tacticalModes = createTacticalModeController({
   getMode: () => api.getMode(),
   isAdmin: () => Boolean(authPrefs?.isAdmin()),
   onSelectPersonality: (id) => void api.postAction('select-personality', { id }).catch(() => {}),
-  onSetSleepTimer: (minutes) => hudPopups.setSleepTimer(minutes),
+  onSetSleepTimer: (minutes) => {
+    const mins = Number(minutes) || 0;
+    if (mins > 0) { modeArmedSleep = true; hudPopups.setSleepTimer(mins); }
+    else if (modeArmedSleep) { modeArmedSleep = false; hudPopups.setSleepTimer(0); }
+  },
   onRefreshBrain: () => void brainDeck.refresh(),
   onAddLog: (entry) => telemetry.addLog(entry),
   onError: reportFailure,
@@ -239,7 +244,7 @@ const cmdkPalette = createCmdkPaletteController({
   onOpenModal: (name, opts) => modals.open(name, opts),
   onSwitchAuth: () => authPrefs?.openGate({ switchMode: true }),
   onSendPrompt: (prompt) => { commsDrawer?.open(); void dialogue.fillComposer(prompt, { submit: true }); },
-  onSetSleepTimer: (minutes) => hudPopups.setSleepTimer(minutes),
+  onSetSleepTimer: (minutes) => { modeArmedSleep = false; hudPopups.setSleepTimer(minutes); },
   onOpenBrain: () => brainStripBtn?.click(),
 });
 
@@ -422,6 +427,7 @@ const api = createMossApi({
     const newestTurn = (state.turns || []).at(-1);
     if (newestTurn?.sleep_timer && newestTurn.id !== lastSleepTurnId) {
       lastSleepTurnId = newestTurn.id;
+      modeArmedSleep = false;
       hudPopups.setSleepTimer(newestTurn.sleep_timer.minutes);
     }
     if (newestTurn?.status === 'replied' && newestTurn.id !== lastNotifiedTurnId) {
@@ -568,6 +574,8 @@ const hudPopups = createHudPopupsController({
   onMediaEvent(payload) {
     if (api.getMode() === 'live') return api.postAction('media-event', payload).catch(reportFailure);
   },
+  onMediaLyricSync: (meta) => stage.setMusicLyric(meta),
+  onManualSleepTimer: () => { modeArmedSleep = false; },
   onTransportResult: (payload) => api.postAction('transport-result', payload).catch(reportFailure),
   onApprove: (turnId) => api.postAction('approve', { turn_id: turnId }),
   onCancel: (turnId) => api.postAction('cancel', { turn_id: turnId }),
@@ -647,8 +655,8 @@ const voiceOutput = createVoiceEngine({
     stage.pushAudioFrame('speaking', frame);
     if (frame?.rms != null) benben?.setAudioLevel(frame.rms * 3.0);
   },
-  onCaption(text) {
-    stage.setCaption(text);
+  onCaptionMeta(meta) {
+    stage.setCaption(meta);
   },
   onTranscribed(text) {
     void dialogue.submitText(text, { spoken: true });

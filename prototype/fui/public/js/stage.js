@@ -10,6 +10,7 @@
  *  - Audio element FFT tap bridge for contextual HUD media playback
  */
 import { createOrbit, drawOrbit, drawSpectrum, toBands } from '../vendor/fui-audio.js';
+import { escapeHtml } from './hud/utils.js';
 import { t } from './i18n.js';
 
 export const CAMERAS = [
@@ -621,11 +622,130 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     } catch { /* element already connected or unsupported */ }
   }
 
-  function setCaption(text) {
+  let activeVoxCaption = null;
+  let activeMusicLyric = null;
+  let lastCaptionKey = '';
+
+  function renderStageCaption() {
     if (!captionEl) return;
-    const clean = (text || '').trim();
-    captionEl.hidden = !clean;
-    if (captionEl.textContent !== clean) captionEl.textContent = clean;
+    if (activeVoxCaption) {
+      const { text, progress, displayIdx, cueCount, category } = activeVoxCaption;
+      const badge = `[VOX · ${String(displayIdx).padStart(2, '0')}/${String(cueCount).padStart(2, '0')}]`;
+      const chars = Array.from(text);
+      const splitAt = Math.min(chars.length, Math.max(0, Math.round(chars.length * progress)));
+      const readPart = chars.slice(0, splitAt).join('');
+      const unreadPart = chars.slice(splitAt).join('');
+      const pct = `${(progress * 100).toFixed(1)}%`;
+      const key = `vox\0${badge}\0${text}\0${category}`;
+      captionEl.hidden = false;
+      captionEl.dataset.captionMode = 'vox';
+      captionEl.dataset.state = category === 'alert' ? 'warn' : 'data';
+      captionEl.setAttribute('aria-label', t('stage.caption_vox'));
+      if (lastCaptionKey === key) {
+        const readEl = captionEl.querySelector('.moss-caption__read');
+        const unreadEl = captionEl.querySelector('.moss-caption__unread');
+        const barEl = captionEl.querySelector('.moss-caption__bar');
+        if (readEl && unreadEl && barEl) {
+          if (readEl.textContent !== readPart) readEl.textContent = readPart;
+          if (unreadEl.textContent !== unreadPart) unreadEl.textContent = unreadPart;
+          barEl.style.width = pct;
+          return;
+        }
+      }
+      lastCaptionKey = key;
+      captionEl.innerHTML = `<span class="moss-caption__row">`
+        + `<span class="moss-caption__badge fui-num">${escapeHtml(badge)}</span>`
+        + `<span class="moss-caption__text">`
+        + `<span class="moss-caption__read">${escapeHtml(readPart)}</span>`
+        + `<span class="moss-caption__unread">${escapeHtml(unreadPart)}</span>`
+        + `</span>`
+        + `</span>`
+        + `<span class="moss-caption__rail" aria-hidden="true"><span class="moss-caption__bar" style="width: ${pct}"></span></span>`;
+      return;
+    }
+    if (activeMusicLyric?.active) {
+      const { title, artist, line, nextLine, progress } = activeMusicLyric;
+      const pct = `${(progress * 100).toFixed(1)}%`;
+      const key = `aud\0${title}\0${artist}\0${line}\0${nextLine}`;
+      captionEl.hidden = false;
+      captionEl.dataset.captionMode = 'aud';
+      captionEl.dataset.state = 'ok';
+      captionEl.setAttribute('aria-label', t('stage.caption_aud'));
+      if (lastCaptionKey === key) {
+        const barEl = captionEl.querySelector('.moss-caption__bar');
+        if (barEl) {
+          barEl.style.width = pct;
+          return;
+        }
+      }
+      lastCaptionKey = key;
+      const bodyHtml = line
+        ? `${title ? `<span class="moss-caption__track">${escapeHtml(title)}</span>` : ''}`
+          + `<span class="moss-caption__lyric-cur">${escapeHtml(line)}</span>`
+          + `${nextLine ? `<span class="moss-caption__lyric-nxt">${escapeHtml(nextLine)}</span>` : ''}`
+        : `<span class="moss-caption__lyric-cur">${escapeHtml(artist ? `${title} · ${artist}` : title)}</span>`;
+      captionEl.innerHTML = `<span class="moss-caption__row">`
+        + `<span class="moss-caption__badge fui-num">[AUD · NOW PLAYING]</span>`
+        + `${bodyHtml}`
+        + `</span>`
+        + `<span class="moss-caption__rail" aria-hidden="true"><span class="moss-caption__bar" style="width: ${pct}"></span></span>`;
+      return;
+    }
+    if (!captionEl.hidden || lastCaptionKey) {
+      captionEl.hidden = true;
+      delete captionEl.dataset.captionMode;
+      delete captionEl.dataset.state;
+      captionEl.replaceChildren();
+      lastCaptionKey = '';
+    }
+  }
+
+  function setCaption(input) {
+    if (!captionEl) return;
+    if (input && typeof input === 'object') {
+      const clean = String(input.text ?? '').trim();
+      if (!clean) {
+        activeVoxCaption = null;
+      } else {
+        const rawCount = Number(input.cueCount);
+        const cueCount = Number.isFinite(rawCount) && rawCount > 0 ? Math.round(rawCount) : 1;
+        const rawIdx = Number(input.cueIndex);
+        const displayIdx = Number.isFinite(rawIdx) ? Math.min(cueCount, Math.max(1, Math.floor(rawIdx) + 1)) : 1;
+        const rawProg = Number(input.progress);
+        const progress = Number.isFinite(rawProg) ? Math.min(1, Math.max(0, rawProg)) : 1;
+        activeVoxCaption = {
+          text: clean,
+          progress,
+          displayIdx,
+          cueCount,
+          category: String(input.category || 'reply'),
+        };
+      }
+    } else {
+      const clean = String(input || '').trim();
+      activeVoxCaption = clean
+        ? { text: clean, progress: 1, displayIdx: 1, cueCount: 1, category: 'reply' }
+        : null;
+    }
+    renderStageCaption();
+  }
+
+  function setMusicLyric(meta) {
+    if (!captionEl) return;
+    if (!meta || typeof meta !== 'object' || !meta.active) {
+      activeMusicLyric = null;
+    } else {
+      const title = String(meta.title || '').trim();
+      const artist = String(meta.artist || '').trim();
+      const line = String(meta.line || '').trim();
+      const nextLine = String(meta.nextLine || '').trim();
+      const rawProg = Number(meta.progress);
+      const progress = Number.isFinite(rawProg) ? Math.min(1, Math.max(0, rawProg)) : 0;
+      activeMusicLyric = (title || line)
+        ? { active: true, title, artist, line, nextLine, progress }
+        : null;
+    }
+    renderStageCaption();
   }
 
   function setFrozen(next) {
@@ -680,6 +800,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     attachMediaElement,
     stopMediaTap,
     setCaption,
+    setMusicLyric,
     setFrozen,
     setAudioStyle,
     getAudioStyle,
@@ -724,6 +845,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     refreshI18n() {
       updatePhase(currentPhase);
       updateOrbitLabel();
+      renderStageCaption();
       if (tagSceneChipEl) tagSceneChipEl.textContent = t(standbyNotice?.hidden === false ? 'tag.paused' : 'tag.active');
     },
   };

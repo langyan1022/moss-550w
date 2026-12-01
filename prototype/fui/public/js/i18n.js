@@ -758,6 +758,10 @@ export const MESSAGES = {
     'cmdk.models_cs_only': 'Model switching requires CS Admin clearance.',
     'cmdk.chats_empty': 'No recent sessions available.',
     'cmdk.new_chat': 'Start a new MOSS conversation',
+    'cmdk.c_briefing_label': 'Today weather & outfit brief',
+    'cmdk.c_headlines_label': 'Today hot headlines brief',
+    'stage.caption_vox': 'MOSS voice caption',
+    'stage.caption_aud': 'Stage synced music lyrics',
   },
   'zh-CN': {
     'app.title': '550W · MOSS 战术控制台',
@@ -1491,6 +1495,10 @@ export const MESSAGES = {
     'cmdk.models_cs_only': '模型引擎切换仅 CS 管理员可用。',
     'cmdk.chats_empty': '暂无可切换的历史会话。',
     'cmdk.new_chat': '新建空白对话会话',
+    'cmdk.c_briefing_label': '今日天气与穿衣建议',
+    'cmdk.c_headlines_label': '今日热点新闻速览',
+    'stage.caption_vox': 'MOSS 语音实时字幕',
+    'stage.caption_aud': '舞台同步歌词播报',
   },
 };
 

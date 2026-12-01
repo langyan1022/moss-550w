@@ -10,6 +10,8 @@ export function createMediaPlayerView({
   stage,
   layerEl,
   onMediaEvent,
+  onMediaLyricSync,
+  onManualSleepTimer,
   getLatestState,
   onSelectQueueItem,
   onRenderOpenCards,
@@ -29,6 +31,25 @@ export function createMediaPlayerView({
   let simAudioPlaying = false;
   let simAudioPos = 0;
   let simAudioDuration = 228;
+  let lastLyricSyncSig = '';
+
+  function emitLyricSync(payload) {
+    if (!onMediaLyricSync) return;
+    const normalized = payload?.active ? {
+      active: true,
+      title: String(payload.title || '').trim(),
+      artist: String(payload.artist || '').trim(),
+      line: String(payload.line || '').trim(),
+      nextLine: String(payload.nextLine || '').trim(),
+      progress: Number.isFinite(Number(payload.progress)) ? Math.min(1, Math.max(0, Number(payload.progress))) : 0,
+    } : { active: false, title: '', artist: '', line: '', nextLine: '', progress: 0 };
+    const sig = normalized.active
+      ? `${normalized.title}\0${normalized.artist}\0${normalized.line}\0${normalized.nextLine}\0${Math.round(normalized.progress * 200)}`
+      : 'inactive';
+    if (sig === lastLyricSyncSig) return;
+    lastLyricSyncSig = sig;
+    onMediaLyricSync(normalized);
+  }
 
   const simAudioOrbit = createOrbit(24);
   const simAudioHist = new Float32Array(192);
@@ -111,6 +132,7 @@ export function createMediaPlayerView({
     simAudioTimer = 0;
     simAudioPlaying = false;
     stage?.pushAudioFrame?.('standby', null);
+    emitLyricSync({ active: false });
   }
 
   function startSimAudio(track, onTick) {
@@ -160,6 +182,7 @@ export function createMediaPlayerView({
     activeMediaIdentity = null;
     repaintIdlePlayer = null;
     stage?.stopMediaTap?.();
+    emitLyricSync({ active: false });
   }
 
   function drawPlayerViz(canvas, bands, hist, orbitState, { playing = false, dt = 0.032 } = {}) {
@@ -335,7 +358,30 @@ export function createMediaPlayerView({
       const vizCanvas = deck.querySelector('[data-media-viz]');
 
       let lrcLines = [];
+      let currentLrcLine = '';
+      let currentLrcNext = '';
       let isFavorited = false;
+      const trackTitle = selected.title || m.title || '';
+      const trackArtist = selected.artist || selected.source_label || '';
+      const pushTrackLyric = (active) => {
+        if (isVideo) return;
+        if (!active || el.paused || el.ended || !el.isConnected) {
+          if (activeMediaEl === el || !activeMediaEl) emitLyricSync({ active: false });
+          return;
+        }
+        const hasElDur = Number.isFinite(el.duration) && el.duration > 0;
+        const dur = hasElDur ? el.duration : (!isLive && fallbackDur > 0 ? fallbackDur : 0);
+        const cur = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+        const progress = isLive ? 1 : (dur > 0 ? Math.min(1, Math.max(0, cur / dur)) : 0);
+        emitLyricSync({
+          active: true,
+          title: trackTitle,
+          artist: trackArtist,
+          line: currentLrcLine,
+          nextLine: currentLrcNext,
+          progress,
+        });
+      };
       const syncLyrics = (sec) => {
         if (!lyricsBox || !lrcLines.length) return;
         let idx = -1;
@@ -344,8 +390,11 @@ export function createMediaPlayerView({
           else break;
         }
         if (idx < 0) idx = 0;
-        if (lrcCurEl) lrcCurEl.textContent = lrcLines[idx]?.text || '';
-        if (lrcNxtEl) lrcNxtEl.textContent = lrcLines[idx + 1]?.text || '';
+        currentLrcLine = lrcLines[idx]?.text || '';
+        currentLrcNext = lrcLines[idx + 1]?.text || '';
+        if (lrcCurEl) lrcCurEl.textContent = currentLrcLine;
+        if (lrcNxtEl) lrcNxtEl.textContent = currentLrcNext;
+        if (playing) pushTrackLyric(true);
       };
 
       if (!isVideo && selected.media_id && !card.local) {
@@ -364,8 +413,11 @@ export function createMediaPlayerView({
                 lrcLines = d.lines;
                 lyricsBox.hidden = false;
                 if (d.synced === false) {
-                  if (lrcCurEl) lrcCurEl.textContent = lrcLines[0]?.text || '';
-                  if (lrcNxtEl) lrcNxtEl.textContent = lrcLines[1]?.text || '';
+                  currentLrcLine = lrcLines[0]?.text || '';
+                  currentLrcNext = lrcLines[1]?.text || '';
+                  if (lrcCurEl) lrcCurEl.textContent = currentLrcLine;
+                  if (lrcNxtEl) lrcNxtEl.textContent = currentLrcNext;
+                  if (playing) pushTrackLyric(true);
                 } else {
                   syncLyrics(el.currentTime || 0);
                 }
@@ -413,7 +465,9 @@ export function createMediaPlayerView({
       sleepBtn?.addEventListener('click', () => {
         const curRem = sleepTimerEnd ? Math.ceil((sleepTimerEnd - Date.now()) / 60000) : 0;
         const nextIdx = SLEEP_STEPS.findIndex((min) => min > curRem);
-        armSleepTimer(nextIdx >= 0 ? SLEEP_STEPS[nextIdx] : 0);
+        const nextMin = nextIdx >= 0 ? SLEEP_STEPS[nextIdx] : 0;
+        onManualSleepTimer?.(nextMin);
+        armSleepTimer(nextMin);
       });
 
       let navMode = 'playlists';
@@ -543,6 +597,7 @@ export function createMediaPlayerView({
         if (hasClip && !el.paused && el.currentTime >= clipEnd) el.pause();
         syncProgress();
         if (lrcLines.length) syncLyrics(el.currentTime);
+        if (playing) pushTrackLyric(true);
       });
       el.addEventListener('volumechange', syncVolume);
       el.addEventListener('play', () => {
@@ -569,6 +624,7 @@ export function createMediaPlayerView({
           pingScrobble(false);
         }
         window.dispatchEvent(new CustomEvent('moss-media-start', { detail: { turnId: card.turn?.id, title: selected.title, element: el } }));
+        pushTrackLyric(true);
       });
       const onStop = () => {
         playing = false;
@@ -577,6 +633,7 @@ export function createMediaPlayerView({
         if (miniPlayBtn) miniPlayBtn.textContent = t('hud.play');
         if (badgeEl) { badgeEl.dataset.state = isVideo ? 'data' : 'ok'; badgeEl.classList.remove('fui-badge--solid'); }
         if (activeMediaEl === el) stage?.stopMediaTap?.();
+        pushTrackLyric(false);
         paintIdleViz();
       };
       el.addEventListener('pause', onStop);
@@ -770,6 +827,16 @@ export function createMediaPlayerView({
           startSimAudio(selected, (pos, total, freq) => {
             if (timeEl) timeEl.textContent = `${formatMmSs(pos)} / ${formatMmSs(total)}`;
             if (barEl) barEl.style.setProperty('--fui-value', Math.min(1, pos / total).toFixed(3));
+            if (kind !== 'video') {
+              emitLyricSync({
+                active: true,
+                title: selected.title || m.title || '',
+                artist: selected.artist || '550W MEDIA ARCHIVE',
+                line: '',
+                nextLine: '',
+                progress: total > 0 ? pos / total : 0,
+              });
+            }
             let acc = 0;
             for (let i = 0; i < simBands.length; i++) {
               simBands[i] = Math.min(1, (freq[i * 3 + 2] || 40) / 255);

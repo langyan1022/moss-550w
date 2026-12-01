@@ -245,6 +245,55 @@
     .m-media__meta { flex: 1 1 auto; min-width: 0; overflow: hidden; }
     .m-media__title { display: block; font-size: 0.84rem; color: var(--fui-text-hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .m-media__artist { display: block; font-size: 0.72rem; color: var(--fui-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .m-vox-caption {
+      display: grid;
+      gap: 5px;
+      padding: 6px 10px;
+      border: 1px solid var(--fui-line-2);
+      border-left: 3px solid var(--fui-data);
+      border-radius: var(--fui-radius);
+      background: var(--fui-surface-1);
+      min-width: 0;
+    }
+    .m-vox-caption[hidden] { display: none; }
+    .m-vox-caption__row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .m-vox-caption__badge { flex: none; }
+    .m-vox-caption__text {
+      flex: 1 1 auto;
+      min-width: 0;
+      font-size: var(--fui-text-label);
+      line-height: 1.35;
+      color: var(--fui-text-hi);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    .m-vox-caption__skip {
+      flex: none;
+      min-height: 28px;
+      padding: 2px 8px;
+      font-size: var(--fui-text-label);
+      white-space: nowrap;
+    }
+    .m-vox-caption__track {
+      height: 1px;
+      width: 100%;
+      background: var(--fui-line-1);
+      overflow: hidden;
+    }
+    .m-vox-caption__fill {
+      height: 100%;
+      width: 0%;
+      background: var(--fui-data);
+      transition: width var(--fui-dur-fast) linear;
+    }
     .m-quick {
       display: grid;
       grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -492,6 +541,8 @@
       <div class="m-media__queue" id="m-media-queue" hidden></div>
       <audio id="m-audio" hidden></audio>
     </section>
+
+    <section class="m-vox-caption" id="m-vox-caption" aria-label="语音播报字幕" aria-live="polite" hidden></section>
 
     <section class="m-quick" id="m-quick-bar" aria-label="快捷指令">
       <button class="fui-key" type="button" data-quick="请给我一份当前时刻的态势简报" data-role-quick="1" data-cs-label="态势简报" data-cs-quick="请给我一份当前时刻的态势简报" data-c-label="今日天气" data-c-quick="查一下今天的天气和穿衣建议">态势简报</button>

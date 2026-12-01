@@ -79,7 +79,7 @@ export function createTacticalModeController({
     try { localStorage.setItem(TACTICAL_MODE_KEY, meta.id); } catch { /* ignore */ }
     if (getMode?.() !== 'live') {
       onSelectPersonality?.(meta.personality);
-      if (meta.sleep_timer_min > 0) onSetSleepTimer?.(meta.sleep_timer_min);
+      onSetSleepTimer?.(meta.sleep_timer_min || 0);
       onAddLog?.({ time: Date.now(), source: 'MODE', text: t('tactical.switched', { mode: meta.code }), level: 'ok' });
       return;
     }
@@ -93,7 +93,7 @@ export function createTacticalModeController({
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       if (Array.isArray(data.modes)) backendModes = data.modes;
       render(data.mode || meta.id);
-      if (data?.applied?.sleep_timer_min > 0) onSetSleepTimer?.(data.applied.sleep_timer_min);
+      onSetSleepTimer?.(Number(data?.applied?.sleep_timer_min || 0));
       onAddLog?.({ time: Date.now(), source: 'MODE', text: t('tactical.switched', { mode: meta.code }), level: 'ok' });
       if (isAdmin?.()) onRefreshBrain?.();
     } catch (error) {
@@ -382,7 +382,12 @@ export function createCmdkPaletteController({
       { id: 'cmd:history', scope: 'cmd', group: L('控制台入口', 'PANEL'), kw: 'history search export 历史 搜索 导出', label: L('打开历史对话全文检索与导出 MD', 'Open History Search & Export MD'), run: () => onOpenModal?.('history') },
       { id: 'cmd:settings', scope: 'cmd', group: L('控制台入口', 'PANEL'), kw: 'settings config 设置 配置', label: L('打开控制台设置', 'Open Settings'), run: () => onOpenModal?.('settings') },
       { id: 'cmd:auth', scope: 'cmd', group: L('控制台入口', 'PANEL'), kw: 'auth code cs c 身份 授权码 切换', label: L('切换 4 位身份授权码（CS / C）', 'Switch 4-Char Identity Code (CS / C)'), run: () => onSwitchAuth?.() },
-      { id: 'cmd:briefing', scope: 'cmd', group: L('快捷指令', 'ACTION'), kw: 'briefing status 态势 简报 汇报', label: L('生成当前时刻态势简报', 'Generate Situational Briefing'), run: () => onSendPrompt?.('请给我一份当前时刻的态势简报') },
+      ...(admin
+        ? [{ id: 'cmd:briefing', scope: 'cmd', group: L('快捷指令 (CS)', 'ACTION (CS)'), kw: 'briefing status 态势 简报 汇报', label: L('生成当前时刻态势简报', 'Generate Situational Briefing'), run: () => onSendPrompt?.('请给我一份当前时刻的态势简报') }]
+        : [
+          { id: 'cmd:briefing', scope: 'cmd', group: L('快捷指令', 'ACTION'), kw: 'weather briefing 今日天气 天气 穿衣 简报 速览', label: t('cmdk.c_briefing_label'), run: () => onSendPrompt?.('查一下今天的天气和穿衣建议') },
+          { id: 'cmd:headlines', scope: 'cmd', group: L('快捷指令', 'ACTION'), kw: 'news headlines 热点 速览 新闻 今日', label: t('cmdk.c_headlines_label'), run: () => onSendPrompt?.('帮我汇总一下今天的重点新闻') },
+        ]),
       { id: 'cmd:music', scope: 'cmd', group: L('快捷指令', 'ACTION'), kw: 'music song play 音乐 放歌 点歌', label: L('先来首歌吧', 'Play Local Music'), run: () => onSendPrompt?.('先来首歌吧') },
       { id: 'cmd:sleep30', scope: 'cmd', group: L('快捷指令', 'ACTION'), kw: 'sleep timer music 30 睡眠 定时 停歌', label: L('音乐 30 分钟后睡眠停播', 'Set 30m Music Sleep Timer'), run: () => onSetSleepTimer?.(30) },
     );

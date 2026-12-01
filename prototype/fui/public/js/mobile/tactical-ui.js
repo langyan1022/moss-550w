@@ -93,10 +93,12 @@ export function createMobileTacticalUi({
   modeBtn,
   modeStrip,
   quickBar,
+  voxCaptionEl,
   onSendText,
   onAuthRequired,
   onFlashError,
   onModeApplied,
+  onStopSpeak,
 }) {
   const expandedTraceIds = new Set();
   let isAdmin = false;
@@ -111,6 +113,48 @@ export function createMobileTacticalUi({
   let modeBusy = false;
   let modeAbort = null;
   let modeLoadedOwner = null;
+  let voxRefs = null;
+
+  function ensureVoxCaptionNodes() {
+    if (!voxCaptionEl) return null;
+    if (voxRefs && voxCaptionEl.contains(voxRefs.skipBtn)) return voxRefs;
+    voxCaptionEl.innerHTML = `<div class="m-vox-caption__row">`
+      + `<span class="fui-badge fui-num m-vox-caption__badge" data-state="data">VOX 1/1</span>`
+      + `<span class="m-vox-caption__text"></span>`
+      + `<button class="fui-key fui-key--sm m-vox-caption__skip" type="button" aria-label="${escapeHtml('跳过当前语音播报')}">跳过</button>`
+      + `</div>`
+      + `<div class="m-vox-caption__track"><div class="m-vox-caption__fill"></div></div>`;
+    const badgeEl = voxCaptionEl.querySelector('.m-vox-caption__badge');
+    const textEl = voxCaptionEl.querySelector('.m-vox-caption__text');
+    const skipBtn = voxCaptionEl.querySelector('.m-vox-caption__skip');
+    const fillEl = voxCaptionEl.querySelector('.m-vox-caption__fill');
+    skipBtn?.addEventListener('click', () => {
+      onStopSpeak?.();
+    });
+    voxRefs = { badgeEl, textEl, skipBtn, fillEl };
+    return voxRefs;
+  }
+
+  function renderVoxCaption(meta) {
+    if (!voxCaptionEl) return;
+    if (!meta || !meta.active) {
+      voxCaptionEl.hidden = true;
+      if (voxRefs?.fillEl) voxRefs.fillEl.style.width = '0%';
+      if (voxRefs?.textEl) voxRefs.textEl.textContent = '';
+      return;
+    }
+    const refs = ensureVoxCaptionNodes();
+    if (!refs) return;
+    const total = Math.max(1, Math.round(Number(meta.total) || 1));
+    const idx = Math.min(total, Math.max(1, Math.round(Number(meta.index) || 1)));
+    const pct = Math.max(0, Math.min(1, Number(meta.progress) || 0));
+    const badgeLabel = `VOX ${idx}/${total}`;
+    const capText = String(meta.text || '').trim();
+    if (refs.badgeEl.textContent !== badgeLabel) refs.badgeEl.textContent = badgeLabel;
+    if (refs.textEl.textContent !== capText) refs.textEl.textContent = capText;
+    refs.fillEl.style.width = `${(pct * 100).toFixed(1)}%`;
+    voxCaptionEl.hidden = false;
+  }
 
   function syncQuickBar() {
     if (!quickBar) return;
@@ -560,10 +604,12 @@ export function createMobileTacticalUi({
       if (existing) existing.replaceWith(wrap);
       else msgEl.append(wrap);
     },
+    renderVoxCaption,
     reset() {
       expandedTraceIds.clear();
       setTrayOpen(false);
       setModeStripOpen(false);
+      renderVoxCaption({ active: false });
     },
     teardown() {
       if (skillsAbort) {

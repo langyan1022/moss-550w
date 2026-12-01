@@ -349,6 +349,7 @@ const voiceBridge = createMobileVoiceBridge({
   onSendText: (text) => sendText(text),
   onFlashError: flashLinkError,
   onAuthRequired: (msg) => openAuthPrompt(msg),
+  onCaptionState: (meta) => tacticalUi.renderVoxCaption(meta),
 });
 
 const tacticalUi = createMobileTacticalUi({
@@ -357,9 +358,11 @@ const tacticalUi = createMobileTacticalUi({
   modeBtn: document.getElementById('m-mode-btn'),
   modeStrip: document.getElementById('m-mode-strip'),
   quickBar: document.getElementById('m-quick-bar'),
+  voxCaptionEl: document.getElementById('m-vox-caption'),
   onSendText: (text) => sendText(text),
   onAuthRequired: (msg) => openAuthPrompt(msg),
   onFlashError: flashLinkError,
+  onStopSpeak: () => voiceBridge.stopSpeakAudio(),
   onModeApplied(data) {
     const pers = data?.applied?.personality;
     if (pers && [...persSel.options].some((o) => o.value === pers)) persSel.value = pers;
@@ -1339,6 +1342,7 @@ function applyRole(info) {
     firstRenderDone = false;
     lastSpokenTurn = '';
     activeAlertId = null;
+    voiceBridge.stopSpeakAudio();
     tacticalUi.reset();
     window.dispatchEvent(new CustomEvent('moss-auth-switched'));
     if (alertBanner) alertBanner.hidden = true;

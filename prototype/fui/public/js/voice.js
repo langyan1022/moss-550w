@@ -47,6 +47,7 @@ export function createVoiceEngine({
   onSpeechState,
   onSpeechFrame,
   onCaption,
+  onCaptionMeta,
   onTranscribed,
   onStatus,
   getMode,
@@ -369,6 +370,7 @@ export function createVoiceEngine({
     onSpeechFrame?.(null);
     onSpeechState?.({ active: false });
     onCaption?.('');
+    onCaptionMeta?.(null);
     if (id) emitSpeech('stop', { id });
     if (wasActive) onStatus?.('voice.interrupted');
   }
@@ -780,6 +782,7 @@ export function createVoiceEngine({
         const cues = timedCaptions(fullCaption, category, audio, offset);
         let cueIdx = 0;
         let lastProgress = -1;
+        let lastMetaAt = -1;
         const timing = {
           id,
           text: fullCaption,
@@ -788,6 +791,15 @@ export function createVoiceEngine({
           count: sentences.length,
           seconds: duration,
           shortCue,
+        };
+        const buildCaptionMeta = (pos) => {
+          const cue = cues[cueIdx];
+          const startAt = cue?.at || 0;
+          const endAt = cueIdx + 1 < cues.length ? cues[cueIdx + 1].at : Math.max(startAt + 0.05, timing.seconds);
+          const progress = Math.min(1, Math.max(0, (pos - startAt) / Math.max(0.05, endAt - startAt)));
+          const cueCount = sentences.length > 1 ? sentences.length : cues.length;
+          const cueIndex = sentences.length > 1 ? index : cueIdx;
+          return { text: cue?.text || '', progress, cueIndex, cueCount, category };
         };
 
         const successor = queue[0];
@@ -817,12 +829,22 @@ export function createVoiceEngine({
             const prevCue = cueIdx;
             while (cueIdx + 1 < cues.length && position >= cues[cueIdx + 1].at) cueIdx++;
             if (cueIdx !== prevCue) {
-              onCaption?.(cues[cueIdx].text);
-              emitSpeech('progress', { ...timing, position, caption: cues[cueIdx].text });
+              const meta = buildCaptionMeta(position);
+              onCaption?.(meta.text);
+              onCaptionMeta?.(meta);
+              emitSpeech('progress', { ...timing, position, progress: meta.progress, cueIndex: meta.cueIndex, cueCount: meta.cueCount, caption: meta.text });
               lastProgress = position;
-            } else if (position - lastProgress >= 0.24) {
-              emitSpeech('progress', { ...timing, position, caption: cues[cueIdx].text });
-              lastProgress = position;
+              lastMetaAt = position;
+            } else {
+              if (position - lastMetaAt >= 0.075) {
+                onCaptionMeta?.(buildCaptionMeta(position));
+                lastMetaAt = position;
+              }
+              if (position - lastProgress >= 0.24) {
+                const meta = buildCaptionMeta(position);
+                emitSpeech('progress', { ...timing, position, progress: meta.progress, cueIndex: meta.cueIndex, cueCount: meta.cueCount, caption: meta.text });
+                lastProgress = position;
+              }
             }
             ttsRaf = requestAnimationFrame(pump); // fui-lint-ignore: R15 active only while TTS buffer is playing
           };
@@ -859,8 +881,10 @@ export function createVoiceEngine({
           }
           onSpeechState?.({ active: true, turnId: id });
           onStatus?.('voice.speaking');
-          onCaption?.(cues[0].text);
-          emitSpeech('start', { ...timing, caption: cues[0].text });
+          const startMeta = buildCaptionMeta(0);
+          onCaption?.(startMeta.text);
+          onCaptionMeta?.(startMeta);
+          emitSpeech('start', { ...timing, position: 0, progress: startMeta.progress, cueIndex: startMeta.cueIndex, cueCount: startMeta.cueCount, caption: startMeta.text });
           pump();
         });
         if (controller.signal.aborted) return 'stopped';
@@ -893,6 +917,7 @@ export function createVoiceEngine({
         onSpeechFrame?.(null);
         onSpeechState?.({ active: false });
         onCaption?.('');
+        onCaptionMeta?.(null);
         onStatus?.(outcome === 'unavailable' ? 'voice.unavailable' : 'voice.ready');
       }
     }
