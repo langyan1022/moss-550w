@@ -1,7 +1,9 @@
 import { escapeHtml } from '/js/hud/utils.js';
+import { t } from '/js/i18n.js';
 import { safeCopyText } from '/js/safe-web.js';
 import { renderSafeMarkdown } from '/js/dialogue.js';
 import { renderGenerativeWidget } from '/js/brain-deck.js';
+import { createWeatherSubmissions, delegatedKindMeta, getDelegatedJob } from '/js/weather-submission.js';
 import { createMobileVoiceBridge } from './mobile/voice-bridge.js';
 
 const feed = document.getElementById('m-feed');
@@ -147,6 +149,9 @@ function startVizLoop() {
 
 let chatId = '';
 let latestMobileState = null;
+let latestRevision = -1;
+let sseDisconnected = false;
+const delegatedSubmissions = createWeatherSubmissions();
 let visibleLimit = 20;
 let firstRenderDone = false;
 let lastSpokenTurn = '';
@@ -749,10 +754,31 @@ function renderMobileMcpRack(items, tasks = []) {
   }
 }
 
+function getMobileState() {
+  return latestMobileState || { chat_id: chatId, owner_code: activeOwnerCode, turns: [] };
+}
+
+function acceptMobileState(data) {
+  if (!data || !Array.isArray(data.turns)) return false;
+  const ownerChanged = Boolean(data.owner_code && latestMobileState?.owner_code && data.owner_code !== latestMobileState.owner_code);
+  if (!ownerChanged && Number.isFinite(data.revision) && data.revision < latestRevision) return false;
+  if (Number.isFinite(data.revision)) latestRevision = data.revision;
+  render(data);
+  return true;
+}
+
+const mobileApiAdapter = {
+  getMode: () => 'live',
+  getState: getMobileState,
+  acceptState: acceptMobileState,
+};
+
 function render(state) {
+  delegatedSubmissions.observe(state);
   const prevChat = chatId;
   chatId = state.chat_id || '';
   latestMobileState = state;
+  if (Number.isFinite(state.revision) && state.revision > latestRevision) latestRevision = state.revision;
   if (prevChat && chatId && prevChat !== chatId) visibleLimit = 20;
   syncChatSwitcher(state);
   renderMobileMcpRack(state.mcp_elicitations || [], state.mcp_tasks || []);
@@ -809,6 +835,9 @@ function render(state) {
   }
   for (const turn of turns) {
     const tid = String(turn.id || '');
+    const job = getDelegatedJob(turn);
+    const jobMeta = job ? delegatedKindMeta(job.kind) : null;
+    const jobSig = job ? `${job.kind}:${job.status}:${job.label}:${job.late}` : '';
     const widgetSig = turn.fui_widget ? JSON.stringify(turn.fui_widget) : '';
     const extraSig = [
       turn.weather ? `${turn.weather.city || turn.weather.location || ''}:${turn.weather.condition || ''}:${turn.weather.temperature ?? turn.weather.temp_c ?? ''}:${turn.weather.temperature_min ?? ''}:${turn.weather.temperature_max ?? ''}` : '',
@@ -821,7 +850,7 @@ function render(state) {
       turn.receipt?.filename || '',
       turn.desktop_confirmation?.action || '',
     ].join('^');
-    const sig = `${opTag}|${turn.status || ''}|${turn.user || ''}|${turn.reply || turn.partial_reply || turn.error || ''}|${turn.reply_ms || ''}|${widgetSig}|${extraSig}`;
+    const sig = `${opTag}|${turn.status || ''}|${jobSig}|${turn.user || ''}|${turn.reply || turn.partial_reply || turn.error || ''}|${turn.reply_ms || ''}|${widgetSig}|${extraSig}`;
     let u = byKey.get(`${tid}:user`);
     let a = byKey.get(`${tid}:assistant`);
     if (!u) {
@@ -857,19 +886,87 @@ function render(state) {
     }
     if (a.dataset.sig !== sig) {
       a.dataset.sig = sig;
+      if (job) {
+        a.dataset.delegatedKind = job.kind;
+        a.dataset.delegatedStatus = job.status;
+        if (job.late) a.dataset.delegatedLate = 'true';
+        else delete a.dataset.delegatedLate;
+        if (job.kind === 'weather' || turn.weather_job) a.dataset.weatherStatus = job.status;
+        else delete a.dataset.weatherStatus;
+      } else {
+        delete a.dataset.delegatedKind;
+        delete a.dataset.delegatedStatus;
+        delete a.dataset.delegatedLate;
+        delete a.dataset.weatherStatus;
+      }
       const msPart = turn.reply_ms != null ? ` · ${Math.round(turn.reply_ms)}ms` : '';
-      a.querySelector('.m-msg__role').textContent = `MOSS · ${String(turn.status || '').toUpperCase()}${msPart}`;
+      const roleEl = a.querySelector('.m-msg__role');
+      roleEl.replaceChildren();
+      const roleTxt = document.createElement('span');
+      roleTxt.textContent = `MOSS · ${String(turn.status || '').toUpperCase()}${msPart}`;
+      roleEl.append(roleTxt);
+      if (jobMeta) {
+        const kBadge = document.createElement('span');
+        kBadge.className = 'fui-badge';
+        kBadge.dataset.state = jobMeta.state;
+        kBadge.textContent = jobMeta.code;
+        roleEl.append(kBadge);
+      }
+      if (job?.status === 'pending') {
+        const stBadge = document.createElement('span');
+        stBadge.className = 'fui-badge';
+        stBadge.dataset.state = 'data';
+        stBadge.textContent = t('turn.delegated_running');
+        roleEl.append(stBadge);
+      } else if (job?.late && job.status === 'completed') {
+        const lateBadge = document.createElement('span');
+        lateBadge.className = 'fui-badge';
+        lateBadge.dataset.state = 'ok';
+        lateBadge.textContent = t('turn.delegated_late');
+        roleEl.append(lateBadge);
+      } else if (job?.status === 'cancelled') {
+        const cBadge = document.createElement('span');
+        cBadge.className = 'fui-badge';
+        cBadge.dataset.state = 'idle';
+        cBadge.textContent = t('turn.delegated_badge_cancelled');
+        roleEl.append(cBadge);
+      } else if (job?.status === 'failed') {
+        const fBadge = document.createElement('span');
+        fBadge.className = 'fui-badge';
+        fBadge.dataset.state = 'crit';
+        fBadge.textContent = t('turn.failed');
+        roleEl.append(fBadge);
+      }
       const bodyEl = a.querySelector('.m-msg__body');
       bodyEl.replaceChildren();
-      const rawTxt = turn.reply || turn.partial_reply || (turn.status === 'thinking' ? '处理中…' : (turn.error || ''));
-      if (rawTxt) {
-        if (turn.status === 'replied') {
-          bodyEl.append(renderSafeMarkdown(rawTxt));
-        } else {
-          const p = document.createElement('p');
-          p.className = 'm-msg__text';
-          p.textContent = rawTxt;
-          bodyEl.append(p);
+      if (job?.status === 'pending') {
+        const p = document.createElement('p');
+        p.className = 'm-msg__meta';
+        const base = t(jobMeta.pendingKey);
+        p.textContent = job.label ? `${base} · ${job.label}` : base;
+        bodyEl.append(p);
+      } else if (job?.status === 'cancelled' && !turn.reply) {
+        const p = document.createElement('p');
+        p.className = 'm-msg__meta';
+        p.textContent = t(jobMeta.cancelledKey);
+        bodyEl.append(p);
+      } else if (job?.status === 'failed' && !turn.reply) {
+        const p = document.createElement('p');
+        p.className = 'moss-chat-error';
+        p.setAttribute('role', 'alert');
+        p.textContent = turn.error || t('turn.delegated_failed');
+        bodyEl.append(p);
+      } else {
+        const rawTxt = turn.reply || turn.partial_reply || (turn.status === 'thinking' ? '处理中…' : (turn.error || ''));
+        if (rawTxt) {
+          if (turn.status === 'replied') {
+            bodyEl.append(renderSafeMarkdown(rawTxt));
+          } else {
+            const p = document.createElement('p');
+            p.className = 'm-msg__text';
+            p.textContent = rawTxt;
+            bodyEl.append(p);
+          }
         }
       }
       const extras = buildExtrasHtml(turn);
@@ -892,14 +989,28 @@ function render(state) {
       a.querySelector('.m-msg__actions')?.remove();
       const actions = document.createElement('div');
       actions.className = 'm-msg__actions';
-      if (turn.status === 'pending') {
+      if (job?.status === 'pending') {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'fui-btn';
+        cancelBtn.dataset.cancelDelegated = turn.id;
+        if (job.kind === 'weather' || turn.weather_job) cancelBtn.dataset.cancelWeather = turn.id;
+        cancelBtn.textContent = t(jobMeta.cancelKey);
+        cancelBtn.addEventListener('click', async () => {
+          cancelBtn.disabled = true;
+          const r = await postJson('/api/cancel-delegated', { chat_id: turn.chat_id || chatId, turn_id: turn.id });
+          if (r && Array.isArray(r.turns)) acceptMobileState(r);
+          else if (cancelBtn.isConnected) cancelBtn.disabled = false;
+        });
+        actions.append(cancelBtn);
+      } else if (turn.status === 'pending') {
         if (isAdminRole) {
           const okBtn = document.createElement('button');
           okBtn.type = 'button';
           okBtn.className = 'fui-btn fui-btn--primary';
           okBtn.textContent = '确认执行';
           okBtn.addEventListener('click', () => {
-            void postJson('/api/approve', { turn_id: turn.id }).then((r) => { if (r && Array.isArray(r.turns)) render(r); });
+            void postJson('/api/approve', { turn_id: turn.id }).then((r) => { if (r && Array.isArray(r.turns)) acceptMobileState(r); });
           });
           actions.append(okBtn);
         }
@@ -908,7 +1019,7 @@ function render(state) {
         cancelBtn.className = 'fui-btn';
         cancelBtn.textContent = '取消';
         cancelBtn.addEventListener('click', () => {
-          void postJson('/api/cancel', { turn_id: turn.id }).then((r) => { if (r && Array.isArray(r.turns)) render(r); });
+          void postJson('/api/cancel', { turn_id: turn.id }).then((r) => { if (r && Array.isArray(r.turns)) acceptMobileState(r); });
         });
         actions.append(cancelBtn);
       } else if (turn.status === 'replied' && turn.reply) {
@@ -933,7 +1044,7 @@ function render(state) {
         rty.textContent = '重答';
         rty.addEventListener('click', () => void sendText(turn.user));
         actions.append(cp, spk, rty);
-      } else if ((turn.status === 'error' || turn.status === 'cancelled') && turn.user) {
+      } else if ((turn.status === 'error' || turn.status === 'cancelled' || job?.status === 'failed' || job?.status === 'cancelled') && turn.user) {
         const rty = document.createElement('button');
         rty.type = 'button';
         rty.className = 'fui-btn';
@@ -951,7 +1062,8 @@ function render(state) {
     lastSpokenTurn = latest?.id || '';
     return;
   }
-  if (voiceBridge.shouldAutoSpeak() && latest && latest.status === 'replied' && latest.reply && latest.id !== lastSpokenTurn) {
+  const latestJob = getDelegatedJob(latest);
+  if (voiceBridge.shouldAutoSpeak() && latest && latest.status === 'replied' && latest.reply && latest.id !== lastSpokenTurn && !latestJob?.late) {
     lastSpokenTurn = latest.id;
     void voiceBridge.speakReply(latest.reply);
   }
@@ -965,9 +1077,40 @@ async function sendText(text) {
   sendingText = true;
   try {
     if (pendingNewChat) await pendingNewChat.catch(() => {});
-    const res = await postJson('/api/message', { text: clean, chat_id: chatId || undefined });
-    if (res && Array.isArray(res.turns)) render(res);
+    const state = getMobileState();
+    const ticket = delegatedSubmissions.ticket(state, clean);
+    if (!ticket) return true;
+    const payload = {
+      text: clean,
+      chat_id: ticket.chat_id || undefined,
+      ...(ticket.chat_id ? { background_delegate: true, delegate_request_id: ticket.id } : {}),
+    };
+    const res = await delegatedSubmissions.send(ticket, mobileApiAdapter, async (signal) => {
+      const resp = await fetch('/api/message', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.status === 401) {
+        openAuthPrompt(data?.error || '需要重新验证 4 位授权码');
+        throw new Error(data?.error || 'HTTP 401');
+      }
+      if (!resp.ok) {
+        flashLinkError(data?.error || `HTTP ${resp.status}`);
+        throw Object.assign(new Error(data?.error || `HTTP ${resp.status}`), { deliveryUnknown: resp.status >= 500 });
+      }
+      if (ticket.chat_id && !Array.isArray(data.turns)) {
+        throw Object.assign(new Error('未收到完整的对话回执。'), { deliveryUnknown: true });
+      }
+      acceptMobileState(data);
+      return data;
+    });
     return Boolean(res);
+  } catch (err) {
+    if (err instanceof TypeError || err?.deliveryUnknown) flashLinkError('网络中断，请重试');
+    return false;
   } finally {
     sendingText = false;
   }
@@ -1120,10 +1263,19 @@ function connectLive() {
   void loadModels();
   if (es) es.close();
   es = new EventSource('/api/events');
+  es.addEventListener('open', () => {
+    if (sseDisconnected) {
+      sseDisconnected = false;
+      void fetch('/api/state', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((s) => { if (s) acceptMobileState(s); })
+        .catch(() => {});
+    }
+  });
   es.addEventListener('state', (ev) => {
     linkEl.dataset.state = 'ok';
     linkEl.textContent = 'ONLINE';
-    try { render(JSON.parse(ev.data)); } catch { /* ignore */ }
+    try { acceptMobileState(JSON.parse(ev.data)); } catch { /* ignore */ }
   });
   es.addEventListener('brain-alert', (ev) => {
     try { showMobileAlert(JSON.parse(ev.data)); } catch { /* ignore */ }
@@ -1142,6 +1294,7 @@ function connectLive() {
     openAuthPrompt('授权已变更，请重新验证 4 位授权码');
   });
   es.onerror = async () => {
+    sseDisconnected = true;
     linkEl.dataset.state = 'warn';
     linkEl.textContent = 'RETRY';
     if (sseAuthChecking) return;
@@ -1164,9 +1317,12 @@ function applyRole(info) {
   if (nextCode !== activeOwnerCode) {
     activeOwnerCode = nextCode;
     chatId = '';
+    latestMobileState = null;
+    latestRevision = -1;
     firstRenderDone = false;
     lastSpokenTurn = '';
     activeAlertId = null;
+    window.dispatchEvent(new CustomEvent('moss-auth-switched'));
     if (alertBanner) alertBanner.hidden = true;
     if (mcpRack) { mcpRack.replaceChildren(); mcpRack.hidden = true; }
     feed.replaceChildren();

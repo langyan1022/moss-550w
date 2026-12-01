@@ -2,7 +2,68 @@ import {safeUuid} from './safe-web.js';
 
 const retryKey = 'moss-fui.unconfirmed-submission';
 const sameView = (a, b) => a.chat_id === b.chat_id && a.owner_code === b.owner_code;
-const received = (state, id) => state.turns?.some(turn => turn.id === id && turn.weather_job);
+
+const DELEGATED_KIND_META = {
+  weather: {
+    code: 'METEO',
+    state: 'data',
+    pendingKey: 'turn.weather_pending',
+    cancelKey: 'turn.cancel_weather',
+    cancelledKey: 'turn.weather_cancelled',
+  },
+  web_search: {
+    code: 'SEARCH',
+    state: 'data',
+    pendingKey: 'turn.search_pending',
+    cancelKey: 'turn.cancel_search',
+    cancelledKey: 'turn.search_cancelled',
+  },
+  news: {
+    code: 'NEWS',
+    state: 'intel',
+    pendingKey: 'turn.news_pending',
+    cancelKey: 'turn.cancel_news',
+    cancelledKey: 'turn.news_cancelled',
+  },
+};
+
+const DEFAULT_DELEGATED_META = {
+  code: 'TASK',
+  state: 'data',
+  pendingKey: 'turn.delegated_pending',
+  cancelKey: 'turn.cancel_delegated',
+  cancelledKey: 'turn.delegated_cancelled',
+};
+
+export function getDelegatedJob(turn) {
+  if (!turn || typeof turn !== 'object') return null;
+  if (turn.delegated_job && typeof turn.delegated_job === 'object') {
+    return {
+      kind: turn.delegated_job.kind || (turn.weather_job ? 'weather' : 'web_search'),
+      status: turn.delegated_job.status || 'pending',
+      label: typeof turn.delegated_job.label === 'string' ? turn.delegated_job.label : '',
+      late: Boolean(turn.delegated_job.late || turn.weather_job?.late),
+    };
+  }
+  if (turn.weather_job && typeof turn.weather_job === 'object') {
+    return {
+      kind: 'weather',
+      status: turn.weather_job.status || 'pending',
+      label: typeof turn.weather_job.label === 'string'
+        ? turn.weather_job.label
+        : (turn.weather_job.city || turn.weather?.city || ''),
+      late: Boolean(turn.weather_job.late),
+    };
+  }
+  return null;
+}
+
+export function delegatedKindMeta(kind) {
+  return DELEGATED_KIND_META[kind] || DEFAULT_DELEGATED_META;
+}
+
+const hasDelegatedJob = (turn) => Boolean(getDelegatedJob(turn));
+const received = (state, id) => state.turns?.some(turn => turn.id === id && hasDelegatedJob(turn));
 
 export function createWeatherSubmissions() {
   let waiting, retry, savedId;
@@ -31,7 +92,7 @@ export function createWeatherSubmissions() {
         return ticket;
       }
       // On reload the server owns the message and its scope. Only an opaque ID survives in this tab.
-      if (!retry && savedId && state.turns?.some(turn => turn.id === savedId && turn.weather_job && turn.user === text)) {
+      if (!retry && savedId && state.turns?.some(turn => turn.id === savedId && hasDelegatedJob(turn) && turn.user === text)) {
         remember(null);
         return null;
       }
@@ -42,7 +103,7 @@ export function createWeatherSubmissions() {
     observe(state) {
       if (waiting && (!sameView(state, waiting.ticket) || received(state, waiting.ticket.id))) {
         waiting.resolve(state);
-        // SQLite owns the accepted job. Release the redundant HTTP connection, not the weather task.
+        // SQLite owns the accepted job. Release the redundant HTTP connection, not the delegated task.
         waiting.http.abort();
       }
     },

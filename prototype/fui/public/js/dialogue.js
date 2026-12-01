@@ -12,6 +12,7 @@ import { matchIntelDossier } from './hud-popups.js';
 import { formatClock, t } from './i18n.js';
 import { safeCopyText } from './safe-web.js';
 import { renderGenerativeWidget } from './brain-deck.js';
+import { delegatedKindMeta, getDelegatedJob } from './weather-submission.js';
 import { submitWindowReplyByVoice } from '/static/context-tools.js';
 
 const ACTIVE_STATES = new Set(['thinking', 'pending', 'saving']);
@@ -78,13 +79,16 @@ function readDecision(text, turn, spoken) {
 }
 
 function turnTagMeta(turn) {
+  const job = getDelegatedJob(turn);
   if (turn.context_action) return { code: 'CTX', state: 'data' };
   if (turn.status === 'pending') return { code: 'AUTH', state: 'warn' };
   if (turn.receipt) return { code: 'RCPT', state: 'ok' };
   if (turn.document || turn.file) return { code: 'DOC', state: 'intel' };
   if (turn.images?.length) return { code: 'IMG', state: 'data' };
   if (turn.media?.items?.length || turn.media?.selected || turn.media_in_flight) return { code: 'MEDIA', state: 'ok' };
-  if (turn.weather || turn.weather_job) return { code: 'METEO', state: 'data' };
+  if (turn.weather || job?.kind === 'weather') return { code: 'METEO', state: 'data' };
+  if (job?.kind === 'web_search') return { code: 'SEARCH', state: 'data' };
+  if (job?.kind === 'news') return { code: 'NEWS', state: 'intel' };
   if (turn.local_overview?.length || turn.local_overview_partial?.length) return { code: 'HOST', state: 'warn' };
   if (matchIntelDossier(turn)) return { code: 'INTEL', state: 'intel' };
   if (turn.status === 'error') return { code: 'ERR', state: 'crit' };
@@ -97,6 +101,7 @@ export function createDialogueController({
   onApprove,
   onCancel,
   onCancelWeather,
+  onCancelDelegated,
   onReplaceReply,
   onStopSpeech,
   onToggleMic,
@@ -309,19 +314,31 @@ export function createDialogueController({
     aiLi.className = 'fui-chat__item';
     aiLi.dataset.from = 'assistant';
     aiLi.dataset.turnId = turn.id;
-    if (turn.weather_job) aiLi.dataset.weatherStatus = turn.weather_job.status;
+    const job = getDelegatedJob(turn);
+    const jobMeta = job ? delegatedKindMeta(job.kind) : null;
+    if (job) {
+      aiLi.dataset.delegatedKind = job.kind;
+      aiLi.dataset.delegatedStatus = job.status;
+      if (job.late) aiLi.dataset.delegatedLate = 'true';
+      if (job.kind === 'weather' || turn.weather_job) aiLi.dataset.weatherStatus = job.status;
+    }
     const isStreaming = turn.status === 'thinking' || turn.status === 'saving';
     if (isStreaming) {
       aiLi.dataset.streaming = 'true';
       aiLi.setAttribute('aria-busy', 'true');
     }
-    if (turn.status === 'error') aiLi.dataset.status = 'failed';
+    const isFailed = turn.status === 'error' || job?.status === 'failed';
+    if (isFailed) aiLi.dataset.status = 'failed';
 
     const statusWord = isStreaming
       ? t('turn.receiving')
-      : turn.status === 'error'
-        ? t('turn.failed')
-        : '';
+      : job?.status === 'pending'
+        ? t('turn.delegated_running')
+        : isFailed
+          ? t('turn.failed')
+          : job?.status === 'cancelled'
+            ? t('turn.delegated_badge_cancelled')
+            : '';
     const replyTime = turn.replied_at ? formatClock(turn.replied_at) : stamp;
 
     const head = document.createElement('div');
@@ -329,6 +346,7 @@ export function createDialogueController({
     head.innerHTML = `
       <span class="fui-chat__from">MOSS</span>
       ${tag ? `<span class="fui-badge" data-state="${tag.state}">${tag.code}</span>` : `<span class="fui-chat__role">${escapeHtml(t('comms.role_ai'))}</span>`}
+      ${job?.late && job.status === 'completed' ? `<span class="fui-badge" data-state="ok">${escapeHtml(t('turn.delegated_late'))}</span>` : ''}
       ${turn.failover_provider?.to ? `<span class="fui-badge" data-state="warn" title="${escapeHtml(turn.failover_provider.reason || '')}">${escapeHtml(t('turn.failover_tag', { to: String(turn.failover_provider.to).toUpperCase() }))}</span>` : ''}
       ${statusWord ? `<span class="fui-chat__status">${escapeHtml(statusWord)}</span>` : ''}
       <time class="fui-chat__time">${replyTime}</time>`;
@@ -436,15 +454,17 @@ export function createDialogueController({
     actions.className = 'fui-chat__actions';
 
     const isVisitor = document.body?.dataset?.authRole === 'C';
-    if (turn.weather_job?.status === 'pending') {
+    const cancelDelegated = onCancelDelegated || onCancelWeather;
+    if (job?.status === 'pending') {
       const cancel = document.createElement('button');
       cancel.className = 'fui-btn';
       cancel.type = 'button';
-      cancel.dataset.cancelWeather = turn.id;
-      cancel.textContent = t('turn.cancel_weather');
+      cancel.dataset.cancelDelegated = turn.id;
+      if (job.kind === 'weather' || turn.weather_job) cancel.dataset.cancelWeather = turn.id;
+      cancel.textContent = t(jobMeta.cancelKey);
       cancel.addEventListener('click', async () => {
         cancel.disabled = true;
-        try { await onCancelWeather(turn); }
+        try { await cancelDelegated?.(turn); }
         catch (error) {
           if (cancel.isConnected) {
             cancel.disabled = false;
@@ -571,7 +591,7 @@ export function createDialogueController({
       }
       actions.append(utilRow);
     // Error / Cancelled utility retry (+ Edit-before-retry)
-    } else if ((turn.status === 'error' || turn.status === 'cancelled') && turn.user) {
+    } else if ((turn.status === 'error' || turn.status === 'cancelled' || job?.status === 'failed' || job?.status === 'cancelled') && turn.user) {
       const utilRow = document.createElement('div');
       utilRow.className = 'moss-turn-tools';
       const rtyBtn = document.createElement('button');
@@ -594,8 +614,16 @@ export function createDialogueController({
   }
 
   function turnStatusLine(turn) {
-    if (turn.weather_job?.status === 'pending') return t('turn.weather_pending');
-    if (turn.weather_job?.status === 'cancelled') return t('turn.weather_cancelled');
+    const job = getDelegatedJob(turn);
+    if (job) {
+      const meta = delegatedKindMeta(job.kind);
+      if (job.status === 'pending') {
+        const base = t(meta.pendingKey);
+        return job.label ? `${base} · ${job.label}` : base;
+      }
+      if (job.status === 'cancelled') return t(meta.cancelledKey);
+      if (job.status === 'failed') return turn.error ? '' : t('turn.delegated_failed');
+    }
     switch (turn.status) {
       case 'thinking': return t('turn.thinking');
       case 'pending': return turn.desktop_confirmation ? t('turn.pending_desktop') : t('turn.pending_draft');
@@ -615,6 +643,7 @@ export function createDialogueController({
   }
 
   function turnSignature(turn, index) {
+    const job = getDelegatedJob(turn);
     const trLen = Array.isArray(turn.tool_trace) ? turn.tool_trace.length : 0;
     const lastTr = trLen ? turn.tool_trace[trLen - 1] : null;
     const mediaSel = turn.media?.selected?.media_id || '';
@@ -625,7 +654,7 @@ export function createDialogueController({
       index,
       turn.id,
       turn.status,
-      turn.weather_job?.status || '',
+      job ? `${job.kind}:${job.status}:${job.label}:${job.late}` : '',
       turn.user,
       turn.reply || '',
       partialLen,

@@ -41,7 +41,7 @@ from holo_kernel import local_client
 from mcp_modern import ACTIVE_MCP_BROKER, ACTIVE_MCP_PROGRESS, McpElicitationBroker, McpProgressRegistry
 from webpush_service import WebPushService
 from background_jobs import BackgroundJobManager
-from desktop_weather_jobs import DesktopWeatherJobs, identify_forecast
+from delegated_turn_jobs import DelegatedTurnJobs, identify_delegated_job
 from iot_bridge import IoTAndHardwareBridge
 from proactive_pulse import ProactivePulseEngine
 from rsi_engine import RSIEngine
@@ -440,7 +440,8 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
         self.pulse = ProactivePulseEngine(self.db, db_lock=self._db_lock)
         self.consolidator = SleepConsolidator(self.db, self.sag, soul=self.soul, db_lock=self._db_lock)
         self.jobs = BackgroundJobManager(self.db, self.sag, db_lock=self._db_lock, on_alert=self.pulse._emit_alert)
-        self.weather_delegations = DesktopWeatherJobs(self)
+        self.delegations = DelegatedTurnJobs(self)
+        self.weather_delegations = self.delegations
         self.iot = IoTAndHardwareBridge(self.db, db_lock=self._db_lock, on_alert=self.pulse._emit_alert)
         self.routines = RecurringTaskStore(self.db)
         self.music_prefs = MusicPrefsStore(self.db)
@@ -981,7 +982,7 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
             turn = json.loads(row[0])
             status = turn["status"]
             if status == "delegated":
-                self.weather_delegations.finish((turn["chat_id"], turn["id"]), "error", "failed", error="上次进程结束，天气查询已中断。")
+                self.delegations.recover_turn(turn)
             elif status == "thinking":
                 self._update(turn, status="error", error="上次生成回答时进程已结束，可以重新发送。")
             elif status == "saving":
@@ -1051,7 +1052,7 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
         omitted_older = []
         stopped_collecting = False
         for index, turn in enumerate(all_recent):
-            if (turn.get("weather_job") or {}).get("late"):
+            if (turn.get("delegated_job") or {}).get("late") or (turn.get("weather_job") or {}).get("late"):
                 # An archived result was not part of the following foreground exchange.
                 continue
             if turn.get("source") in {"memory", "window_question", "window_image",
@@ -1121,7 +1122,8 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
     async def message(self, text, chat_id=None, *, _selection=None, player=None, transport_request_id=None, queued_player=None,
                       reply_context_turn=None, reply_context_goal=None, reply_context_request_id=None,
                       window_context=None, image_context=None, browser_location=None, configured_location=None,
-                      owner_code=None, background_weather=False, weather_request_id=None):
+                      owner_code=None, background_weather=False, weather_request_id=None,
+                      background_delegate=False, delegate_request_id=None):
         owner = self.normalize_owner(owner_code)
         target_chat = self.active_chat_for(owner)
         if not isinstance(text, str) or not text.strip() or len(text) > 1200 or len(text.encode("utf-8")) > 2700:
@@ -1130,11 +1132,15 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
             self.require_chat_owner(chat_id, owner)
             if chat_id != target_chat:
                 raise ValueError("当前对话已切换，请检查消息所在的对话后再发送")
-        if weather_request_id is not None:
-            if not (background_weather and chat_id and isinstance(weather_request_id, str)):
-                raise ValueError("天气请求编号需要指定对话并启用后台查询。")
-            if self.weather_delegations.replay(weather_request_id, target_chat, text):
-                return weather_request_id
+        if weather_request_id is not None and not (background_weather and chat_id and isinstance(weather_request_id, str)):
+            raise ValueError("天气请求编号需要指定对话并启用后台查询。")
+        if delegate_request_id is not None and not (background_delegate and chat_id and isinstance(delegate_request_id, str)):
+            raise ValueError("委派请求编号需要指定对话并启用后台查询。")
+        if weather_request_id is not None and delegate_request_id is not None and weather_request_id != delegate_request_id:
+            raise ValueError("委派请求编号不一致。")
+        delegation_req_id = delegate_request_id or weather_request_id
+        if delegation_req_id is not None and self.delegations.replay(delegation_req_id, target_chat, text):
+            return delegation_req_id
         if reply_context_goal is not None or reply_context_request_id is not None:
             if not chat_id or not reply_context_turn or window_context is not None or image_context is not None:
                 raise ValueError("拟回复需要绑定当前对话的来信。")
@@ -1319,14 +1325,16 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
             return self._record_transport(turn, transport, player, transport_request_id, queued_player)
         response = text.strip().rstrip("。！!").strip()
         weather_retry = None if command or special or _selection else weather_retry_intent(last or {}, turn)
-        if background_weather and chat_id and not (command or special or _selection or weather_retry or requests_draft(text)):
-            forecast = identify_forecast(text, last)
-            if forecast is not None:
-                if weather_request_id:
-                    if self.weather_delegations.replay(weather_request_id, target_chat, text):
-                        return weather_request_id
-                    turn["id"] = weather_request_id
-                self.weather_delegations.start(turn, forecast)
+        if (background_delegate or background_weather) and chat_id and not (
+            command or special or _selection or weather_retry or requests_draft(text)
+        ):
+            job_spec = identify_delegated_job(text, last, kinds=("weather",))
+            if job_spec is not None:
+                if delegation_req_id:
+                    if self.delegations.replay(delegation_req_id, target_chat, text):
+                        return delegation_req_id
+                    turn["id"] = delegation_req_id
+                self.delegations.start(turn, job_spec)
                 return turn["id"]
         acknowledged = bool(not weather_retry and last and last["status"] == "replied" and response in ACKNOWLEDGEMENTS
                             and last.get("source") in {"media", "memory", "acknowledgement"}
@@ -1408,6 +1416,8 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
                 elif named:
                     media_intent = None
                 # 查索引期间其他请求可能已更换了对话或取得了本轮执行权。
+                if delegation_req_id and self.delegations.replay(delegation_req_id, target_chat, text):
+                    return delegation_req_id
                 self._check_idle(owner_code=owner)
                 latest = self.db.execute("SELECT id FROM turns WHERE chat_id=? ORDER BY rowid DESC LIMIT 1",
                                          (turn["chat_id"],)).fetchone()
@@ -1424,6 +1434,18 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
             smalltalk = None
         else:
             smalltalk = None if command or acknowledged or media_intent or special or named or weather_retry else everyday_reply(text)
+        if background_delegate and chat_id and not (
+            command or acknowledged or media_intent or special or named or weather_retry
+            or sleep_mins is not None or smalltalk or requests_draft(text)
+        ):
+            job_spec = identify_delegated_job(text, last, kinds=("web_search", "news"))
+            if job_spec is not None:
+                if delegation_req_id:
+                    if self.delegations.replay(delegation_req_id, target_chat, text):
+                        return delegation_req_id
+                    turn["id"] = delegation_req_id
+                self.delegations.start(turn, job_spec)
+                return turn["id"]
         if media_intent:
             turn["source"] = "media"
             if media_intent["action"] == "no_play":
@@ -2145,12 +2167,15 @@ class Moss(_MossMediaMixin, _MossCognitiveMixin):
             self._update(latest, status="saved" if latest["receipt"] else "cancelled", error=None)
         return turn_id
 
+    async def cancel_delegated(self, turn_id, *, chat_id, owner_code=None):
+        return self.delegations.cancel(turn_id, chat_id, self.normalize_owner(owner_code))
+
     async def cancel_weather(self, turn_id, *, chat_id, owner_code=None):
-        return self.weather_delegations.cancel(turn_id, chat_id, self.normalize_owner(owner_code))
+        return self.delegations.cancel(turn_id, chat_id, self.normalize_owner(owner_code), kind_filter="weather")
 
     async def close(self):
         self.closing = True
-        await self.weather_delegations.close()
+        await self.delegations.close()
         self.mcp_broker.cancel_all()
         await self.jobs.close()
         if self._rsi_job and not self._rsi_job.done():

@@ -4343,3 +4343,29 @@ body[data-auth-role="C"] [data-cs-only="true"] {
 .moss-mcp-task-card { display: grid; gap: 5px; padding: 7px 10px; }
 .moss-mcp-bar { height: 4px; width: 100%; background: var(--fui-line-1); overflow: hidden; }
 .moss-mcp-bar__fill { height: 100%; background: var(--fui-data); transition: width 0.2s linear; }
+
+/* ── v8.2-A Generic Async Turn Delegation (Desktop + Mobile) ── */
+.moss-comms-panel .fui-chat__item[data-delegated-status="pending"],
+.m-msg[data-delegated-status="pending"] {
+  border-left-color: var(--fui-data);
+}
+.moss-comms-panel .fui-chat__item[data-delegated-late="true"],
+.m-msg[data-delegated-late="true"] {
+  border-left-color: var(--fui-ok);
+}
+.moss-comms-panel .fui-chat__item[data-delegated-status="failed"],
+.m-msg[data-delegated-status="failed"] {
+  border-left-color: var(--fui-crit);
+}
+.m-msg__role {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.m-msg__meta {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--fui-text-dim);
+  line-height: 1.45;
+}

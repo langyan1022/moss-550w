@@ -25,7 +25,6 @@ import win32job
 
 from core import Moss, WINDOW_IMAGE_PROVIDER
 from context_tools import recognize_capture
-from desktop_weather_jobs import WeatherJobLimit
 from device_status import DEFAULT_DEVICE_CACHE
 from jev_handoff import DRAFT_HANDOFF_ENABLED
 from mcp_configured import MCP_DATA
@@ -34,11 +33,11 @@ from voice_input import LocalVoice
 from voice_output import MossSpeech
 from wake_handoff import BrowserWake
 from weather_current import CurrentWeatherCache
-from weather_location import browser_position
 from window_image import IMAGE_MAX_JSON, prepare_window_image
 from brain_iot_routes import install_brain_iot_routes
+from chat_action_routes import install_chat_action_routes
 from chat_attachment_routes import install_chat_attachment_routes
-from console_routes import configured_position, install_console_routes
+from console_routes import install_console_routes
 from online_music_routes import install_online_music_routes
 from runtime_loops import install_runtime_loops
 from voice_routes import install_voice_routes
@@ -497,72 +496,6 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
                              error=status >= 400)
         return response
 
-    async def jev_handoff(request):
-        if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
-            raise web.HTTPForbidden()
-        if not DRAFT_HANDOFF_ENABLED:
-            return web.json_response({"status":"refused", "error":"本机草稿窗不可用。"}, status=503)
-        try:
-            result = await handoffs.submit(await request.json())
-        except ValueError as error:
-            return web.json_response({"status":"refused", "error":str(error)}, status=400)
-        code = {"filled":200, "refused":409, "uncertain":503}[result["status"]]
-        return web.json_response(result, status=code, headers={"Cache-Control":"no-store"})
-
-    async def close_handoffs(app):
-        await handoffs.close()
-
-    async def personality_endpoint(request):
-        from personality import personality_list
-        owner = _req_owner(request)
-        if request.method == "GET":
-            return web.json_response({"selected": moss.owner_personality(owner), "personalities": personality_list()},
-                                     headers={"Cache-Control": "no-store"})
-        try:
-            body = await request.json()
-            preset_id = body.get("id") if isinstance(body, dict) else None
-            await moss.select_personality(preset_id, owner_code=owner)
-        except (ValueError, KeyError) as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        return state_response(owner_code=owner)
-
-    async def image_question(request):
-        owner = _req_owner(request)
-        try:
-            body = await request.clone(client_max_size=IMAGE_MAX_JSON).json()
-            if not isinstance(body, dict) or body.get("model_id") != WINDOW_IMAGE_PROVIDER:
-                raise ValueError("请核对窗口画面的百炼提交目标。")
-            chat_id, source_id, text = (body.get(key) for key in ("chat_id", "turn_id", "text"))
-            if not all(isinstance(value, str) and value.strip() for value in (chat_id, source_id, text)):
-                raise ValueError("请提供窗口画面来源和问题。")
-            if len(text) > 1200 or len(text.encode("utf-8")) > 2700:
-                raise ValueError("请输入一条不超过 1200 个字符、2700 字节的问题。")
-            moss.require_chat_owner(chat_id, owner)
-            if chat_id != moss.active_chat_for(owner) or not moss.model_available(WINDOW_IMAGE_PROVIDER):
-                raise ValueError("请打开当前对话并核对百炼模型是否可用。")
-            image, size = await asyncio.to_thread(prepare_window_image, body.get("image"))
-            if not await moss.message(text, chat_id, image_context=(source_id, image, size), owner_code=owner):
-                raise ValueError("请输入针对画面的问题。")
-            return state_response(owner_code=owner, headers={"Cache-Control": "no-store"})
-        except web.HTTPRequestEntityTooLarge:
-            return web.json_response({"error": "截图超出 8 MiB，请选择较小的窗口。"}, status=413)
-        except PermissionError as error:
-            return web.json_response({"error": str(error)}, status=403)
-        except (ValueError, KeyError) as error:
-            return web.json_response({"error": str(error)}, status=409)
-
-    async def timer_dismiss(request):
-        try:
-            body = await request.json()
-            with moss.db:
-                moss.timers.dismiss(body.get("id") if isinstance(body, dict) else None)
-                moss.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
-            moss._notify()
-            await moss.sync_reminders()
-            return web.json_response({"ok": True})
-        except ValueError as error:
-            return web.json_response({"error": str(error)}, status=400)
-
     async def _read_json_dict(request):
         try:
             body = await request.json()
@@ -571,136 +504,6 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         if not isinstance(body, dict):
             raise ValueError("请求体必须是 JSON 对象。")
         return body
-
-    async def timer_notification(request):
-        try:
-            body = await _read_json_dict(request)
-        except ValueError:
-            raise web.HTTPBadRequest()
-        supplied = body.get("token")
-        if not isinstance(supplied, str) or not supplied.isascii() or not hmac.compare_digest(supplied, token):
-            raise web.HTTPForbidden()
-        key, delivered = body.get("id"), body.get("delivered", False)
-        generation = body.get("generation", 0)
-        if (type(key) is not int or not 0 < key < 2**63 or type(delivered) is not bool
-                or type(generation) is not int or not 0 <= generation < 2**63):
-            raise web.HTTPBadRequest()
-        with moss.db:
-            item = moss.timers.notification(key, delivered=delivered, generation=generation)
-        return web.json_response({"timer": item})
-
-    async def action(request):
-        transport_owner = None
-        owner = _req_owner(request)
-        try:
-            body = await request.json()
-            verb = request.match_info["verb"]
-            if not isinstance(body, dict):
-                raise ValueError("需要 JSON 对象")
-            if verb == "new-chat":
-                await moss.new_chat(owner_code=owner)
-            elif verb == "cancel-weather":
-                chat_id, turn_id = body.get("chat_id"), body.get("turn_id")
-                if (not isinstance(chat_id, str) or not chat_id or not isinstance(turn_id, str)
-                        or not re.fullmatch("[0-9a-f]{32}", turn_id)):
-                    return web.json_response({"error": "请指定天气查询所属的对话和轮次。"}, status=400)
-                try:
-                    await moss.cancel_weather(turn_id, chat_id=chat_id, owner_code=owner)
-                except KeyError:
-                    return web.json_response({"error": "这段对话中找不到该天气查询。"}, status=404)
-            elif verb == "transport-result":
-                moss.finish_transport(body, owner_code=owner)
-            elif verb in {"media-select", "media-event"}:
-                chat, turn, media = (body.get(k) for k in ("chat_id", "turn_id", "media_id"))
-                if not all(isinstance(k, str) and k for k in (chat, turn, media)):
-                    raise ValueError("缺少对话、轮次或媒体标识")
-                moss.require_chat_owner(chat, owner)
-                if verb == "media-select":
-                    await moss.select_media(chat, turn, media, body.get("index"), owner_code=owner)
-                else:
-                    event, play_id = body.get("event"), body.get("play_id")
-                    recover = body.get("recover") is True and event == "failed"
-                    if recover and "position_s" in body:
-                        def connected():
-                            transport = request.transport
-                            return transport is not None and not transport.is_closing()
-                        if chat == moss.active_chat_for(owner) and await moss.resume_failed_track(chat, turn, media, play_id, body["position_s"], connected):
-                            return state_response(owner_code=owner)
-                        return web.json_response({"ok": True})
-                    moss.record_playback(chat, turn, media, event, play_id, body.get("started_at_us"), owner_code=owner)
-                    if recover:
-                        if await moss.recover_failed_track(chat, turn, media):
-                            return state_response(owner_code=owner)
-                    return web.json_response({"ok": True})
-            else:
-                fields = {"message": "text", "approve": "turn_id", "cancel": "turn_id", "select-model": "id",
-                          "remember": "text", "forget": "id", "switch-chat": "id", "select-personality": "id"}
-                arg = body.get(fields[verb])
-                if not isinstance(arg, str) or not arg.strip():
-                    raise ValueError("缺少文字或操作标识")
-                weather_args = {}
-                if verb == "message" and ("background_weather" in body or "weather_request_id" in body):
-                    enabled = body.get("background_weather", False)
-                    if type(enabled) is not bool or ("weather_request_id" in body and not enabled):
-                        return web.json_response({"error": "天气委派选项无效。"}, status=400)
-                    if enabled:
-                        chat_id, request_id = body.get("chat_id"), body.get("weather_request_id")
-                        if (not isinstance(chat_id, str) or not chat_id or not isinstance(request_id, str)
-                                or not re.fullmatch("[0-9a-f]{32}", request_id)):
-                            return web.json_response({"error": "后台天气查询需要对话和有效的请求编号。"}, status=400)
-                        weather_args = {"background_weather": True, "weather_request_id": request_id}
-                if verb == "message" and not body.get("chat_id"):
-                    if any(field in body for field in ("reply_context_turn", "reply_context_goal", "reply_context_request_id")):
-                        raise ValueError("请指定拟回复所属的对话。")
-                    if "window_context" in body:
-                        raise ValueError("请指定窗口文字所属的对话。")
-                if verb == "message" and "window_context" in body and not isinstance(body["window_context"], dict):
-                    raise ValueError("请提供有效的窗口文字来源。")
-                position = (browser_position(body["browser_location"])
-                            if verb == "message" and "browser_location" in body else None)
-                configured = (configured_position(body["preferred_city_id"])
-                              if verb == "message" and "preferred_city_id" in body else None)
-                if verb == "message" and body.get("chat_id"):
-                    transport_owner = await moss.message(arg, chat_id=body["chat_id"], player=body.get("player"),
-                                                         transport_request_id=body.get("transport_request_id"),
-                                                         queued_player=body.get("queued_player"),
-                                                         reply_context_turn=body.get("reply_context_turn"),
-                                                         reply_context_goal=body.get("reply_context_goal"),
-                                                         reply_context_request_id=body.get("reply_context_request_id"),
-                                                         window_context=body.get("window_context"), browser_location=position,
-                                                         configured_location=configured, owner_code=owner, **weather_args)
-                elif verb == "message":
-                    await moss.message(arg, browser_location=position, configured_location=configured, owner_code=owner)
-                elif verb in {"approve", "cancel"}:
-                    draft_only = body.get("pending_draft_only") is True
-                    calendar_only = body.get("pending_calendar_only") is True
-                    if draft_only and calendar_only:
-                        raise ValueError("语音决定只能对应一项待确认操作。")
-                    if "conversation_only" in body:
-                        chat_id = body.get("chat_id")
-                        if (verb != "cancel" or set(body) != {"turn_id", "chat_id", "conversation_only"}
-                                or body["conversation_only"] is not True or not isinstance(chat_id, str) or not chat_id):
-                            raise ValueError("请指定当前对话及要结束的回复轮次。")
-                        await moss.cancel(arg, conversation_only=True, chat_id=chat_id, owner_code=owner)
-                    else:
-                        await getattr(moss, verb)(arg, pending_draft_only=draft_only, pending_calendar_only=calendar_only, owner_code=owner)
-                elif verb in {"remember", "forget", "switch-chat", "select-personality"}:
-                    await getattr(moss, verb.replace("-", "_"))(arg, owner_code=owner)
-                else:
-                    if verb == "select-model" and arg == "local":
-                        await speech.release_microphone()
-                        if hasattr(speech, "release_session"):
-                            await speech.release_session(force_stop=True)
-                        if hasattr(speech, "idle"):
-                            await speech.idle()
-                    await getattr(moss, verb.replace("-", "_"))(arg)
-        except PermissionError as exc:
-            return web.json_response({"error": str(exc)}, status=403)
-        except WeatherJobLimit as exc:
-            return web.json_response({"error": str(exc)}, status=429)
-        except (ValueError, KeyError) as exc:
-            return web.json_response({"error": str(exc)}, status=409)
-        return state_response(transport_owner=transport_owner, owner_code=owner)
 
     async def mobile_page(request):
         if fui_public is not None:
@@ -739,97 +542,54 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     app["moss_voice_service"] = voice
     app["moss_speech_service"] = speech
     install_runtime_loops(
-        app,
-        moss,
-        stopped,
-        device_status=device_status,
-        current_weather=current_weather,
-        backend_log=backend_log,
-        runtime=runtime,
-        subscribers_by_owner=subscribers_by_owner,
-        runtime_subscribers=runtime_subscribers,
-        boot_monotonic=boot_monotonic,
-        last_auto_dream=last_auto_dream,
+        app, moss, stopped, device_status=device_status, current_weather=current_weather,
+        backend_log=backend_log, runtime=runtime, subscribers_by_owner=subscribers_by_owner,
+        runtime_subscribers=runtime_subscribers, boot_monotonic=boot_monotonic, last_auto_dream=last_auto_dream,
     )
-    app.on_shutdown.append(close_handoffs)
     app.add_routes([
         web.get("/", index),
         web.get("/status", status_page),
         web.get("/status.html", status_page),
         web.get("/mobile", mobile_page),
         web.get("/mobile.html", mobile_page),
-        web.post("/api/context/image-question", image_question),
-        web.post("/api/context/jev-handoff", jev_handoff),
-        web.post("/api/timer-dismiss", timer_dismiss),
-        web.post("/api/timer-notification", timer_notification),
         web.post("/api/shutdown", shutdown),
         web.post(r"/api/wake/{wake_action:activate|status|claim|shown}", wake.handle),
-        web.get("/api/personality", personality_endpoint),
-        web.post("/api/personality", personality_endpoint),
-        web.post("/api/{verb:message|approve|cancel|cancel-weather|remember|forget|new-chat|switch-chat|select-model|select-personality|media-select|media-event|transport-result}", action),
         web.get("/media/{media_id}", moss.media.stream),
         web.get("/conversation", index),
         web.get("/conversation-assets/moss-view.js", model_view),
         web.static("/conversation-assets", ROOT / "static/conversation-assets"),
         web.static("/static", ROOT / "static"),
     ])
+    install_chat_action_routes(
+        app, moss, handoffs=handoffs, speech=speech, token=token, req_owner=_req_owner,
+        state_response=state_response, read_json_dict=_read_json_dict,
+        prepare_window_image=prepare_window_image, image_max_json=IMAGE_MAX_JSON,
+        window_image_provider=WINDOW_IMAGE_PROVIDER,
+    )
     install_voice_routes(
-        app,
-        voice=voice,
-        speech=speech,
-        read_json_dict=_read_json_dict,
-        speech_prepare=speech_prepare,
-        speech_mic_warm=speech_mic_warm,
-        speech_mic_warm_on_activity=speech_mic_warm_on_activity,
-        speech_session_warm=speech_session_warm,
-        can_warm_microphone=can_warm_microphone,
-        root_dir=ROOT,
+        app, voice=voice, speech=speech, read_json_dict=_read_json_dict,
+        speech_prepare=speech_prepare, speech_mic_warm=speech_mic_warm,
+        speech_mic_warm_on_activity=speech_mic_warm_on_activity, speech_session_warm=speech_session_warm,
+        can_warm_microphone=can_warm_microphone, root_dir=ROOT,
     )
     install_console_routes(
-        app,
-        moss,
-        stopped,
-        local_engine=local_engine,
-        qwen_backend=qwen_backend,
-        vulkan_device=vulkan_device,
-        allow_cpu=allow_cpu,
-        speech_standby_seconds=speech_standby_seconds,
-        speech_session_warm=speech_session_warm,
-        speech=speech,
-        device_status=device_status,
-        current_weather=current_weather,
-        backend_log=backend_log,
-        runtime=runtime,
-        runtime_subscribers=runtime_subscribers,
-        subscribers_by_owner=subscribers_by_owner,
-        wake=wake,
-        payloads=payloads,
-        req_owner=_req_owner,
-        state_response=state_response,
-        fui_public=fui_public,
+        app, moss, stopped, local_engine=local_engine, qwen_backend=qwen_backend,
+        vulkan_device=vulkan_device, allow_cpu=allow_cpu, speech_standby_seconds=speech_standby_seconds,
+        speech_session_warm=speech_session_warm, speech=speech, device_status=device_status,
+        current_weather=current_weather, backend_log=backend_log, runtime=runtime,
+        runtime_subscribers=runtime_subscribers, subscribers_by_owner=subscribers_by_owner,
+        wake=wake, payloads=payloads, req_owner=_req_owner, state_response=state_response, fui_public=fui_public,
     )
     install_chat_attachment_routes(
-        app,
-        moss,
-        req_owner=_req_owner,
-        state_response=state_response,
-        prepare_window_image=prepare_window_image,
-        recognize_capture=recognize_capture,
+        app, moss, req_owner=_req_owner, state_response=state_response,
+        prepare_window_image=prepare_window_image, recognize_capture=recognize_capture,
         window_image_provider=WINDOW_IMAGE_PROVIDER,
     )
     install_brain_iot_routes(
-        app,
-        moss,
-        stopped,
-        device_status=device_status,
-        prepare_window_image=prepare_window_image,
-        recognize_capture=recognize_capture,
-        image_max_json=IMAGE_MAX_JSON,
-        window_image_provider=WINDOW_IMAGE_PROVIDER,
-        read_json_dict=_read_json_dict,
-        lan_host_list=lan_host_list,
-        port=port,
-        tls_port=tls_port,
+        app, moss, stopped, device_status=device_status, prepare_window_image=prepare_window_image,
+        recognize_capture=recognize_capture, image_max_json=IMAGE_MAX_JSON,
+        window_image_provider=WINDOW_IMAGE_PROVIDER, read_json_dict=_read_json_dict,
+        lan_host_list=lan_host_list, port=port, tls_port=tls_port,
     )
     install_online_music_routes(app, moss)
     from console_settings import install_console_settings
@@ -881,25 +641,17 @@ def _ensure_lan_tls_cert(data: Path, lan_hosts: list[str]) -> tuple[Path, Path]:
 
     now_utc = datetime.now(timezone.utc)
     cert = (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(issuer)
-        .public_key(key.public_key())
+        x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now_utc - timedelta(minutes=5))
-        .not_valid_after(now_utc + timedelta(days=365))
+        .not_valid_before(now_utc - timedelta(minutes=5)).not_valid_after(now_utc + timedelta(days=365))
         .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         .sign(key, hashes.SHA256())
     )
-    key_path.write_bytes(
-        key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.TraditionalOpenSSL,
-            encryption_algorithm=serialization.NoEncryption(),
-        )
-    )
+    key_path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption(),
+    ))
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     san_meta.write_text(json.dumps({"ips": desired_ips, "created_at": now_utc.isoformat()}, indent=2), encoding="utf-8")
     return cert_path, key_path

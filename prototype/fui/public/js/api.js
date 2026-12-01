@@ -524,7 +524,7 @@ export function createMossApi({
     if (mode !== 'live') throw new Error('MOSS 后端未连接。');
     const origin = currentState;
     const identity = identityVersion;
-    const scoped = verb === 'message' || verb === 'cancel-weather';
+    const scoped = verb === 'message' || verb === 'cancel-weather' || verb === 'cancel-delegated';
     const resp = await fetch(`/api/${verb}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -691,6 +691,20 @@ export function createMossApi({
     }
     if (verb === 'cancel') {
       simTurns = simTurns.map((tr) => (tr.id === body.turn_id ? { ...tr, status: 'cancelled' } : tr));
+      emitSimSnapshot(new Date());
+      return currentState;
+    }
+    if (verb === 'cancel-delegated' || verb === 'cancel-weather') {
+      simTurns = simTurns.map((tr) => {
+        if (tr.id !== body.turn_id) return tr;
+        const job = tr.delegated_job || (tr.weather_job ? { kind: 'weather', ...tr.weather_job } : null);
+        return {
+          ...tr,
+          status: 'cancelled',
+          ...(job ? { delegated_job: { ...job, status: 'cancelled' } } : {}),
+          ...(tr.weather_job ? { weather_job: { ...tr.weather_job, status: 'cancelled' } } : {}),
+        };
+      });
       emitSimSnapshot(new Date());
       return currentState;
     }

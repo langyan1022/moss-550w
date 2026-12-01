@@ -58,7 +58,9 @@ LEAF_NO_BRAIN_MODULES = (
 
 FILE_LINE_LIMITS = {
     "core.py": 2300,
-    "serve.py": 1100,
+    "serve.py": 850,
+    "brain/handlers.py": 500,
+    "fui/public/js/app.js": 1250,
     "fui/public/js/hud-popups.js": 1350,
     "fui/public/js/mobile.js": 1450,
 }
@@ -1071,6 +1073,28 @@ def run_stage_unit():
 
     results["fui_voice_longchat"] = run_cmd([sys.executable, "verify_fui_voice_longchat.py"], label="verify_fui_voice_longchat.py")
     print(f"  [PASS] verify_fui_voice_longchat ({results['fui_voice_longchat']['seconds']}s, {results['fui_voice_longchat']['tail']})")
+
+    results["v81_arch_gates"] = run_cmd([sys.executable, "verify_v81_arch_gates.py"], label="verify_v81_arch_gates.py")
+    print(f"  [PASS] verify_v81_arch_gates ({results['v81_arch_gates']['seconds']}s, {results['v81_arch_gates']['tail']})")
+
+    results["mandarin_pronunciation"] = run_cmd([sys.executable, "verify_mandarin_pronunciation.py"], label="verify_mandarin_pronunciation.py")
+    print(f"  [PASS] verify_mandarin_pronunciation ({results['mandarin_pronunciation']['seconds']}s, {results['mandarin_pronunciation']['tail']})")
+
+    results["weather_delegation_access"] = run_cmd([sys.executable, "verify_weather_delegation_access.py"], label="verify_weather_delegation_access.py")
+    print(f"  [PASS] verify_weather_delegation_access ({results['weather_delegation_access']['seconds']}s)")
+
+    with tempfile.TemporaryDirectory(prefix="moss-gate-weather-life-") as wl_tmp:
+        results["weather_delegation_lifecycle"] = run_cmd(
+            [sys.executable, "verify_weather_delegation_lifecycle.py", "--output", str(Path(wl_tmp) / "result.json")],
+            label="verify_weather_delegation_lifecycle.py",
+        )
+    print(f"  [PASS] verify_weather_delegation_lifecycle ({results['weather_delegation_lifecycle']['seconds']}s)")
+
+    results["weather_view_races"] = run_cmd(["node", "fui/scripts/verify-weather-view-races.cjs"], label="verify-weather-view-races.cjs")
+    print(f"  [PASS] verify-weather-view-races ({results['weather_view_races']['seconds']}s, {results['weather_view_races']['tail']})")
+
+    results["v82a_delegation_and_arch"] = run_cmd([sys.executable, "verify_v82a_delegation_and_arch.py"], label="verify_v82a_delegation_and_arch.py")
+    print(f"  [PASS] verify_v82a_delegation_and_arch ({results['v82a_delegation_and_arch']['seconds']}s, {results['v82a_delegation_and_arch']['tail']})")
     return results
 
 
