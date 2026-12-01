@@ -3,6 +3,7 @@ import {
 } from '/static/speech-delivery.js?v=v5-erhua';
 import { createGreetingAudioCache } from './prepared-greeting.js';
 import { openBestMicStream, rankMicDevices, watchBestMicChange } from './mic-selector.js';
+import { createOutputEpoch, isStatementSpeech } from './duplex-policy.js';
 import {
   SPEECH_ROOM_KEY,
   buildActiveMicInfo,
@@ -97,6 +98,10 @@ export function createVoiceEngine({
   let speechCounter = 0;
   let ttsActive = false;
   let ttsRaf = 0;
+  const outputEpoch = createOutputEpoch(0);
+  let speechPaused = false;
+  let currentAudioEnd = 0;
+  let currentSpokenText = '';
   let lastSpeechState = null;
   let lastImportRequest = -Infinity;
   let speechPrepare = false;
@@ -350,6 +355,7 @@ export function createVoiceEngine({
   }
 
   function interruptSpeech() {
+    const epoch = outputEpoch.nextEpoch();
     discardPrepared();
     const id = ttsId;
     ttsId = null;
@@ -358,6 +364,12 @@ export function createVoiceEngine({
       ttsAbort = null;
     }
     held = null;
+    currentAudioEnd = 0;
+    currentSpokenText = '';
+    if (speechPaused) {
+      speechPaused = false;
+      ttsCtx?.resume?.().catch(() => {});
+    }
     if (ttsSource) {
       try { ttsSource.stop(); } catch { /* ignore */ }
       try { ttsSource.disconnect(); } catch { /* ignore */ }
@@ -371,8 +383,26 @@ export function createVoiceEngine({
     onSpeechState?.({ active: false });
     onCaption?.('');
     onCaptionMeta?.(null);
-    if (id) emitSpeech('stop', { id });
+    if (id) emitSpeech('stop', { id, epoch });
     if (wasActive) onStatus?.('voice.interrupted');
+  }
+
+  function pauseSpeech() {
+    if (!ttsActive || !ttsCtx || ttsCtx.state !== 'running') return false;
+    speechPaused = true;
+    void ttsCtx.suspend().catch(() => {});
+    emitSpeech('pause', { id: ttsId, epoch: outputEpoch.currentEpoch() });
+    return true;
+  }
+  function resumeSpeech() {
+    if (!speechPaused || !ttsActive || !ttsCtx) return false;
+    speechPaused = false;
+    void ttsCtx.resume().catch(() => {});
+    emitSpeech('resume', { id: ttsId, epoch: outputEpoch.currentEpoch() });
+    return true;
+  }
+  function getRemainingMs() {
+    return (!ttsActive || !ttsCtx || !currentAudioEnd) ? 0 : Math.max(0, (currentAudioEnd - ttsCtx.currentTime) * 1000);
   }
 
   function prepareImports() {
@@ -602,6 +632,7 @@ export function createVoiceEngine({
     if (lead) prepared = null;
 
     interruptSpeech();
+    const myEpoch = outputEpoch.currentEpoch();
     const id = turnId || `fui-voice-${++speechCounter}`;
     const controller = lead?.aborter ?? new AbortController();
     const cancel = () => {
@@ -700,6 +731,7 @@ export function createVoiceEngine({
           }
         }
         const audio = await ttsCtx.decodeAudioData(await resp.arrayBuffer());
+        if (!outputEpoch.isCurrent(myEpoch)) throw new DOMException('Stale output epoch', 'AbortError');
         return { audio, caption, shortCue };
       }
 
@@ -744,14 +776,14 @@ export function createVoiceEngine({
           emitSpeech('pending', { id, sentence: index + 1, count: sentences.length });
         }
         await next.done;
-        if (controller.signal.aborted) return 'stopped';
+        if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
         if (next.error) throw next.error;
 
         const { audio, caption, shortCue } = next.value;
         fillQueue(index + 1, audio.duration);
         if (sentences[index].pauseBefore) {
           await pauseIfNeeded(sentences[index].pauseBefore);
-          if (controller.signal.aborted) return 'stopped';
+          if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
         }
 
         const src = ttsCtx.createBufferSource();
@@ -879,15 +911,17 @@ export function createVoiceEngine({
             finish(error);
             return;
           }
+          currentAudioEnd = audioEnd;
+          currentSpokenText = fullCaption;
           onSpeechState?.({ active: true, turnId: id });
           onStatus?.('voice.speaking');
           const startMeta = buildCaptionMeta(0);
           onCaption?.(startMeta.text);
           onCaptionMeta?.(startMeta);
-          emitSpeech('start', { ...timing, position: 0, progress: startMeta.progress, cueIndex: startMeta.cueIndex, cueCount: startMeta.cueCount, caption: startMeta.text });
+          emitSpeech('start', { ...timing, epoch: myEpoch, statement: isStatementSpeech(fullCaption), position: 0, progress: startMeta.progress, cueIndex: startMeta.cueIndex, cueCount: startMeta.cueCount, caption: startMeta.text });
           pump();
         });
-        if (controller.signal.aborted) return 'stopped';
+        if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
       }
 
       if (finalPause) {
@@ -913,6 +947,9 @@ export function createVoiceEngine({
         ttsId = null;
         ttsAbort = null;
         ttsActive = false;
+        speechPaused = false;
+        currentAudioEnd = 0;
+        currentSpokenText = '';
         held = null;
         onSpeechFrame?.(null);
         onSpeechState?.({ active: false });
@@ -1038,6 +1075,13 @@ export function createVoiceEngine({
     getActiveMicInfo: () => activeMicInfo,
     isMicActive: () => micActive,
     isSpeaking: () => ttsActive,
+    getOutputEpoch: () => outputEpoch.currentEpoch(),
+    bumpOutputEpoch: () => outputEpoch.nextEpoch(),
+    pauseSpeech,
+    resumeSpeech,
+    isPaused: () => speechPaused,
+    isSpeakingStatement: () => ttsActive && isStatementSpeech(currentSpokenText),
+    getRemainingMs,
     setTtsEnabled(on) {
       ttsEnabled = Boolean(on);
       try {

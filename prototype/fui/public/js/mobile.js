@@ -130,7 +130,7 @@ function showMobileAlert(al) {
   activeAlertId = al.id ?? null;
   alertBanner.hidden = false;
   alertBanner.dataset.state = al.level || 'info';
-  if (alertBadge) alertBadge.textContent = String(al.level || 'pulse').toUpperCase();
+  if (alertBadge) alertBadge.textContent = String(al.badge || al.level || 'pulse').toUpperCase();
   if (alertTitle) alertTitle.textContent = al.title || '主动感知提醒';
   if (alertBody) alertBody.textContent = al.body || '';
 }
@@ -261,6 +261,10 @@ const tacticalUi = createMobileTacticalUi({
   onAuthRequired: (msg) => openAuthPrompt(msg),
   onFlashError: flashLinkError,
   onStopSpeak: () => voiceBridge.stopSpeakAudio(),
+  isVoiceBusy: () => voiceBridge.isSpeaking() || voiceBridge.isMicActive(),
+  shouldAutoSpeak: () => voiceBridge.shouldAutoSpeak(),
+  onSpeakDelegated: (text) => voiceBridge.speakReply(text),
+  onDelegatedNotice: (notice) => { if (!activeAlertId) showMobileAlert(notice); },
   onModeApplied(data) {
     const pers = data?.applied?.personality;
     if (pers && [...persSel.options].some((o) => o.value === pers)) persSel.value = pers;
@@ -268,6 +272,7 @@ const tacticalUi = createMobileTacticalUi({
     mediaBarCtrl.applyModeSleep(data?.applied?.sleep_timer_min);
   },
 });
+voiceBridge.onIdle(() => tacticalUi.flushDelegatedQueue());
 
 const mediaBarCtrl = createMobileMediaBar({
   mediaBar: document.getElementById('m-media-bar'),
@@ -563,7 +568,12 @@ function render(state) {
   chatId = state.chat_id || '';
   latestMobileState = state;
   if (Number.isFinite(state.revision) && state.revision > latestRevision) latestRevision = state.revision;
-  if (prevChat && chatId && prevChat !== chatId) visibleLimit = 20;
+  const chatSwitched = Boolean(prevChat && chatId && prevChat !== chatId);
+  if (chatSwitched) {
+    visibleLimit = 20;
+    voiceBridge.stopSpeakAudio();
+    lastSpokenTurn = state.turns?.at(-1)?.id || '';
+  }
   syncChatSwitcher(state);
   renderMobileMcpRack(state.mcp_elicitations || [], state.mcp_tasks || []);
   if (Array.isArray(state.personalities) && state.personalities.length && persSel.options.length !== state.personalities.length) {
@@ -747,6 +757,7 @@ function render(state) {
       if (job?.status === 'pending') {
         const cancelBtn = mkBtn(t(jobMeta.cancelKey), async () => {
           cancelBtn.disabled = true;
+          tacticalUi.cancelDelegatedResult(turn.id);
           const r = await postJson('/api/cancel-delegated', { chat_id: turn.chat_id || chatId, turn_id: turn.id });
           if (r && Array.isArray(r.turns)) acceptMobileState(r);
           else if (cancelBtn.isConnected) cancelBtn.disabled = false;
@@ -784,10 +795,14 @@ function render(state) {
   if (!firstRenderDone) {
     firstRenderDone = true;
     lastSpokenTurn = latest?.id || '';
+    tacticalUi.observeDelegatedTurns(state, { initial: true });
     return;
   }
+  const delegatedHandled = tacticalUi.observeDelegatedTurns(state, { initial: chatSwitched });
   const latestJob = getDelegatedJob(latest);
-  if (voiceBridge.shouldAutoSpeak() && latest && latest.status === 'replied' && latest.reply && latest.id !== lastSpokenTurn && !latestJob?.late) {
+  if (latestJob && delegatedHandled?.has(latest?.id)) {
+    lastSpokenTurn = latest.id;
+  } else if (voiceBridge.shouldAutoSpeak() && latest && latest.status === 'replied' && latest.reply && latest.id !== lastSpokenTurn && !latestJob) {
     lastSpokenTurn = latest.id;
     void voiceBridge.speakReply(latest.reply);
   }

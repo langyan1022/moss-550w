@@ -1,0 +1,524 @@
+/**
+ * MOSS v9.1 Cloud Realtime LIVE Full-Duplex Client (/ws/realtime-duplex).
+ *
+ * Bridges browser 16kHz PCM16 uplink (via mic-selector.js) with 24kHz PCM streaming
+ * downlink playback, instant epoch-guarded barge-in stop across all in-flight
+ * AudioBufferSourceNodes, live caption/tool callbacks, and guaranteed pagehide cleanup.
+ * Pure factory — zero bare DOM queries, zero dynamic code execution.
+ */
+import { createOutputEpoch } from './duplex-policy.js';
+import { openBestMicStream } from './mic-selector.js';
+
+const DEFAULT_OUTPUT_RATE = 24000;
+const UPLINK_SAMPLE_RATE = 16000;
+
+function resampleFloat32ToPcm16(input, sourceRate) {
+  if (!input?.length) return new Uint8Array(0);
+  const srcRate = Number(sourceRate) || 48000;
+  const outLen = Math.max(1, Math.floor((input.length * UPLINK_SAMPLE_RATE) / srcRate));
+  const buffer = new ArrayBuffer(outLen * 2);
+  const view = new DataView(buffer);
+  for (let i = 0; i < outLen; i += 1) {
+    const start = Math.floor((i * srcRate) / UPLINK_SAMPLE_RATE);
+    const end = Math.min(input.length, Math.max(start + 1, Math.floor(((i + 1) * srcRate) / UPLINK_SAMPLE_RATE)));
+    let acc = 0;
+    for (let j = start; j < end; j += 1) acc += input[j];
+    const sample = Math.max(-1, Math.min(1, acc / (end - start)));
+    view.setInt16(i * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+  }
+  return new Uint8Array(buffer);
+}
+
+function decodeBase64ToBytes(b64) {
+  const clean = String(b64 || '').trim();
+  if (!clean) return new Uint8Array(0);
+  const raw = atob(clean);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+function pcm16BytesToFloat32(bytes) {
+  const count = Math.floor((bytes?.byteLength || 0) / 2);
+  if (count <= 0) return new Float32Array(0);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, count * 2);
+  const out = new Float32Array(count);
+  for (let i = 0; i < count; i += 1) {
+    out[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return out;
+}
+
+function computeRms(samples) {
+  if (!samples?.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i += 1) sum += samples[i] * samples[i];
+  return Math.sqrt(sum / samples.length);
+}
+
+export function createRealtimeLiveClient({
+  wsPath = '/ws/realtime-duplex',
+  getMicDeviceId = () => '',
+  onActiveMicInfo,
+  onCaption,
+  onTranscript,
+  onAudioFrame,
+  onMicFrame,
+  onState,
+  onTool,
+} = {}) {
+  const epochGuard = createOutputEpoch(0);
+  let ws = null;
+  let active = false;
+  let connecting = false;
+  let speaking = false;
+  let modelName = '';
+  let captionBuffer = '';
+  let generation = 0;
+
+  // Uplink capture resources
+  let micStream = null;
+  let micCtx = null;
+  let micSource = null;
+  let micAnalyser = null;
+  let micProcessor = null;
+  let micSilentGain = null;
+  let micRaf = 0;
+
+  // Downlink 24kHz PCM streaming playback resources
+  let playCtx = null;
+  let playAnalyser = null;
+  let playRaf = 0;
+  let nextPlayAt = 0;
+  const activeSources = new Set();
+
+  function emitState(state, extra = {}) {
+    onState?.({
+      state,
+      active,
+      connecting,
+      speaking,
+      epoch: epochGuard.currentEpoch(),
+      model: modelName,
+      ...extra,
+    });
+  }
+
+  function stopPlaybackSources({ resetCaption = true } = {}) {
+    for (const src of activeSources) {
+      src.onended = null;
+      try { src.stop(); } catch { /* already stopped */ }
+      try { src.disconnect(); } catch { /* already disconnected */ }
+    }
+    activeSources.clear();
+    nextPlayAt = 0;
+    cancelAnimationFrame(playRaf);
+    playRaf = 0;
+    if (speaking) {
+      speaking = false;
+      onAudioFrame?.(null);
+    }
+    if (resetCaption) {
+      captionBuffer = '';
+      onCaption?.('', { epoch: epochGuard.currentEpoch(), final: true });
+    }
+  }
+
+  function startPlaybackPump() {
+    if (playRaf || !playAnalyser || !playCtx) return;
+    const freq = new Uint8Array(playAnalyser.frequencyBinCount);
+    const time = new Float32Array(playAnalyser.fftSize);
+    const pump = () => {
+      if (!active || activeSources.size === 0 || !playAnalyser || !playCtx) {
+        playRaf = 0;
+        onAudioFrame?.(null);
+        return;
+      }
+      playAnalyser.getByteFrequencyData(freq);
+      playAnalyser.getFloatTimeDomainData(time);
+      onAudioFrame?.({ freq, time, rms: computeRms(time), sampleRate: playCtx.sampleRate });
+      playRaf = requestAnimationFrame(pump); // fui-lint-ignore: R15 active only while realtime audio buffers are playing
+    };
+    pump();
+  }
+
+  function ensurePlayContext() {
+    if (!playCtx || playCtx.state === 'closed') {
+      playCtx = new AudioContext();
+      playAnalyser = playCtx.createAnalyser();
+      playAnalyser.fftSize = 512;
+      playAnalyser.smoothingTimeConstant = 0.72;
+      playAnalyser.connect(playCtx.destination);
+    }
+    if (playCtx.state === 'suspended') {
+      void playCtx.resume().catch(() => {});
+    }
+    return playCtx;
+  }
+
+  function enqueuePcm16(bytes, sampleRate = DEFAULT_OUTPUT_RATE, msgEpoch = null) {
+    if (!active || !bytes?.byteLength) return;
+    if (Number.isInteger(msgEpoch) && !epochGuard.isCurrent(msgEpoch)) return;
+    const floatSamples = pcm16BytesToFloat32(bytes);
+    if (!floatSamples.length) return;
+    const ctx = ensurePlayContext();
+    const rate = Number(sampleRate) > 0 ? Number(sampleRate) : DEFAULT_OUTPUT_RATE;
+    const audioBuf = ctx.createBuffer(1, floatSamples.length, rate);
+    audioBuf.copyToChannel(floatSamples, 0);
+
+    const src = ctx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(playAnalyser);
+
+    const now = ctx.currentTime;
+    const startAt = Math.max(now + 0.015, nextPlayAt);
+    nextPlayAt = startAt + audioBuf.duration;
+    activeSources.add(src);
+
+    if (!speaking) {
+      speaking = true;
+      emitState('speaking');
+    }
+    src.onended = () => {
+      activeSources.delete(src);
+      try { src.disconnect(); } catch { /* ignore */ }
+      if (activeSources.size === 0 && speaking) {
+        speaking = false;
+        cancelAnimationFrame(playRaf);
+        playRaf = 0;
+        onAudioFrame?.(null);
+        if (active) emitState('live');
+      }
+    };
+    try {
+      src.start(startAt);
+      startPlaybackPump();
+    } catch {
+      activeSources.delete(src);
+    }
+  }
+
+  function handleEpochAdvance(nextEpoch) {
+    if (Number.isInteger(nextEpoch)) epochGuard.syncEpoch(nextEpoch);
+    else epochGuard.nextEpoch();
+    stopPlaybackSources({ resetCaption: true });
+    if (active) emitState('live');
+  }
+
+  function handleServerMessage(rawData) {
+    if (!active && !connecting) return;
+    if (rawData instanceof ArrayBuffer) {
+      enqueuePcm16(new Uint8Array(rawData), DEFAULT_OUTPUT_RATE, epochGuard.currentEpoch());
+      return;
+    }
+    if (typeof rawData !== 'string') return;
+    let msg = null;
+    try {
+      msg = JSON.parse(rawData);
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+    const type = String(msg.type || '');
+    const msgEpoch = Number.isInteger(msg.epoch) ? msg.epoch : null;
+
+    if (type === 'epoch') {
+      handleEpochAdvance(msgEpoch);
+      return;
+    }
+    if (type === 'ready') {
+      if (msgEpoch !== null) epochGuard.syncEpoch(msgEpoch);
+      if (msg.model) modelName = String(msg.model);
+      connecting = false;
+      active = true;
+      emitState('live');
+      return;
+    }
+    if (type === 'audio') {
+      if (msgEpoch !== null && !epochGuard.isCurrent(msgEpoch)) return;
+      const b64 = msg.audio || msg.pcm || msg.data || msg.delta || '';
+      const bytes = decodeBase64ToBytes(b64);
+      const rate = Number(msg.sample_rate || msg.sampleRate || DEFAULT_OUTPUT_RATE);
+      enqueuePcm16(bytes, rate, msgEpoch);
+      return;
+    }
+    if (type === 'caption') {
+      if (msgEpoch !== null && !epochGuard.isCurrent(msgEpoch)) return;
+      if (typeof msg.delta === 'string' && msg.delta) {
+        captionBuffer += msg.delta;
+      } else if (typeof msg.text === 'string') {
+        captionBuffer = msg.text;
+      }
+      onCaption?.(captionBuffer, { ...msg, epoch: epochGuard.currentEpoch() });
+      if (msg.final) captionBuffer = '';
+      return;
+    }
+    if (type === 'transcript') {
+      onTranscript?.(msg);
+      return;
+    }
+    if (type === 'tool') {
+      onTool?.(msg);
+      return;
+    }
+    if (type === 'error') {
+      const errText = String(msg.error || msg.message || 'Realtime error');
+      stop({ reason: errText, error: errText });
+    }
+  }
+
+  function releaseMicResources() {
+    cancelAnimationFrame(micRaf);
+    micRaf = 0;
+    if (micProcessor) {
+      if (micProcessor.port) micProcessor.port.onmessage = null;
+      try { micProcessor.disconnect(); } catch { /* ignore */ }
+      micProcessor = null;
+    }
+    if (micSilentGain) {
+      try { micSilentGain.disconnect(); } catch { /* ignore */ }
+      micSilentGain = null;
+    }
+    if (micSource) {
+      try { micSource.disconnect(); } catch { /* ignore */ }
+      micSource = null;
+    }
+    if (micStream) {
+      micStream.getTracks().forEach((tr) => tr.stop());
+      micStream = null;
+    }
+    if (micCtx) {
+      if (micCtx.state !== 'closed') micCtx.close().catch(() => {});
+      micCtx = null;
+      micAnalyser = null;
+    }
+    onActiveMicInfo?.(null, null);
+    onMicFrame?.(null);
+  }
+
+  function releasePlayContext() {
+    stopPlaybackSources({ resetCaption: true });
+    if (playCtx) {
+      if (playCtx.state !== 'closed') playCtx.close().catch(() => {});
+      playCtx = null;
+      playAnalyser = null;
+    }
+  }
+
+  function sendPcmChunk(pcmBytes) {
+    if (!active || !pcmBytes?.byteLength) return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(pcmBytes); } catch { /* ignore transient close */ }
+    }
+  }
+
+  async function openMicUplink(runGen) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Microphone API unavailable');
+    }
+    const { stream, track, meta } = await openBestMicStream({
+      preferredId: getMicDeviceId() || '',
+      baseAudio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+      onSelected: (info) => onActiveMicInfo?.(null, info),
+    });
+    if (runGen !== generation) {
+      stream.getTracks().forEach((tr) => tr.stop());
+      return;
+    }
+    micStream = stream;
+    onActiveMicInfo?.(track, meta);
+    if (track) {
+      track.addEventListener('ended', () => {
+        if (runGen === generation && (active || connecting)) {
+          stop({ reason: 'mic_ended' });
+        }
+      }, { once: true });
+    }
+
+    micCtx = new AudioContext();
+    micSource = micCtx.createMediaStreamSource(stream);
+    micAnalyser = micCtx.createAnalyser();
+    micAnalyser.fftSize = 512;
+    micAnalyser.smoothingTimeConstant = 0.72;
+    micSource.connect(micAnalyser);
+
+    if (micCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      await micCtx.audioWorklet.addModule('/static/voice-capture.js');
+      if (runGen !== generation || !micCtx) {
+        releaseMicResources();
+        return;
+      }
+      const worklet = new AudioWorkletNode(micCtx, 'moss-voice-capture', {
+        processorOptions: { emitPcm16: true },
+      });
+      micSilentGain = micCtx.createGain();
+      micSilentGain.gain.value = 0;
+      worklet.port.onmessage = ({ data }) => {
+        if (runGen !== generation || !active) return;
+        if (data?.pcm16 instanceof Uint8Array || data?.pcm16 instanceof ArrayBuffer) {
+          const bytes = data.pcm16 instanceof Uint8Array ? data.pcm16 : new Uint8Array(data.pcm16);
+          sendPcmChunk(bytes);
+        } else if (data instanceof Float32Array) {
+          sendPcmChunk(resampleFloat32ToPcm16(data, micCtx?.sampleRate));
+        } else if (data?.f32 instanceof Float32Array) {
+          sendPcmChunk(resampleFloat32ToPcm16(data.f32, micCtx?.sampleRate));
+        }
+      };
+      micSource.connect(worklet);
+      worklet.connect(micSilentGain);
+      micSilentGain.connect(micCtx.destination);
+      micProcessor = worklet;
+    } else {
+      const proc = micCtx.createScriptProcessor(2048, 1, 1);
+      proc.onaudioprocess = (ev) => {
+        if (runGen !== generation || !active) return;
+        sendPcmChunk(resampleFloat32ToPcm16(ev.inputBuffer.getChannelData(0), micCtx?.sampleRate));
+      };
+      micSource.connect(proc);
+      proc.connect(micCtx.destination);
+      micProcessor = proc;
+    }
+
+    await micCtx.resume();
+    if (runGen !== generation) {
+      releaseMicResources();
+      return;
+    }
+
+    const freq = new Uint8Array(micAnalyser.frequencyBinCount);
+    const time = new Float32Array(micAnalyser.fftSize);
+    const pumpMic = () => {
+      if (runGen !== generation || (!active && !connecting) || !micAnalyser || !micCtx) {
+        micRaf = 0;
+        return;
+      }
+      micAnalyser.getByteFrequencyData(freq);
+      micAnalyser.getFloatTimeDomainData(time);
+      onMicFrame?.({ freq, time, rms: computeRms(time), sampleRate: micCtx.sampleRate });
+      micRaf = requestAnimationFrame(pumpMic); // fui-lint-ignore: R15 active only while realtime mic stream is live
+    };
+    pumpMic();
+  }
+
+  async function start() {
+    if (active || connecting) return true;
+    const runGen = ++generation;
+    connecting = true;
+    active = false;
+    captionBuffer = '';
+    emitState('connecting');
+
+    try {
+      ensurePlayContext();
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = wsPath.startsWith('ws://') || wsPath.startsWith('wss://')
+        ? wsPath
+        : `${proto}//${location.host}${wsPath}`;
+      const sock = new WebSocket(url);
+      sock.binaryType = 'arraybuffer';
+      ws = sock;
+
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Realtime WebSocket timeout')), 8000);
+        sock.onopen = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        sock.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error('Realtime WebSocket connection failed'));
+        };
+        sock.onclose = (ev) => {
+          clearTimeout(timer);
+          if (connecting) reject(new Error(ev.reason || `WebSocket closed (${ev.code})`));
+        };
+      });
+
+      if (runGen !== generation || ws !== sock) {
+        try { sock.close(); } catch { /* ignore */ }
+        return false;
+      }
+
+      sock.onmessage = (ev) => {
+        if (runGen !== generation || ws !== sock) return;
+        handleServerMessage(ev.data);
+      };
+      sock.onerror = () => {
+        if (runGen !== generation || ws !== sock) return;
+        stop({ reason: 'ws_error', error: 'Realtime channel error' });
+      };
+      sock.onclose = () => {
+        if (runGen !== generation || ws !== sock) return;
+        stop({ reason: 'ws_closed' });
+      };
+
+      active = true;
+      await openMicUplink(runGen);
+      if (runGen !== generation) return false;
+      connecting = false;
+      emitState('live');
+      return true;
+    } catch (err) {
+      if (runGen === generation) {
+        stop({ reason: 'start_failed', error: err?.message || 'Realtime failed to start' });
+      }
+      return false;
+    }
+  }
+
+  function interrupt() {
+    if (!active && !connecting) return false;
+    const next = epochGuard.nextEpoch();
+    stopPlaybackSources({ resetCaption: true });
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'interrupt', op: 'interrupt', epoch: next }));
+      } catch { /* ignore */ }
+    }
+    emitState('live');
+    return true;
+  }
+
+  function stop({ reason = 'stopped', error = '' } = {}) {
+    generation += 1;
+    const wasOn = active || connecting;
+    active = false;
+    connecting = false;
+    const sock = ws;
+    ws = null;
+    if (sock) {
+      sock.onopen = null;
+      sock.onmessage = null;
+      sock.onerror = null;
+      sock.onclose = null;
+      try { sock.close(); } catch { /* ignore */ }
+    }
+    releaseMicResources();
+    releasePlayContext();
+    if (wasOn || error) {
+      emitState(error ? 'error' : 'idle', { reason, error });
+    }
+  }
+
+  const onPageHide = () => stop({ reason: 'pagehide' });
+  window.addEventListener('pagehide', onPageHide);
+
+  return {
+    start,
+    stop,
+    interrupt,
+    isActive: () => active || connecting,
+    isSpeaking: () => speaking,
+    getEpoch: () => epochGuard.currentEpoch(),
+    getModel: () => modelName,
+    dispose() {
+      window.removeEventListener('pagehide', onPageHide);
+      stop({ reason: 'disposed' });
+    },
+  };
+}

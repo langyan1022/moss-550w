@@ -727,6 +727,10 @@
             </div>
             <div class="moss-voice-bar">
               <button class="fui-key fui-key--sm" id="comms-mic" type="button" aria-pressed="false" data-i18n="comms.mic_start">全双工语音</button>
+              <button class="fui-key fui-key--sm moss-voice-live-btn" id="voice-live-btn" type="button" aria-pressed="false" data-live-avail="checking" data-i18n-title="voice.live_title" title="云端 LIVE 真全双工实时语音通道">
+                <span class="moss-voice-live-btn__dot" aria-hidden="true"></span>
+                <span data-i18n="voice.live_btn">LIVE</span>
+              </button>
               <button class="fui-key fui-key--sm" id="comms-interrupt" type="button" disabled data-i18n="comms.interrupt">打断</button>
               <span class="moss-voice-status" id="comms-voice-status" role="status" data-i18n="voice.ready">全双工待命 · 点击开启连续语音对话</span>
             </div>
@@ -1320,6 +1324,47 @@
               </div>
             </div>
             <output id="set-voice-room-status" class="moss-card__meta" role="status"></output>
+          </div>
+
+          <div class="moss-set-card moss-voice-engine-card" id="set-voice-backend-card">
+            <div class="moss-row moss-row--tight moss-voice-engine-head">
+              <span class="fui-label" data-i18n="set.voice_engine_card">语音合成引擎与全双工通道</span>
+              <button class="fui-btn" id="set-voice-backend-refresh" type="button" data-i18n="console.refresh">刷新状态</button>
+            </div>
+            <div class="moss-voice-engine-summary">
+              <div class="moss-voice-engine-kv">
+                <span class="moss-card__meta" data-i18n="set.voice_engine_active">当前激活引擎</span>
+                <span class="fui-badge" id="set-voice-backend-active" data-state="ok">OMNIVOICE</span>
+              </div>
+              <div class="moss-voice-engine-kv">
+                <span class="moss-card__meta" data-i18n="set.voice_realtime_state">云端 Realtime LIVE</span>
+                <span class="fui-badge" id="set-voice-realtime-badge" data-state="idle" data-i18n="set.voice_realtime_checking">检测中</span>
+              </div>
+            </div>
+            <p class="moss-card__meta" id="set-voice-backend-note" data-i18n="set.voice_engine_note">8GB 显存互斥调度：同一时刻至多驻留一个本地语音模型；智能自动模式按日常短答 / 长文朗诵自动路由。</p>
+            <ul class="moss-voice-backend-list" id="set-voice-backend-list" aria-live="polite"></ul>
+            <form class="moss-stack moss-voice-backend-form" id="set-voice-backend-form" data-cs-only="true">
+              <fieldset class="moss-console-settings__fields" id="set-voice-backend-fields" disabled>
+                <legend class="fui-sr-only" data-i18n="set.voice_engine_card">语音合成引擎与全双工通道</legend>
+                <label class="moss-field">
+                  <span class="fui-label" data-i18n="set.voice_engine_select">激活语音引擎策略</span>
+                  <select class="fui-dialog__input" id="set-voice-backend-select" data-cs-only="true">
+                    <option value="omnivoice" data-i18n="set.voice_engine_omnivoice">OmniVoice 本机高保真（默认主力）</option>
+                    <option value="auto" data-i18n="set.voice_engine_auto">智能自动（日常极速 / 朗诵高保真）</option>
+                    <option value="streaming_local" data-i18n="set.voice_engine_streaming">本机流式 TTS 槽位（CosyVoice / Qwen3-TTS）</option>
+                    <option value="cloud_tts" data-i18n="set.voice_engine_cloud">云端流式合成（Token Plan TTS）</option>
+                  </select>
+                </label>
+                <label class="moss-field">
+                  <span class="fui-label" data-i18n="set.voice_streaming_url">本机流式 TTS 接口地址（127.0.0.1 / 显式安全地址）</span>
+                  <input class="fui-dialog__input" id="set-voice-streaming-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:9880/tts" data-cs-only="true">
+                </label>
+                <div class="moss-row moss-row--tight">
+                  <button class="fui-btn fui-btn--primary" id="set-voice-backend-save" type="submit" data-cs-only="true" data-i18n="set.voice_engine_save">应用引擎配置</button>
+                </div>
+              </fieldset>
+            </form>
+            <p class="moss-card__meta moss-console-settings__status" id="set-voice-backend-feedback" role="status" hidden></p>
           </div>
 
           <div class="moss-set-card">

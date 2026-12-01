@@ -6,8 +6,10 @@
  */
 import { buildGreetingSpeech } from './badge.js';
 import { isExplicitPlaybackControl } from './dialogue.js';
+import { createDeferredSpeakQueue } from './duplex-policy.js';
 import { createDuplexVoice } from './duplex-voice.js';
 import { t } from './i18n.js';
+import { createRealtimeLiveClient } from './realtime-live-client.js';
 import { createVoiceEngine } from './voice.js';
 
 export function createVoiceCoordinator({
@@ -36,7 +38,17 @@ export function createVoiceCoordinator({
     settingsDialog,
     muteStripBtn,
     stageZenMicBtn,
+    voiceLiveBtn,
   } = els;
+
+  const liveBtn = voiceLiveBtn ?? document.querySelector('#voice-live-btn');
+  const deferredQueue = createDeferredSpeakQueue({ maxRemainingMs: 20 });
+  const prevDelegatedStates = new Map();
+  let deferredPollTimer = 0;
+  let realtimeActive = false;
+  let realtimeInfo = { available: false, model: '', host: '', reason: '' };
+  let backendsProbed = false;
+  let backendsFetching = false;
 
   let voiceMicActive = false;
   let voiceSpeaking = false;
@@ -124,8 +136,8 @@ export function createVoiceCoordinator({
   }
 
   /* ── Mic Ducking, Audio Frames & Duplex Voice Engine ── */
-  function syncVoiceUi(statusKey = voiceSpeaking ? 'voice.speaking' : voiceMicActive ? 'voice.listening' : 'voice.ready', extra = '') {
-    const canInterrupt = voiceMicActive || voice.isBusy?.() || voiceSpeaking || Boolean(isWorking?.()) || hudPopups.hasPlayingMedia();
+  function syncVoiceUi(statusKey = voiceSpeaking ? 'voice.speaking' : realtimeActive ? 'voice.live_active' : voiceMicActive ? 'voice.listening' : 'voice.ready', extra = '') {
+    const canInterrupt = voiceMicActive || realtimeActive || voice.isBusy?.() || voiceSpeaking || Boolean(isWorking?.()) || hudPopups.hasPlayingMedia();
     getDialogue()?.setVoiceUi({ micActive: voiceMicActive, canInterrupt, statusKey, extra });
     if (stageZenMicBtn) stageZenMicBtn.setAttribute('aria-pressed', String(voiceMicActive));
   }
@@ -204,6 +216,164 @@ export function createVoiceCoordinator({
     targetsPlayback: (instruction) => isExplicitPlaybackControl(instruction) && hudPopups.hasPlayingMedia(),
   });
 
+  /* ── Cloud Realtime LIVE Full-Duplex Channel (/ws/realtime-duplex) ── */
+  const realtimeClient = createRealtimeLiveClient({
+    getMicDeviceId: () => voice.getMicDevice(),
+    onActiveMicInfo: (track, meta) => voice.setActiveMicInfo?.(track, meta),
+    onMicFrame,
+    onAudioFrame(frame) {
+      telemetry.updateAudioChannel('moss', frame);
+      stage.pushAudioFrame('speaking', frame);
+      if (frame?.rms != null) getBenBen()?.setAudioLevel(frame.rms * 3.0);
+    },
+    onCaption(text) {
+      stage.setCaption(text ? { text, progress: 1, cueIndex: 0, cueCount: 1, category: 'reply' } : null);
+    },
+    onTool(toolMsg) {
+      const name = toolMsg?.name || toolMsg?.tool || 'tool';
+      const detail = toolMsg?.status ? `${name} · ${toolMsg.status}` : name;
+      telemetry.addLog({ time: Date.now(), source: 'LIVE', text: `Realtime tool · ${detail}`, level: 'info' });
+    },
+    onState(info) {
+      realtimeActive = Boolean(info.active);
+      voiceSpeaking = Boolean(info.speaking);
+      voiceMicActive = Boolean(info.active);
+      hudPopups.notifySpeechState?.({ active: voiceSpeaking });
+      getBenBen()?.updateContext({ speaking: voiceSpeaking, micActive: voiceMicActive });
+      syncLiveBtn();
+      if (info.state === 'connecting') syncVoiceUi('voice.live_connecting');
+      else if (info.state === 'speaking') syncVoiceUi('voice.speaking', info.model || '');
+      else if (info.state === 'live') syncVoiceUi('voice.live_active', info.model || '');
+      else if (info.state === 'error') syncVoiceUi('voice.live_error', info.error || '');
+      else syncVoiceUi('voice.ready');
+      statusDeck.updateBannerAndStage();
+    },
+  });
+
+  function syncLiveBtn() {
+    if (!liveBtn) return;
+    const isLiveBackend = api.getMode() === 'live';
+    const avail = isLiveBackend && Boolean(realtimeInfo.available);
+    liveBtn.setAttribute('aria-pressed', String(realtimeActive));
+    if (realtimeActive) {
+      liveBtn.dataset.state = 'ok';
+      liveBtn.dataset.liveAvail = 'active';
+    } else if (avail) {
+      liveBtn.dataset.state = 'data';
+      liveBtn.dataset.liveAvail = 'ready';
+    } else {
+      liveBtn.removeAttribute('data-state');
+      liveBtn.dataset.liveAvail = isLiveBackend ? 'unavailable' : 'offline';
+    }
+    const labelSpan = liveBtn.querySelector('[data-i18n]');
+    const key = realtimeActive ? 'voice.live_on' : 'voice.live_btn';
+    if (labelSpan) {
+      labelSpan.dataset.i18n = key;
+      labelSpan.textContent = t(key);
+    }
+    liveBtn.title = avail
+      ? t('voice.live_title_ready', { model: realtimeInfo.model || 'qwen-audio-3.0-realtime-plus' })
+      : t('voice.live_title');
+  }
+
+  async function refreshVoiceBackends() {
+    if (backendsFetching || api.getMode() !== 'live') {
+      syncLiveBtn();
+      return realtimeInfo;
+    }
+    backendsFetching = true;
+    try {
+      const resp = await fetch('/api/voice/backends', { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const rt = data?.realtime_live || {};
+      realtimeInfo = {
+        available: Boolean(rt.available),
+        model: String(rt.model || ''),
+        host: String(rt.host || ''),
+        reason: String(rt.reason || ''),
+      };
+      backendsProbed = true;
+    } catch {
+      realtimeInfo = { available: false, model: '', host: '', reason: '' };
+    } finally {
+      backendsFetching = false;
+      syncLiveBtn();
+    }
+    return realtimeInfo;
+  }
+
+  async function toggleRealtimeLive() {
+    if (realtimeActive) {
+      realtimeClient.stop({ reason: 'user_toggle' });
+      syncLiveBtn();
+      return false;
+    }
+    if (api.getMode() !== 'live') {
+      syncVoiceUi('voice.live_unavailable', t('strip.offline'));
+      return false;
+    }
+    if (!backendsProbed) await refreshVoiceBackends();
+    if (!realtimeInfo.available) {
+      syncVoiceUi('voice.live_unavailable', realtimeInfo.reason || t('voice.live_need_key'));
+      return false;
+    }
+    if (meetingMuted) setMeetingMute(false);
+    voice.stopMic();
+    voice.interrupt();
+    return realtimeClient.start();
+  }
+
+  liveBtn?.addEventListener('click', () => { void toggleRealtimeLive(); });
+  window.addEventListener('moss-providers-changed', () => { void refreshVoiceBackends(); });
+  window.addEventListener('moss-voice-backend-changed', (ev) => {
+    const rt = ev.detail?.realtime_live;
+    if (rt && typeof rt === 'object') {
+      realtimeInfo = {
+        available: Boolean(rt.available),
+        model: String(rt.model || ''),
+        host: String(rt.host || ''),
+        reason: String(rt.reason || ''),
+      };
+      backendsProbed = true;
+      syncLiveBtn();
+    } else {
+      void refreshVoiceBackends();
+    }
+  });
+  syncLiveBtn();
+
+  /* ── Sage-Style Two-Phase Deferred Delegation Speak Queue ── */
+  function stopDeferredPoll() {
+    clearInterval(deferredPollTimer);
+    deferredPollTimer = 0;
+  }
+
+  function maybeFlushDeferred() {
+    if (deferredQueue.size() === 0) {
+      stopDeferredPoll();
+      return;
+    }
+    if (meetingMuted || !voice.getTtsEnabled() || api.getMode() !== 'live' || realtimeActive || document.hidden) return;
+    const idle = !voice.isSpeaking() && !voice.isBusy?.() && !voiceMicActive && !hudPopups.hasPlayingMedia();
+    const remainingMs = voice.getRemainingMs ? voice.getRemainingMs() : (idle ? 0 : 999);
+    const nextItem = deferredQueue.flushIfReady({ idle, remainingMs, now: Date.now() });
+    if (nextItem) {
+      if (deferredQueue.size() === 0) stopDeferredPoll();
+      voice.prepareOutput();
+      void voice.speakText(nextItem.text, { category: nextItem.category || 'reply', optional: true });
+    }
+  }
+
+  function armDeferredPoll() {
+    if (deferredPollTimer || deferredQueue.size() === 0) return;
+    deferredPollTimer = setInterval(maybeFlushDeferred, 120); // fui-lint-ignore: R15 active only while deferred delegation queue is non-empty
+  }
+
+  for (const evName of ['moss-speech-end', 'moss-speech-stop']) {
+    window.addEventListener(evName, () => { maybeFlushDeferred(); });
+  }
+
   /* ── Speech Room Acoustics Controls & Audition ── */
   function syncSpeechRoom() {
     if (!roomSlider || !roomValue) return;
@@ -244,7 +414,11 @@ export function createVoiceCoordinator({
   window.addEventListener('moss-speech-pending', () => {
     if (greetingPlan?.controller) pauseGreetingPreparation({ retry: true });
   });
-  window.addEventListener('pagehide', () => pauseGreetingPreparation());
+  window.addEventListener('pagehide', () => {
+    pauseGreetingPreparation();
+    stopDeferredPoll();
+    realtimeClient.stop({ reason: 'pagehide' });
+  });
 
   roomPreview?.addEventListener('click', async () => {
     if (roomAudition) { stopRoomAudition(); return; }
@@ -285,11 +459,13 @@ export function createVoiceCoordinator({
     document.body.dataset.meetingMuted = String(meetingMuted);
     if (meetingMuted) {
       preMuteTts = voice.getTtsEnabled();
+      if (realtimeActive) realtimeClient.stop({ reason: 'meeting_mute' });
       voice.interrupt();
       voice.setTtsEnabled(false);
       hudPopups.pauseActiveMedia();
     } else {
       voice.setTtsEnabled(preMuteTts);
+      maybeFlushDeferred();
     }
     syncMuteBtn();
     statusDeck.syncAuthorityDeck();
@@ -301,25 +477,58 @@ export function createVoiceCoordinator({
 
   function observeState(state, meta = {}) {
     if (isWorking?.() && greetingPlan?.controller) pauseGreetingPreparation({ retry: true });
-    const latestTurn = (state.turns || []).at(-1) || null;
+    const turns = state.turns || [];
+    const latestTurn = turns.at(-1) || null;
+    for (const tr of turns) {
+      const job = tr?.delegated_job || tr?.weather_job;
+      if (!job || !tr?.id) continue;
+      const prevStatus = prevDelegatedStates.get(tr.id);
+      prevDelegatedStates.set(tr.id, job.status);
+      if (tr.status === 'cancelled' || job.status === 'cancelled') {
+        deferredQueue.cancel(tr.id);
+        continue;
+      }
+      const becameDone = !meta.initial && prevStatus === 'pending' && job.status === 'completed';
+      if (becameDone && (tr !== latestTurn || voice.isSpeaking() || voice.isBusy?.())) {
+        const notice = tr.weather?.city
+          ? t('voice.delegated_weather_ready', { city: tr.weather.city })
+          : t('voice.delegated_ready');
+        if (deferredQueue.enqueue({ id: tr.id, text: notice, category: 'reply', readyAt: Date.now() })) {
+          armDeferredPoll();
+          maybeFlushDeferred();
+        }
+      }
+    }
     const voiceState = latestTurn?.delegated_job && !latestTurn.weather_job
-      ? { ...state, turns: [...state.turns.slice(0, -1), { ...latestTurn, weather_job: latestTurn.delegated_job }] }
+      ? { ...state, turns: [...turns.slice(0, -1), { ...latestTurn, weather_job: latestTurn.delegated_job }] }
       : state;
     voice.observeState(voiceState, { initial: meta.initial });
     syncVoiceUi();
   }
 
   function onLinkChange(info, wasLive) {
-    if (wasLive && (info.mode !== 'live' || !info.online)) voice.connectionInterrupted?.();
-    else if (info.mode === 'live' && info.online && !wasLive) voice.connectionRestored?.();
+    if (wasLive && (info.mode !== 'live' || !info.online)) {
+      voice.connectionInterrupted?.();
+      if (realtimeActive) realtimeClient.stop({ reason: 'link_lost' });
+      syncLiveBtn();
+    } else if (info.mode === 'live' && info.online && !wasLive) {
+      voice.connectionRestored?.();
+      void refreshVoiceBackends();
+    }
   }
 
   function stopSpeech() {
+    if (realtimeActive) realtimeClient.interrupt();
     voice.interrupt();
     syncVoiceUi('voice.interrupted');
   }
 
   function interruptOrCancel() {
+    if (realtimeActive) {
+      realtimeClient.interrupt();
+      syncVoiceUi('voice.interrupted');
+      return;
+    }
     const wasSpeaking = voice.isSpeaking() || voice.isBusy?.();
     voice.interrupt();
     if (wasSpeaking) { syncVoiceUi('voice.interrupted'); return; }
@@ -351,10 +560,27 @@ export function createVoiceCoordinator({
     getTtsEnabled: () => voice.getTtsEnabled(),
     setTtsEnabled: (on) => voice.setTtsEnabled(on),
     toggleTts: () => voice.setTtsEnabled(!voice.getTtsEnabled()),
-    toggleMic: () => voice.toggleMic(),
+    toggleMic: () => {
+      if (realtimeActive) realtimeClient.stop({ reason: 'switch_to_local' });
+      return voice.toggleMic();
+    },
+    toggleRealtimeLive,
+    isRealtimeActive: () => realtimeActive,
+    refreshVoiceBackends,
     prepareOutput: () => voice.prepareOutput(),
-    userAction: (verb, payload, state, opts) => voice.userAction(verb, payload, state, opts),
-    silenceWeather: (turnId) => voice.silenceWeather(turnId),
+    userAction: (verb, payload, state, opts) => {
+      if (verb === 'cancel' && payload?.turn_id) deferredQueue.cancel(payload.turn_id);
+      if (verb === 'new-chat' || verb === 'switch-chat') {
+        deferredQueue.clear();
+        stopDeferredPoll();
+        if (realtimeActive) realtimeClient.stop({ reason: verb });
+      }
+      return voice.userAction(verb, payload, state, opts);
+    },
+    silenceWeather: (turnId) => {
+      if (turnId) deferredQueue.cancel(turnId);
+      return voice.silenceWeather(turnId);
+    },
     acceptWake: (ticket) => voice.acceptWake(ticket),
     speakBadgeGreeting,
     pauseGreetingPreparation,
@@ -370,6 +596,7 @@ export function createVoiceCoordinator({
     syncVoiceUi,
     refreshI18n() {
       syncMuteBtn();
+      syncLiveBtn();
       syncVoiceUi();
     },
   };

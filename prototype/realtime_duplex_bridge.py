@@ -1,0 +1,666 @@
+"""Full-duplex Token Plan Realtime WebSocket bridge (/ws/realtime-duplex <-> qwen-audio-3.0-realtime-plus).
+
+Bridges browser PCM16 audio & control messages to Aliyun Token Plan / DashScope
+Realtime WebSocket with:
+  - Automatic decrypted credential lookup via ``model_catalog.profiles().get("aliyun")``
+    (zero hardcoded keys, zero plaintext key logging or exposure);
+  - Session-level monotonic ``output_epoch`` guard (incremented immediately on upstream
+    ``input_audio_buffer.speech_started`` or client ``interrupt``);
+  - Role-enforced read-only tool callback execution on ``response.function_call_arguments.done``
+    (strict whitelist + C-operator exclusion of host/write tools + ``redact_secrets``)
+    continuing the live stream via ``conversation.item.create`` + ``response.create``;
+  - Injectable ``upstream_ws_factory`` & ``tool_executor`` for deterministic offline verification.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from contextlib import suppress
+from datetime import date, datetime, time as dt_time, timedelta
+import inspect
+import json
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+import aiohttp
+from aiohttp import web
+
+from brain.math_date_tools import _safe_int, world_clock_reply
+from brain.registry import HOST_ONLY_TOOL_NAMES, TOOL_BY_NAME
+from brain.weather_flow import get_weather as lookup_weather_forecast
+from brain.web_tools import run_news_headlines, run_web_search
+from cognitive_utils import normalize_owner_code, redact_secrets
+from device_status import DEFAULT_DEVICE_CACHE, GIB
+from local_calendar import calendar_list_reply, list_events as list_calendar_events
+from local_overview import local_clock_reply
+import model_catalog
+
+
+DEFAULT_REALTIME_MODEL = "qwen-audio-3.0-realtime-plus"
+DEFAULT_REALTIME_VOICE = "Cherry"
+DEFAULT_REALTIME_INSTRUCTIONS = (
+    "你是 MOSS（550W），正在与操作员进行自然、简洁、低延迟的中文全双工实时语音对话。"
+    "回复请口语化、简短直接，必要时调用安全只读工具查证事实，切勿编造或泄露任何密钥与敏感信息。"
+)
+
+# Strict read-only safe tool whitelist permitted over Realtime LIVE channel
+REALTIME_SAFE_TOOLS: frozenset[str] = frozenset(
+    {
+        "get_time",
+        "get_weather",
+        "web_search",
+        "get_news_headlines",
+        "get_device_status",
+        "query_calendar",
+        "list_timers",
+    }
+)
+# Subset of REALTIME_SAFE_TOOLS restricted to CS host administrators only
+REALTIME_HOST_ONLY_TOOLS: frozenset[str] = frozenset({"query_calendar", "list_timers"}) | HOST_ONLY_TOOL_NAMES
+
+MAX_BINARY_CHUNK_BYTES = 640_000
+MAX_TOOL_OUTPUT_CHARS = 2000
+
+
+def allowed_realtime_tools(role: str) -> frozenset[str]:
+    """Return the exact tool names allowed for the given operator role ('CS' vs 'C')."""
+    if str(role or "C").strip().upper() == "CS":
+        return REALTIME_SAFE_TOOLS
+    return REALTIME_SAFE_TOOLS - REALTIME_HOST_ONLY_TOOLS
+
+
+def build_realtime_tool_schemas(role: str) -> list[dict[str, Any]]:
+    """Build OpenAI/DashScope Realtime function tool schemas filtered by RBAC role."""
+    allowed_names = sorted(allowed_realtime_tools(role))
+    tools: list[dict[str, Any]] = []
+    for name in allowed_names:
+        spec = TOOL_BY_NAME.get(name)
+        if spec is None:
+            continue
+        tools.append(
+            {
+                "type": "function",
+                "name": spec.name,
+                "description": spec.schema.get("description", ""),
+                "parameters": spec.schema.get("input_schema", {"type": "object", "properties": {}}),
+            }
+        )
+    return tools
+
+
+def _resolve_realtime_credentials(
+    profiles_fn: Callable[[], dict] | None = None,
+    *,
+    model: str = DEFAULT_REALTIME_MODEL,
+) -> tuple[str, str, str, str]:
+    """Resolve (ws_url, api_key, host, reason) from model_catalog aliyun profile without leaking secrets."""
+    try:
+        fn = profiles_fn or model_catalog.profiles
+        prof = (fn() or {}).get("aliyun")
+    except Exception:
+        return "", "", "", "无法读取阿里云百炼模型配置"
+    if prof is None:
+        return "", "", "", "未配置阿里云百炼模型提供方"
+    url = str(getattr(prof, "url", "") or "").strip()
+    if not url or not model_catalog.allowed("aliyun", url):
+        return "", "", "", "阿里云百炼服务地址未通过官方 HTTPS 域名校验"
+    host = (urlsplit(url).hostname or "").strip().lower()
+    if not host:
+        return "", "", "", "阿里云百炼服务主机名无效"
+    secret_obj = getattr(prof, "secret", None)
+    api_key = secret_obj.get_secret_value() if hasattr(secret_obj, "get_secret_value") else str(secret_obj or "")
+    api_key = api_key.strip()
+    if not api_key:
+        reason = str(getattr(prof, "reason", "") or "缺少阿里云百炼 API Key")
+        return "", "", host, reason
+    safe_model = str(model or DEFAULT_REALTIME_MODEL).strip() or DEFAULT_REALTIME_MODEL
+    ws_url = f"wss://{host}/api-ws/v1/realtime?model={safe_model}"
+    return ws_url, api_key, host, ""
+
+
+def public_realtime_status(
+    profiles_fn: Callable[[], dict] | None = None,
+    *,
+    model: str = DEFAULT_REALTIME_MODEL,
+) -> dict[str, Any]:
+    """Return non-secret Realtime LIVE availability metadata for /api/voice/backends."""
+    ws_url, api_key, host, _ = _resolve_realtime_credentials(profiles_fn, model=model)
+    return {
+        "available": bool(ws_url and api_key and host),
+        "model": str(model or DEFAULT_REALTIME_MODEL),
+        "host": host if (ws_url and api_key) else "",
+    }
+
+
+async def _default_execute_safe_tool(
+    name: str,
+    args: dict[str, Any],
+    *,
+    moss: Any = None,
+    owner_code: str = "MOSS",
+    is_host_owner: bool = False,
+) -> str:
+    """Execute one already-authorized safe read-only tool and return plain text."""
+    _ = owner_code
+    if name == "get_time":
+        loc = str(args.get("location") or "").strip()
+        return world_clock_reply(loc) if loc else local_clock_reply()
+
+    if name == "get_weather":
+        city = str(args.get("city") or "").strip()
+        period = str(args.get("period") or "current").strip() or "current"
+        if not city:
+            return "请告知需要查询天气的城市名称。"
+        reply, _ctx = await lookup_weather_forecast(city, period)
+        return str(reply or "暂时无法查询该城市天气。")
+
+    if name == "web_search":
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return "请提供需要检索的关键词。"
+        return str(await run_web_search(query))
+
+    if name == "get_news_headlines":
+        category = str(args.get("category") or "china").strip() or "china"
+        count = max(1, min(10, _safe_int(args.get("count"), 5)))
+        return str(await run_news_headlines(category=category, count=count))
+
+    if name == "get_device_status":
+        sample = await DEFAULT_DEVICE_CACHE.read()
+        parts: list[str] = []
+        cpu_pct = sample.get("cpu_percent")
+        if cpu_pct is not None:
+            parts.append(f"CPU 负载 {cpu_pct:.0f}%")
+        gpu = sample.get("gpu") or {}
+        if gpu.get("percent") is not None:
+            parts.append(f"GPU {gpu.get('name') or ''} 负载 {gpu['percent']:.0f}%")
+        mem = sample.get("memory") or {}
+        if mem.get("available") is not None and mem.get("total"):
+            parts.append(f"可用内存 {mem['available'] / GIB:.1f} / {mem['total'] / GIB:.1f} GiB")
+        bat = sample.get("battery") or {}
+        if bat.get("present") is not False and bat.get("percent") is not None:
+            parts.append(f"电量 {bat['percent']:.0f}%")
+        return "；".join(parts) + "。" if parts else "暂时无法读取硬件状态。"
+
+    if name == "query_calendar":
+        if not is_host_owner:
+            return "当前为非管理员授权身份，不能读取主机个人日程。"
+        if moss is None or not hasattr(moss, "db"):
+            return "当前会话未挂载本机日历服务。"
+        day_key = str(args.get("day") or "today").strip()
+        today_d = date.today()
+        if day_key == "this_week":
+            start_d = today_d - timedelta(days=today_d.weekday())
+            end_d = start_d + timedelta(days=7)
+            detail = f"本周（{start_d.isoformat()} 至 {(end_d - timedelta(days=1)).isoformat()}）"
+        elif day_key == "next_week":
+            start_d = today_d - timedelta(days=today_d.weekday()) + timedelta(days=7)
+            end_d = start_d + timedelta(days=7)
+            detail = f"下周（{start_d.isoformat()} 至 {(end_d - timedelta(days=1)).isoformat()}）"
+        elif day_key == "next_7_days":
+            start_d = today_d
+            end_d = today_d + timedelta(days=7)
+            detail = f"未来 7 天（{start_d.isoformat()} 至 {(end_d - timedelta(days=1)).isoformat()}）"
+        else:
+            offset = {"today": 0, "tomorrow": 1, "day_after_tomorrow": 2}.get(day_key, 0)
+            label = {"today": "今天", "tomorrow": "明天", "day_after_tomorrow": "后天"}.get(day_key, "今天")
+            start_d = today_d + timedelta(days=offset)
+            end_d = start_d + timedelta(days=1)
+            detail = f"{label}（{start_d.isoformat()}）"
+        start_ts = int(datetime.combine(start_d, dt_time.min).astimezone().timestamp())
+        end_ts = int(datetime.combine(end_d, dt_time.min).astimezone().timestamp())
+        intent_cal = {"start": start_ts, "end": end_ts, "detail": detail}
+        return calendar_list_reply(intent_cal, list_calendar_events(moss.db, intent_cal))
+
+    if name == "list_timers":
+        if not is_host_owner:
+            return "当前为非管理员授权身份，不能读取主机个人待办提醒。"
+        if moss is None or not hasattr(moss, "timers"):
+            return "当前会话未挂载本机提醒服务。"
+        return str(moss.timers.execute({"action": "list"}))
+
+    return "工具未在实时语音安全白名单中，已拒绝执行。"
+
+
+def _decode_upstream_event(msg: Any) -> dict[str, Any] | None:
+    """Normalize an aiohttp WSMessage, JSON string, or dict from upstream into a dict."""
+    if isinstance(msg, dict):
+        return msg
+    if isinstance(msg, str):
+        try:
+            parsed = json.loads(msg)
+            return parsed if isinstance(parsed, dict) else None
+        except ValueError:
+            return None
+    msg_type = getattr(msg, "type", None)
+    if msg_type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+        return None
+    if msg_type == aiohttp.WSMsgType.TEXT:
+        try:
+            parsed = json.loads(msg.data)
+            return parsed if isinstance(parsed, dict) else None
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+class RealtimeDuplexBridge:
+    """Full-duplex gateway bridging /ws/realtime-duplex to qwen-audio-3.0-realtime-plus."""
+
+    def __init__(
+        self,
+        *,
+        moss: Any = None,
+        owner_code: str = "MOSS",
+        role: str = "C",
+        upstream_ws_factory: Callable[..., Any] | None = None,
+        tool_executor: Callable[..., Any] | None = None,
+        profiles_fn: Callable[[], dict] | None = None,
+        model: str = DEFAULT_REALTIME_MODEL,
+        voice_name: str = DEFAULT_REALTIME_VOICE,
+        instructions: str = DEFAULT_REALTIME_INSTRUCTIONS,
+    ) -> None:
+        self.moss = moss
+        self.owner_code = normalize_owner_code(owner_code)
+        self.role = str(role or "C").strip().upper()
+        self.is_host_owner = self.role == "CS"
+        self._upstream_ws_factory = upstream_ws_factory
+        self._tool_executor = tool_executor
+        self._profiles_fn = profiles_fn
+        self.model = str(model or DEFAULT_REALTIME_MODEL).strip() or DEFAULT_REALTIME_MODEL
+        self.voice_name = str(voice_name or DEFAULT_REALTIME_VOICE).strip() or DEFAULT_REALTIME_VOICE
+        self.instructions = str(instructions or DEFAULT_REALTIME_INSTRUCTIONS)
+        self.output_epoch: int = 1
+        self._epoch_lock = asyncio.Lock()
+
+    async def _send_browser(self, browser_ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
+        if browser_ws.closed:
+            return
+        await browser_ws.send_json(payload)
+
+    async def _send_upstream(self, upstream_ws: Any, payload: dict[str, Any]) -> None:
+        if getattr(upstream_ws, "closed", False):
+            return
+        await upstream_ws.send_json(payload)
+
+    async def bump_epoch(self, browser_ws: web.WebSocketResponse, *, reason: str) -> int:
+        """Monotonically increment session output_epoch and notify browser immediately."""
+        async with self._epoch_lock:
+            self.output_epoch += 1
+            epoch = self.output_epoch
+        await self._send_browser(browser_ws, {"type": "epoch", "epoch": epoch, "reason": reason})
+        return epoch
+
+    def _session_update_payload(self) -> dict[str, Any]:
+        return {
+            "type": "session.update",
+            "session": {
+                "modalities": ["text", "audio"],
+                "instructions": self.instructions,
+                "voice": self.voice_name,
+                "input_audio_format": "pcm16",
+                "output_audio_format": "pcm16",
+                "input_audio_transcription": {"model": "gummy-realtime-v1"},
+                "turn_detection": {
+                    "type": "server_vad",
+                    "threshold": 0.5,
+                    "prefix_padding_ms": 300,
+                    "silence_duration_ms": 500,
+                },
+                "tools": build_realtime_tool_schemas(self.role),
+                "tool_choice": "auto",
+            },
+        }
+
+    async def _handle_function_call(
+        self,
+        upstream_ws: Any,
+        browser_ws: web.WebSocketResponse,
+        event: dict[str, Any],
+    ) -> None:
+        call_id = str(event.get("call_id") or "").strip()
+        name = str(event.get("name") or "").strip()
+        raw_args = event.get("arguments")
+        epoch = self.output_epoch
+
+        if not call_id or not name:
+            return
+
+        if name not in REALTIME_SAFE_TOOLS:
+            output_text = "工具未在实时语音安全白名单中，已拒绝执行。"
+            await self._send_browser(
+                browser_ws,
+                {"type": "tool", "epoch": epoch, "name": name, "call_id": call_id, "status": "blocked", "reason": "not_whitelisted"},
+            )
+        elif not self.is_host_owner and name in REALTIME_HOST_ONLY_TOOLS:
+            output_text = "当前为 C 级普通权限，禁止调用主机个人数据或系统工具。"
+            await self._send_browser(
+                browser_ws,
+                {"type": "tool", "epoch": epoch, "name": name, "call_id": call_id, "status": "blocked", "reason": "rbac_denied"},
+            )
+        else:
+            parsed_args: dict[str, Any] = {}
+            if isinstance(raw_args, dict):
+                parsed_args = raw_args
+            elif isinstance(raw_args, str) and raw_args.strip():
+                try:
+                    loaded = json.loads(raw_args)
+                    if isinstance(loaded, dict):
+                        parsed_args = loaded
+                except ValueError:
+                    parsed_args = {}
+
+            await self._send_browser(
+                browser_ws,
+                {"type": "tool", "epoch": epoch, "name": name, "call_id": call_id, "status": "running"},
+            )
+            try:
+                if self._tool_executor is not None:
+                    res = self._tool_executor(name, parsed_args, role=self.role, owner_code=self.owner_code)
+                    if inspect.isawaitable(res):
+                        res = await res
+                    raw_out = str(res or "")
+                else:
+                    raw_out = await _default_execute_safe_tool(
+                        name,
+                        parsed_args,
+                        moss=self.moss,
+                        owner_code=self.owner_code,
+                        is_host_owner=self.is_host_owner,
+                    )
+                output_text = redact_secrets(raw_out)[:MAX_TOOL_OUTPUT_CHARS]
+                await self._send_browser(
+                    browser_ws,
+                    {
+                        "type": "tool",
+                        "epoch": self.output_epoch,
+                        "name": name,
+                        "call_id": call_id,
+                        "status": "done",
+                        "summary": output_text[:240],
+                    },
+                )
+            except (ValueError, RuntimeError, OSError, TimeoutError, aiohttp.ClientError) as exc:
+                safe_err = redact_secrets(str(exc) or type(exc).__name__)[:240]
+                output_text = f"工具调用失败：{safe_err}"
+                await self._send_browser(
+                    browser_ws,
+                    {
+                        "type": "tool",
+                        "epoch": self.output_epoch,
+                        "name": name,
+                        "call_id": call_id,
+                        "status": "error",
+                        "error": safe_err,
+                    },
+                )
+
+        # Feed sanitized tool output back into the live session and continue answering without dropping stream
+        await self._send_upstream(
+            upstream_ws,
+            {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": redact_secrets(output_text)[:MAX_TOOL_OUTPUT_CHARS],
+                },
+            },
+        )
+        await self._send_upstream(upstream_ws, {"type": "response.create"})
+
+    async def _pump_upstream(self, upstream_ws: Any, browser_ws: web.WebSocketResponse) -> None:
+        async for raw_msg in upstream_ws:
+            event = _decode_upstream_event(raw_msg)
+            if event is None:
+                if getattr(raw_msg, "type", None) in (
+                    aiohttp.WSMsgType.CLOSE,
+                    aiohttp.WSMsgType.CLOSING,
+                    aiohttp.WSMsgType.CLOSED,
+                    aiohttp.WSMsgType.ERROR,
+                ):
+                    break
+                continue
+            ev_type = str(event.get("type") or "").strip()
+            if not ev_type:
+                continue
+
+            if ev_type == "input_audio_buffer.speech_started":
+                await self.bump_epoch(browser_ws, reason="speech_started")
+            elif ev_type in ("response.audio.delta", "response.output_audio.delta"):
+                delta = event.get("delta")
+                if isinstance(delta, str) and delta:
+                    await self._send_browser(
+                        browser_ws,
+                        {"type": "audio", "epoch": self.output_epoch, "audio": delta, "sample_rate": 24000},
+                    )
+            elif ev_type in (
+                "response.audio_transcript.delta",
+                "response.output_audio_transcript.delta",
+                "response.text.delta",
+            ):
+                delta = event.get("delta")
+                if isinstance(delta, str) and delta:
+                    await self._send_browser(
+                        browser_ws,
+                        {
+                            "type": "caption",
+                            "epoch": self.output_epoch,
+                            "role": "assistant",
+                            "delta": delta,
+                            "final": False,
+                        },
+                    )
+            elif ev_type in (
+                "response.audio_transcript.done",
+                "response.output_audio_transcript.done",
+                "response.text.done",
+            ):
+                text = str(event.get("transcript") or event.get("text") or "")
+                await self._send_browser(
+                    browser_ws,
+                    {
+                        "type": "caption",
+                        "epoch": self.output_epoch,
+                        "role": "assistant",
+                        "text": text,
+                        "final": True,
+                    },
+                )
+            elif ev_type == "conversation.item.input_audio_transcription.completed":
+                text = str(event.get("transcript") or "")
+                if text:
+                    await self._send_browser(
+                        browser_ws,
+                        {
+                            "type": "transcript",
+                            "epoch": self.output_epoch,
+                            "role": "user",
+                            "text": text,
+                            "final": True,
+                        },
+                    )
+            elif ev_type == "response.function_call_arguments.done":
+                await self._handle_function_call(upstream_ws, browser_ws, event)
+            elif ev_type == "error":
+                err_obj = event.get("error")
+                raw_err = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj or "云端实时通道异常")
+                await self._send_browser(
+                    browser_ws,
+                    {"type": "error", "epoch": self.output_epoch, "error": redact_secrets(str(raw_err))[:300]},
+                )
+
+    async def _pump_browser(self, browser_ws: web.WebSocketResponse, upstream_ws: Any) -> None:
+        async for msg in browser_ws:
+            if msg.type == web.WSMsgType.BINARY:
+                chunk = bytes(msg.data)
+                if not chunk:
+                    continue
+                if len(chunk) > MAX_BINARY_CHUNK_BYTES:
+                    await self._send_browser(
+                        browser_ws, {"type": "error", "epoch": self.output_epoch, "error": "音频分片过大"}
+                    )
+                    continue
+                if len(chunk) % 2:
+                    chunk = chunk[:-1]
+                if not chunk:
+                    continue
+                await self._send_upstream(
+                    upstream_ws,
+                    {"type": "input_audio_buffer.append", "audio": base64.b64encode(chunk).decode("ascii")},
+                )
+            elif msg.type == web.WSMsgType.TEXT:
+                try:
+                    cmd = json.loads(msg.data)
+                    if not isinstance(cmd, dict):
+                        raise ValueError("需要 JSON 控制消息")
+                except ValueError as err:
+                    await self._send_browser(
+                        browser_ws, {"type": "error", "epoch": self.output_epoch, "error": str(err)}
+                    )
+                    continue
+                op = str(cmd.get("op") or cmd.get("type") or "").strip().lower()
+                if op == "ping":
+                    await self._send_browser(
+                        browser_ws, {"type": "pong", "epoch": self.output_epoch, "seq": cmd.get("seq")}
+                    )
+                elif op == "interrupt":
+                    await self.bump_epoch(browser_ws, reason="client_interrupt")
+                    await self._send_upstream(upstream_ws, {"type": "response.cancel"})
+                elif op == "audio":
+                    b64 = cmd.get("audio")
+                    if isinstance(b64, str) and b64:
+                        await self._send_upstream(upstream_ws, {"type": "input_audio_buffer.append", "audio": b64})
+                elif op == "commit":
+                    await self._send_upstream(upstream_ws, {"type": "input_audio_buffer.commit"})
+                    await self._send_upstream(upstream_ws, {"type": "response.create"})
+                elif op == "text":
+                    user_text = str(cmd.get("text") or "").strip()
+                    if user_text:
+                        await self._send_upstream(
+                            upstream_ws,
+                            {
+                                "type": "conversation.item.create",
+                                "item": {
+                                    "type": "message",
+                                    "role": "user",
+                                    "content": [{"type": "input_text", "text": user_text[:1000]}],
+                                },
+                            },
+                        )
+                        await self._send_upstream(upstream_ws, {"type": "response.create"})
+                elif op == "close":
+                    break
+                else:
+                    await self._send_browser(
+                        browser_ws,
+                        {"type": "error", "epoch": self.output_epoch, "error": f"未知实时控制指令: {op}"},
+                    )
+            elif msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.CLOSING, web.WSMsgType.CLOSED, web.WSMsgType.ERROR):
+                break
+
+    async def handle_websocket(self, request: web.Request) -> web.WebSocketResponse:
+        """Accept browser /ws/realtime-duplex WebSocket and bridge to cloud Realtime LIVE."""
+        browser_ws = web.WebSocketResponse(max_msg_size=1_048_576, heartbeat=25.0)
+        await browser_ws.prepare(request)
+
+        ws_url, api_key, host, reason = _resolve_realtime_credentials(self._profiles_fn, model=self.model)
+        if self._upstream_ws_factory is None and (not ws_url or not api_key):
+            await self._send_browser(
+                browser_ws,
+                {
+                    "type": "error",
+                    "epoch": self.output_epoch,
+                    "code": "unconfigured",
+                    "fallback_local": True,
+                    "error": redact_secrets(reason or "未配置阿里云百炼 Token Plan 凭据，已保持本地全双工模式。"),
+                },
+            )
+            await browser_ws.close(code=1000, message=b"unconfigured")
+            return browser_ws
+
+        if self._upstream_ws_factory is not None and not ws_url:
+            host = host or "mock.realtime.local"
+            ws_url = f"wss://{host}/api-ws/v1/realtime?model={self.model}"
+
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        session: aiohttp.ClientSession | None = None
+        upstream_ws: Any = None
+        try:
+            if self._upstream_ws_factory is not None:
+                cand = self._upstream_ws_factory(ws_url, headers)
+                upstream_ws = await cand if inspect.isawaitable(cand) else cand
+            else:
+                session = aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=30))
+                upstream_ws = await session.ws_connect(ws_url, headers=headers, heartbeat=25.0, max_msg_size=4_194_304)
+
+            await self._send_upstream(upstream_ws, self._session_update_payload())
+            await self._send_browser(
+                browser_ws,
+                {
+                    "type": "ready",
+                    "epoch": self.output_epoch,
+                    "model": self.model,
+                    "host": host,
+                    "role": self.role,
+                    "tools": sorted(allowed_realtime_tools(self.role)),
+                },
+            )
+
+            up_task = asyncio.create_task(self._pump_upstream(upstream_ws, browser_ws))
+            down_task = asyncio.create_task(self._pump_browser(browser_ws, upstream_ws))
+            try:
+                _done, pending = await asyncio.wait(
+                    {up_task, down_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                for task in _done:
+                    if not task.cancelled():
+                        exc = task.exception()
+                        if exc is not None and not isinstance(exc, (ConnectionError, aiohttp.ClientConnectionError)):
+                            await self._send_browser(
+                                browser_ws,
+                                {
+                                    "type": "error",
+                                    "epoch": self.output_epoch,
+                                    "code": "stream_error",
+                                    "fallback_local": True,
+                                    "error": redact_secrets(str(exc) or type(exc).__name__)[:300],
+                                },
+                            )
+            finally:
+                for task in (up_task, down_task):
+                    if not task.done():
+                        task.cancel()
+                        with suppress(asyncio.CancelledError, Exception):
+                            await task
+        except (OSError, TimeoutError, aiohttp.ClientError, RuntimeError, ValueError) as exc:
+            await self._send_browser(
+                browser_ws,
+                {
+                    "type": "error",
+                    "epoch": self.output_epoch,
+                    "code": "upstream_unavailable",
+                    "fallback_local": True,
+                    "error": redact_secrets(str(exc) or "云端实时语音连接失败")[:300],
+                },
+            )
+        finally:
+            if upstream_ws is not None:
+                close_fn = getattr(upstream_ws, "close", None)
+                if callable(close_fn):
+                    with suppress(Exception):
+                        res = close_fn()
+                        if inspect.isawaitable(res):
+                            await res
+            if session is not None:
+                with suppress(Exception):
+                    await session.close()
+            if not browser_ws.closed:
+                with suppress(Exception):
+                    await browser_ws.close()
+        return browser_ws

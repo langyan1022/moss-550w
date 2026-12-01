@@ -8,6 +8,8 @@ from uuid import uuid4
 import aiohttp
 from aiohttp import web
 
+from cognitive_utils import redact_secrets
+from realtime_duplex_bridge import RealtimeDuplexBridge, public_realtime_status
 from voice.pronunciation import entry_key, lexicon_stats, load_entries, save_entries
 from voice_output import SPEECH_RATES, SpeechInputError
 
@@ -24,6 +26,8 @@ def install_voice_routes(
     speech_session_warm: bool,
     can_warm_microphone,
     root_dir: Path,
+    moss=None,
+    realtime_ws_factory=None,
 ):
     """Register voice WebSocket, streaming ASR, turn detection, and TTS routes plus shutdown hooks."""
 
@@ -256,6 +260,8 @@ def install_voice_routes(
 
             if request.path == "/api/speak-batch":
                 waves, mode = await speech.render_batch(body.get("texts"), disconnected, category=category, **room)
+                backend_used = getattr(speech, "_last_rendered_backend", "omnivoice")
+                headers["X-MOSS-Voice"] = {"streaming_local": "StreamingLocal", "cloud_tts": "CloudTTS"}.get(backend_used, "OmniVoice")
                 multipart = aiohttp.MultipartWriter("form-data")
                 for index, data in enumerate(waves):
                     part = multipart.append(data, {"Content-Type": "audio/wav"})
@@ -267,6 +273,8 @@ def install_voice_routes(
             binary = await speech.render(body.get("text"), disconnected, category=category,
                                          cached_only=category == "media" and body.get("prefer_cached") is True,
                                          timings=timings, **room)
+            backend_used = getattr(speech, "_last_rendered_backend", "omnivoice")
+            headers["X-MOSS-Voice"] = {"streaming_local": "StreamingLocal", "cloud_tts": "CloudTTS"}.get(backend_used, "OmniVoice")
             headers["Server-Timing"] = ", ".join(f"{name};dur={duration:.1f}" for name, duration in timings.items())
             headers["X-MOSS-Batch-Capable"] = "1" if speech.batch_capable else "0"
             if binary is None:
@@ -282,17 +290,88 @@ def install_voice_routes(
 
     pronunciation_lock = asyncio.Lock()
 
-    def _is_cs_admin(request) -> bool:
+    def _resolve_identity(request) -> dict:
         ident = request.get("moss_identity")
         if isinstance(ident, dict) and ident.get("role"):
-            return ident.get("role") == "CS"
+            return ident
         auth_check = request.app.get("moss_auth_check")
         if callable(auth_check):
             ok, resolved = auth_check(request)
-            if not ok:
-                return False
-            return isinstance(resolved, dict) and resolved.get("role") == "CS"
-        return True
+            if ok and isinstance(resolved, dict):
+                return resolved
+            return {"code": "GUEST", "role": "C"}
+        return {"code": "MOSS", "role": "CS"}
+
+    def _is_cs_admin(request) -> bool:
+        return _resolve_identity(request).get("role") == "CS"
+
+    async def get_voice_backends(request):
+        try:
+            pfn = request.app.get("moss_realtime_profiles_fn")
+            rt_info = await asyncio.to_thread(public_realtime_status, pfn)
+            snap = speech.backends.snapshot(realtime_info=rt_info, can_edit=_is_cs_admin(request))
+            return web.json_response(snap, headers={"Cache-Control": "no-store"})
+        except (ValueError, OSError) as exc:
+            return web.json_response(
+                {"error": redact_secrets(str(exc))},
+                status=500,
+                headers={"Cache-Control": "no-store"},
+            )
+
+    async def update_voice_backends(request):
+        if not _is_cs_admin(request):
+            role = _resolve_identity(request).get("role", "C")
+            return web.json_response(
+                {
+                    "error": "当前为 C 级普通权限，修改语音引擎配置需 CS 管理员授权。",
+                    "required_role": "CS",
+                    "role": role,
+                },
+                status=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            body = await read_json_dict(request)
+            has_url = "streaming_url" in body
+            raw_url = body.get("streaming_url") if has_url else None
+            if has_url and raw_url is not None and not isinstance(raw_url, str):
+                raise ValueError("streaming_url 必须是字符串。")
+            raw_active = body.get("active")
+            if raw_active is not None and not isinstance(raw_active, str):
+                raise ValueError("active 必须是字符串。")
+            await speech.backends.switch_backend(
+                active=raw_active,
+                streaming_url=raw_url,
+                has_streaming_url=has_url,
+            )
+            pfn = request.app.get("moss_realtime_profiles_fn")
+            rt_info = await asyncio.to_thread(public_realtime_status, pfn)
+            snap = speech.backends.snapshot(realtime_info=rt_info, can_edit=True)
+            return web.json_response(snap, headers={"Cache-Control": "no-store"})
+        except (ValueError, UnicodeDecodeError) as exc:
+            return web.json_response(
+                {"error": redact_secrets(str(exc))},
+                status=400,
+                headers={"Cache-Control": "no-store"},
+            )
+        except OSError as exc:
+            return web.json_response(
+                {"error": redact_secrets(str(exc) or "保存语音引擎配置失败")},
+                status=500,
+                headers={"Cache-Control": "no-store"},
+            )
+
+    async def realtime_duplex_ws(request):
+        ident = _resolve_identity(request)
+        bridge = RealtimeDuplexBridge(
+            moss=moss,
+            owner_code=str(ident.get("code") or "MOSS"),
+            role=str(ident.get("role") or "C"),
+            upstream_ws_factory=realtime_ws_factory or request.app.get("moss_realtime_ws_factory"),
+            tool_executor=request.app.get("moss_realtime_tool_executor"),
+            profiles_fn=request.app.get("moss_realtime_profiles_fn"),
+        )
+        return await bridge.handle_websocket(request)
 
     async def list_pronunciations(request):
         try:
@@ -402,9 +481,12 @@ def install_voice_routes(
         web.post("/api/transcribe/stream/reset", transcribe_stream_reset),
         web.post("/api/transcribe/turn-check", transcribe_turn_check),
         web.get("/ws/voice", voice_ws),
+        web.get("/ws/realtime-duplex", realtime_duplex_ws),
         web.post("/api/speak", speak),
         web.post("/api/speak-batch", speak),
         web.post("/api/prepare-speech", prepare_speech),
+        web.get("/api/voice/backends", get_voice_backends),
+        web.post("/api/voice/backends", update_voice_backends),
         web.get("/api/voice/pronunciations", list_pronunciations),
         web.post("/api/voice/pronunciations/preview", preview_pronunciation),
         web.post("/api/voice/pronunciations", mutate_pronunciations),

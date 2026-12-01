@@ -1,3 +1,4 @@
+import { escapeHtml } from './hud/utils.js';
 import { onLocaleChange, t } from './i18n.js';
 import { createVoiceLexiconController } from './voice-lexicon.js';
 
@@ -517,6 +518,126 @@ function installConsoleSettings() {
     }
   });
 
+  const vbCard = get('set-voice-backend-card');
+  const vbRefresh = get('set-voice-backend-refresh');
+  const vbActiveBadge = get('set-voice-backend-active');
+  const vbRealtimeBadge = get('set-voice-realtime-badge');
+  const vbList = get('set-voice-backend-list');
+  const vbForm = get('set-voice-backend-form');
+  const vbFields = get('set-voice-backend-fields');
+  const vbSelect = get('set-voice-backend-select');
+  const vbUrl = get('set-voice-streaming-url');
+  const vbFeedback = get('set-voice-backend-feedback');
+  let vbData = null;
+  let vbLoading = false;
+  let vbSaving = false;
+  let vbLoaded = false;
+  let vbDirty = false;
+  const isLiveBackend = () => !demo && document.body.dataset.backend !== 'simulated';
+
+  function renderVoiceBackends() {
+    if (!vbCard) return;
+    if (vbFields) vbFields.disabled = !canAccess() || vbLoading || vbSaving || !vbData;
+    if (!vbData) {
+      if (vbList) vbList.replaceChildren();
+      return;
+    }
+    const activeId = String(vbData.active || 'omnivoice');
+    if (vbActiveBadge) {
+      vbActiveBadge.textContent = activeId.toUpperCase();
+      vbActiveBadge.dataset.state = activeId === 'auto' ? 'data' : 'ok';
+    }
+    const rt = vbData.realtime_live || {};
+    if (vbRealtimeBadge) {
+      const avail = Boolean(rt.available);
+      vbRealtimeBadge.dataset.state = avail ? 'ok' : 'idle';
+      vbRealtimeBadge.textContent = avail
+        ? `${t('set.voice_realtime_ready')}${rt.model ? ' · ' + rt.model : ''}`
+        : t('set.voice_realtime_unavail');
+    }
+    if (vbSelect && !vbDirty) {
+      const hasOpt = [...vbSelect.options].some((opt) => opt.value === activeId);
+      if (hasOpt) vbSelect.value = activeId;
+    }
+    const backends = Array.isArray(vbData.backends) ? vbData.backends : [];
+    const streamingEntry = backends.find((item) => item.id === 'streaming_local');
+    if (vbUrl && !vbDirty) {
+      vbUrl.value = String(vbData.streaming_url || streamingEntry?.url || '');
+    }
+    if (vbList) {
+      vbList.innerHTML = backends.map((item) => {
+        const isCurrent = item.id === activeId;
+        const availState = item.available ? 'ok' : (item.configured ? 'warn' : 'idle');
+        const availText = item.available
+          ? t('set.voice_engine_avail')
+          : (item.configured ? t('set.voice_engine_unavail') : t('set.voice_engine_unconfigured'));
+        const streamChip = item.streaming
+          ? `<span class="fui-badge" data-state="data">${escapeHtml(t('set.voice_engine_streaming_tag'))}</span>`
+          : '';
+        return `<li class="moss-voice-backend-row"${isCurrent ? ' data-active="true"' : ''}>`
+          + `<span class="moss-voice-backend-row__name"><strong>${escapeHtml(item.label || item.id)}</strong><code class="fui-num">${escapeHtml(item.id)}</code></span>`
+          + `<span class="moss-voice-backend-row__tags">${streamChip}<span class="fui-badge" data-state="${availState}">${escapeHtml(availText)}</span></span>`
+          + '</li>';
+      }).join('');
+    }
+  }
+
+  async function loadVoiceBackends() {
+    if (!vbCard || vbLoading || vbSaving) return;
+    if (vbFields) vbFields.disabled = true;
+    if (!isLiveBackend()) {
+      if (vbRealtimeBadge) {
+        vbRealtimeBadge.dataset.state = 'idle';
+        vbRealtimeBadge.textContent = t('set.voice_realtime_unavail');
+      }
+      feedback(vbFeedback, 'console.offline', { error: true });
+      return;
+    }
+    vbLoading = true;
+    feedback(vbFeedback, 'console.loading');
+    try {
+      vbData = await requestApi('/api/voice/backends');
+      vbLoaded = true;
+      vbDirty = false;
+      renderVoiceBackends();
+      feedback(vbFeedback);
+    } catch (error) {
+      vbData = null;
+      renderVoiceBackends();
+      feedback(vbFeedback, null, { reason: error.message, error: true });
+    } finally {
+      vbLoading = false;
+      if (vbFields) vbFields.disabled = !canAccess() || !vbData;
+    }
+  }
+
+  vbRefresh?.addEventListener('click', () => { vbDirty = false; void loadVoiceBackends(); });
+  vbForm?.addEventListener('input', () => { vbDirty = true; });
+  vbForm?.addEventListener('change', () => { vbDirty = true; });
+  vbForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!canAccess() || vbLoading || vbSaving) return;
+    const payload = { active: String(vbSelect?.value || 'omnivoice') };
+    const rawUrl = String(vbUrl?.value || '').trim();
+    if (rawUrl || vbData?.streaming_url) payload.streaming_url = rawUrl;
+    vbSaving = true;
+    if (vbFields) vbFields.disabled = true;
+    feedback(vbFeedback, 'console.saving');
+    try {
+      vbData = await requestApi('/api/voice/backends', payload);
+      vbLoaded = true;
+      vbDirty = false;
+      renderVoiceBackends();
+      feedback(vbFeedback, 'set.voice_engine_saved');
+      window.dispatchEvent(new CustomEvent('moss-voice-backend-changed', { detail: vbData }));
+    } catch (error) {
+      feedback(vbFeedback, null, { reason: error.message, error: true });
+    } finally {
+      vbSaving = false;
+      if (vbFields) vbFields.disabled = !canAccess() || !vbData;
+    }
+  });
+
   const lexiconCard = get('set-lexicon-card');
   const voiceLexicon = createVoiceLexiconController({
     dom: {
@@ -551,6 +672,7 @@ function installConsoleSettings() {
     const showProvider = visible(providerSection);
     const showLibrary = visible(librarySection);
     const showOnlineMusic = Boolean(omSection && visible(omSection));
+    const showVoiceBackend = Boolean(vbCard && dialog.open && !vbCard.closest('[hidden]') && !document.hidden);
     const showLexicon = Boolean(lexiconCard && dialog.open && !lexiconCard.closest('[hidden]') && !document.hidden);
     if (!dialog.open) {
       apiKey.value = '';
@@ -561,6 +683,8 @@ function installConsoleSettings() {
       if (omJamendoId) omJamendoId.value = '';
       omDirty = false;
       omLoaded = false;
+      vbDirty = false;
+      vbLoaded = false;
       syncSecretBadges();
       voiceLexicon.stopAudio();
     }
@@ -568,6 +692,7 @@ function installConsoleSettings() {
     if (showProvider && !cascadeLoaded) void syncCascade();
     if (showLibrary && !libraryShown) void loadLibrary();
     if (showOnlineMusic && !omLoaded && !omDirty) void loadOnlineMusic();
+    if (showVoiceBackend && !vbLoaded && !vbDirty) void loadVoiceBackends();
     voiceLexicon.syncVisibility(showLexicon);
     if (!showLibrary || !canAccess()) {
       clearTimeout(scanPoll);
@@ -577,6 +702,7 @@ function installConsoleSettings() {
     providerFields.disabled = !canAccess() || loadingProviders || savingProvider || !providers.length;
     if (cascadeCheck) cascadeCheck.disabled = !canAccess() || cascadeSaving;
     if (omFields) omFields.disabled = !canAccess() || omLoading || omSaving || !omHasConfig;
+    if (vbFields) vbFields.disabled = !canAccess() || vbLoading || vbSaving || !vbData;
     providersShown = showProvider;
     libraryShown = showLibrary;
     omShown = showOnlineMusic;
@@ -588,6 +714,8 @@ function installConsoleSettings() {
   omSection?.addEventListener('toggle', syncVisibility);
   window.addEventListener('moss-settings-tab', syncVisibility);
   window.addEventListener('moss-auth-switched', () => {
+    vbLoaded = false;
+    vbDirty = false;
     voiceLexicon.resetCache();
     syncVisibility();
   });
@@ -602,6 +730,7 @@ function installConsoleSettings() {
     syncSecretBadges();
     updateAvailability();
     renderLibrary();
+    renderVoiceBackends();
     voiceLexicon.refreshI18n();
   });
   syncVisibility();

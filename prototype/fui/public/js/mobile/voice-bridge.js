@@ -40,6 +40,7 @@ export function createMobileVoiceBridge({
   onFlashError,
   onAuthRequired,
   onCaptionState,
+  onIdle,
 }) {
   let ttsOn = (() => { try { return localStorage.getItem('moss-mobile.tts') === '1'; } catch { return false; } })();
   if (ttsBtn) {
@@ -60,6 +61,10 @@ export function createMobileVoiceBridge({
   let activeSpeakAudio = null;
   let activeSpeakUrl = '';
   let activeSpeakAbort = null;
+  let outputEpoch = 0;
+  let idleTimer = 0;
+  let tearingDown = false;
+  const idleListeners = new Set();
 
   let liveStreamSession = null;
   let liveStreamChain = Promise.resolve();
@@ -76,7 +81,37 @@ export function createMobileVoiceBridge({
     onCaptionState?.({ active: false, text: '', index: 0, total: 0, progress: 0 });
   }
 
-  function stopSpeakAudio() {
+  function isSpeaking() {
+    return Boolean(activeSpeakAudio || activeSpeakAbort);
+  }
+
+  function cancelIdleSchedule() {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = 0;
+    }
+  }
+
+  function scheduleIdleEmit(reason = 'idle') {
+    cancelIdleSchedule();
+    if (tearingDown) return;
+    const scheduledEpoch = outputEpoch;
+    idleTimer = setTimeout(() => {
+      idleTimer = 0;
+      if (tearingDown || scheduledEpoch !== outputEpoch || isSpeaking() || micStream || openingMic) return;
+      const payload = { epoch: outputEpoch, reason, ts: Date.now() };
+      if (typeof onIdle === 'function') {
+        try { onIdle(payload); } catch { /* ignore */ }
+      }
+      for (const fn of [...idleListeners]) {
+        try { fn(payload); } catch { /* ignore */ }
+      }
+    }, 0);
+  }
+
+  function stopSpeakAudio({ scheduleIdle = true } = {}) {
+    outputEpoch += 1;
+    cancelIdleSchedule();
     if (activeSpeakAbort) {
       activeSpeakAbort.abort();
       activeSpeakAbort = null;
@@ -90,6 +125,9 @@ export function createMobileVoiceBridge({
       activeSpeakUrl = '';
     }
     emitCaptionInactive();
+    if (scheduleIdle && !tearingDown && !micStream && !openingMic) {
+      scheduleIdleEmit('stopped');
+    }
   }
 
   function splitSpeakSegments(text) {
@@ -121,7 +159,13 @@ export function createMobileVoiceBridge({
   }
 
   async function playSpeakBlob(blob, signal, meta = {}) {
-    if (signal.aborted || !blob || !blob.size) return;
+    const expectedEpoch = meta.epoch;
+    const isBlobStale = () => (
+      tearingDown
+      || signal.aborted
+      || (expectedEpoch !== undefined && expectedEpoch !== outputEpoch)
+    );
+    if (isBlobStale() || !blob || !blob.size) return;
     const url = URL.createObjectURL(blob);
     const player = new Audio(url);
     activeSpeakAudio = player;
@@ -130,7 +174,7 @@ export function createMobileVoiceBridge({
     const capTotal = Math.max(1, Number(meta.total) || 1);
     const capIndex = Math.min(capTotal, Math.max(1, Number(meta.index) || 1));
     const emitCaption = (progress) => {
-      if (signal.aborted || activeSpeakAudio !== player) return;
+      if (isBlobStale() || activeSpeakAudio !== player) return;
       onCaptionState?.({
         active: true,
         text: capText,
@@ -174,24 +218,38 @@ export function createMobileVoiceBridge({
       player.addEventListener('loadedmetadata', onMeta, { once: true });
       player.addEventListener('ended', onEnded, { once: true });
       player.addEventListener('error', finish, { once: true });
+      if (isBlobStale()) {
+        finish();
+        return;
+      }
       emitCaption(0);
       player.play().catch(finish);
     });
   }
 
   async function speakReply(text, { force = false } = {}) {
-    if ((!ttsOn && !force) || !text || micStream) return;
-    stopSpeakAudio();
-    const aborter = new AbortController();
-    activeSpeakAbort = aborter;
+    if ((!ttsOn && !force) || !text || micStream || openingMic || tearingDown) return false;
+    stopSpeakAudio({ scheduleIdle: false });
+    const myEpoch = outputEpoch;
     const segs = splitSpeakSegments(text);
     if (!segs.length) {
-      if (activeSpeakAbort === aborter) activeSpeakAbort = null;
-      return;
+      scheduleIdleEmit('empty');
+      return false;
     }
+    const aborter = new AbortController();
+    activeSpeakAbort = aborter;
+    const isStale = () => (
+      tearingDown
+      || aborter.signal.aborted
+      || myEpoch !== outputEpoch
+      || (!ttsOn && !force)
+      || Boolean(micStream)
+      || openingMic
+    );
+    let played = false;
     try {
       for (let i = 0; i < segs.length; i += 2) {
-        if (aborter.signal.aborted) break;
+        if (isStale()) break;
         const pair = segs.slice(i, i + 2);
         if (pair.length === 2) {
           const resp = await fetch('/api/speak-batch', {
@@ -200,36 +258,54 @@ export function createMobileVoiceBridge({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ texts: pair, category: 'reply', room_amount: 100 }),
           });
+          if (isStale()) {
+            void resp.body?.cancel?.().catch(() => {});
+            break;
+          }
           if (resp.ok) {
             const form = await resp.formData();
+            if (isStale()) break;
             const b0 = form.get('0');
             const b1 = form.get('1');
             if (b0 instanceof Blob && b1 instanceof Blob && b0.size > 44 && b1.size > 44) {
-              await playSpeakBlob(b0, aborter.signal, { text: pair[0], index: i + 1, total: segs.length });
-              await playSpeakBlob(b1, aborter.signal, { text: pair[1], index: i + 2, total: segs.length });
+              await playSpeakBlob(b0, aborter.signal, { text: pair[0], index: i + 1, total: segs.length, epoch: myEpoch });
+              if (isStale()) break;
+              await playSpeakBlob(b1, aborter.signal, { text: pair[1], index: i + 2, total: segs.length, epoch: myEpoch });
+              if (!isStale()) played = true;
               continue;
             }
           }
         }
         for (let j = 0; j < pair.length; j++) {
           const seg = pair[j];
-          if (aborter.signal.aborted) break;
+          if (isStale()) break;
           const resp = await fetch('/api/speak', {
             method: 'POST',
             signal: aborter.signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text: seg, category: 'reply', room_amount: 100 }),
           });
+          if (isStale()) {
+            void resp.body?.cancel?.().catch(() => {});
+            break;
+          }
           if (!resp.ok) break;
-          await playSpeakBlob(await resp.blob(), aborter.signal, { text: seg, index: i + j + 1, total: segs.length });
+          const blob = await resp.blob();
+          if (isStale()) break;
+          await playSpeakBlob(blob, aborter.signal, { text: seg, index: i + j + 1, total: segs.length, epoch: myEpoch });
+          if (!isStale()) played = true;
         }
       }
     } catch { /* ignore */ } finally {
       if (activeSpeakAbort === aborter) {
         activeSpeakAbort = null;
         emitCaptionInactive();
+        if (myEpoch === outputEpoch && !tearingDown && !micStream && !openingMic) {
+          scheduleIdleEmit(played ? 'completed' : 'ended');
+        }
       }
     }
+    return played && myEpoch === outputEpoch;
   }
 
   function closeMobileVoiceWs() {
@@ -494,12 +570,13 @@ export function createMobileVoiceBridge({
         stoppingMic = false;
         micBtn.disabled = false;
         micBtn.textContent = '语音';
+        if (!isSpeaking() && !micStream && !openingMic) scheduleIdleEmit('mic_ended');
       }
       return;
     }
     openingMic = true;
     const myGen = ++micOpenGen;
-    stopSpeakAudio();
+    stopSpeakAudio({ scheduleIdle: false });
     if (audioEl && !audioEl.paused && audioEl.volume > 0.25) {
       preMicAudioVol = audioEl.volume;
       audioEl.volume = 0.2;
@@ -616,20 +693,31 @@ export function createMobileVoiceBridge({
       micBtn.textContent = '无麦';
     } finally {
       openingMic = false;
+      if (!isSpeaking() && !micStream) scheduleIdleEmit('mic_aborted');
     }
   });
 
   return {
     speakReply,
-    stopSpeakAudio,
-    shouldAutoSpeak: () => Boolean(ttsOn && !micStream),
+    stopSpeakAudio: () => stopSpeakAudio({ scheduleIdle: true }),
+    shouldAutoSpeak: () => Boolean(ttsOn && !micStream && !openingMic),
     isTtsEnabled: () => ttsOn,
     isMicActive: () => Boolean(micStream),
+    isSpeaking,
+    getOutputEpoch: () => outputEpoch,
+    onIdle(cb) {
+      if (typeof cb !== 'function') return () => {};
+      idleListeners.add(cb);
+      return () => idleListeners.delete(cb);
+    },
     teardown() {
+      tearingDown = true;
+      cancelIdleSchedule();
+      idleListeners.clear();
       micOpenGen += 1;
       closeMobileVoiceWs();
       void releaseMicResources();
-      stopSpeakAudio();
+      stopSpeakAudio({ scheduleIdle: false });
     },
   };
 }

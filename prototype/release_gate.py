@@ -336,6 +336,12 @@ def run_stage_unit():
 
     results["v90_arch_consolidation"] = run_cmd([sys.executable, "verify_v90_arch_consolidation.py"], label="verify_v90_arch_consolidation.py")
     print(f"  [PASS] verify_v90_arch_consolidation ({results['v90_arch_consolidation']['seconds']}s, {results['v90_arch_consolidation']['tail']})")
+
+    results["v91_duplex_and_realtime"] = run_cmd([sys.executable, "verify_v91_duplex_and_realtime.py"], label="verify_v91_duplex_and_realtime.py")
+    print(f"  [PASS] verify_v91_duplex_and_realtime ({results['v91_duplex_and_realtime']['seconds']}s, {results['v91_duplex_and_realtime']['tail']})")
+
+    results["duplex_policy"] = run_cmd(["node", "fui/scripts/verify-duplex-policy.cjs"], label="verify-duplex-policy.cjs")
+    print(f"  [PASS] verify-duplex-policy ({results['duplex_policy']['seconds']}s, {results['duplex_policy']['tail']})")
     return results
 
 

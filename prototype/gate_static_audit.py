@@ -40,6 +40,7 @@ LEAF_NO_BRAIN_MODULES = (
     "media_intent_parser.py",
     "turn_suggestions.py",
     "tactical_modes.py",
+    "voice_backends.py",
 )
 
 FILE_LINE_LIMITS = {

@@ -1418,3 +1418,97 @@ body[data-zen="true"] .moss-tagstrip-bottom {
   border-color: var(--fui-crit);
   color: var(--fui-crit);
 }
+
+/* ── 8. v9.1 Full-Duplex LIVE Toggle & Voice Synthesis Engine Settings Card ── */
+.moss-voice-live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fui-space-1);
+  border-radius: var(--fui-radius-control);
+}
+.moss-voice-live-btn__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--fui-radius);
+  background: var(--fui-text-dim);
+  flex: none;
+}
+.moss-voice-live-btn[data-live-avail="ready"] {
+  border-color: var(--fui-data);
+  color: var(--fui-data);
+}
+.moss-voice-live-btn[data-live-avail="ready"] .moss-voice-live-btn__dot {
+  background: var(--fui-data);
+}
+.moss-voice-live-btn[aria-pressed="true"] {
+  border-color: var(--fui-ok);
+  background: var(--fui-surface-2);
+  color: var(--fui-ok);
+}
+.moss-voice-live-btn[aria-pressed="true"] .moss-voice-live-btn__dot {
+  background: var(--fui-ok);
+}
+.moss-voice-engine-head {
+  justify-content: space-between;
+  align-items: center;
+}
+.moss-voice-engine-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--fui-space-2);
+}
+.moss-voice-engine-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fui-space-2);
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-1);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-voice-backend-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fui-space-1);
+}
+.moss-voice-backend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--fui-space-2);
+  padding: var(--fui-space-1) var(--fui-space-2);
+  border: 1px solid var(--fui-line-1);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+  font-size: var(--fui-text-label);
+}
+.moss-voice-backend-row[data-active="true"] {
+  border-color: var(--fui-ok);
+  background: var(--fui-surface-1);
+}
+.moss-voice-backend-row__name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fui-space-2);
+  color: var(--fui-text-hi);
+}
+.moss-voice-backend-row__name code {
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+}
+.moss-voice-backend-row__tags {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fui-space-1);
+}
+.moss-voice-backend-form {
+  padding-top: var(--fui-space-1);
+  border-top: 1px solid var(--fui-line-1);
+}
+@media (max-width: 640px) {
+  .moss-voice-engine-summary {
+    grid-template-columns: 1fr;
+  }
+}

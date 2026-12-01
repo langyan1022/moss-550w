@@ -23,6 +23,7 @@ from device_status import GIB, memory_sample
 from voice import pronunciation as _pronunciation
 from voice.pronunciation import apply_pronunciations, inspect_pronunciations
 from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
+from voice_backends import SpeechBackendRegistry
 
 SPEECH_RATES = {"reply": 1.15, "media": 1.18, "confirm": 1.10, "notice": 1.08,
                 "warm": 1.05, "verse": 0.90, "verse-warm": 0.90}
@@ -76,7 +77,7 @@ class SpeechInputError(ValueError):
 
 
 class MossSpeech:
-    def __init__(self, data, *, idle_seconds=150, standby_seconds=0):
+    def __init__(self, data, *, idle_seconds=150, standby_seconds=0, backend_registry=None):
         self.root = Path(__file__).resolve().parent / "voice"
         self.studio = Path(os.environ.get("VOICESTUDIO_ROOT", r"E:\VoiceStudio"))
         self.cache = data / "voice-prompts"
@@ -103,6 +104,10 @@ class MossSpeech:
         self._closed_sessions = OrderedDict()
         self._active_cancel_event: asyncio.Event | None = None
         self._bg_tasks: set[asyncio.Task] = set()
+        self.backends = backend_registry if backend_registry is not None else SpeechBackendRegistry(data)
+        self.backends.register_release_callback("omnivoice", self.unload_for_backend_switch)
+        self.backends.register_cache_clear_callback(self.invalidate_pronunciation_cache)
+        self._last_rendered_backend = "omnivoice"
 
     def _spawn_bg(self, coro) -> asyncio.Task:
         t = asyncio.get_running_loop().create_task(coro)
@@ -126,7 +131,7 @@ class MossSpeech:
         return bool(self._session_warm_ready and self.worker and self.worker.returncode is None and not self.closing)
 
     async def prepare_imports(self):
-        if self.closing or self.lock.locked():
+        if self.closing or self.lock.locked() or self.backends.active in ("streaming_local", "cloud_tts"):
             return
         async with self.lock:
             if self.worker and self.worker.returncode is None:
@@ -144,6 +149,8 @@ class MossSpeech:
                 self._release_after(IMPORT_PREPARE_SECONDS)
 
     async def prepare_microphone(self, key, *, eligible, prime=True):
+        if self.backends.active in ("streaming_local", "cloud_tts"):
+            return False
         if self.session_warm_ready and eligible():
             return True
         if (self._mic_task and not self._mic_task.done()):
@@ -244,7 +251,7 @@ class MossSpeech:
         self._session_warm_ready = False
 
     async def prepare_session(self, key, *, eligible, ttl_seconds=SESSION_WARM_SECONDS, prime=True):
-        if self.closing or key in self._closed_sessions or not eligible():
+        if self.closing or key in self._closed_sessions or not eligible() or self.backends.active in ("streaming_local", "cloud_tts"):
             return False
         if (self._session_key == key and self._session_warm_ready
                 and self.worker and self.worker.returncode is None):
@@ -616,8 +623,34 @@ class MossSpeech:
 
     async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100):
         started = perf_counter()
+        cleaned, _ = self._prepare_spoken_input(text, category)
+        target_backend = self.backends.resolve_backend_for(cleaned, category)
+        if target_backend in ("streaming_local", "cloud_tts"):
+            if type(room_amount) is not int or not 0 <= room_amount <= 150:
+                raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
+            if self.closing or disconnected():
+                raise ConnectionAbortedError()
+            if cached_only:
+                return None
+            await self.backends.ensure_gpu_exclusive(target_backend)
+            if target_backend == "streaming_local":
+                wav_bytes = await self.backends.synthesize_streaming_local(
+                    cleaned, category=category, speed=SPEECH_RATES[category],
+                )
+            else:
+                wav_bytes = await self.backends.synthesize_cloud_tts(cleaned, category=category)
+            self._last_rendered_backend = target_backend
+            if timings is not None:
+                timings["tts"] = (perf_counter() - started) * 1000
+            return wav_bytes
+
+        if self.backends.resident_gpu_backend not in (None, "omnivoice"):
+            await self.backends.ensure_gpu_exclusive("omnivoice")
+        else:
+            self.backends.mark_gpu_resident("omnivoice")
         data, mode = await self._render_many([self._spoken(text, category)], category, disconnected, cached_only, timings,
                                              room_amount=room_amount)
+        self._last_rendered_backend = "omnivoice"
         if timings is not None:
             elapsed = (perf_counter() - started) * 1000
             timings["tts"] = elapsed
@@ -632,8 +665,36 @@ class MossSpeech:
                 or any(not isinstance(t, str) or not t.strip() or len(t) > 160 for t in texts)
                 or sum(map(len, texts)) > 240):
             raise SpeechInputError("需要两个非空文本段，每段最多 160 个字符，合计最多 240 个字符")
-        return await self._render_many([self._spoken(t, category) for t in texts], category, disconnected, False,
-                                       room_amount=room_amount)
+        joined = "".join(t.strip() for t in texts)
+        target_backend = self.backends.resolve_backend_for(joined, category)
+        if target_backend in ("streaming_local", "cloud_tts"):
+            if type(room_amount) is not int or not 0 <= room_amount <= 150:
+                raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
+            if self.closing or disconnected():
+                raise ConnectionAbortedError()
+            await self.backends.ensure_gpu_exclusive(target_backend)
+            waves = []
+            for segment in texts:
+                if self.closing or disconnected():
+                    raise ConnectionAbortedError()
+                if target_backend == "streaming_local":
+                    wav_bytes = await self.backends.synthesize_streaming_local(
+                        segment.strip(), category=category, speed=SPEECH_RATES[category],
+                    )
+                else:
+                    wav_bytes = await self.backends.synthesize_cloud_tts(segment.strip(), category=category)
+                waves.append(wav_bytes)
+            self._last_rendered_backend = target_backend
+            return waves, target_backend
+
+        if self.backends.resident_gpu_backend not in (None, "omnivoice"):
+            await self.backends.ensure_gpu_exclusive("omnivoice")
+        else:
+            self.backends.mark_gpu_resident("omnivoice")
+        result = await self._render_many([self._spoken(t, category) for t in texts], category, disconnected, False,
+                                         room_amount=room_amount)
+        self._last_rendered_backend = "omnivoice"
+        return result
 
     async def _render_many(self, texts, category, disconnected, cached_only, timings=None, *, room_amount=100):
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
@@ -853,6 +914,23 @@ class MossSpeech:
         finally:
             if group:
                 group.Close()
+
+    async def unload_for_backend_switch(self):
+        """Release OmniVoice worker & warmups without closing MossSpeech so another GPU TTS backend can run."""
+        if self._active_cancel_event is not None:
+            self._active_cancel_event.set()
+        self._cancel_release()
+        self._forget_microphone()
+        self._forget_session()
+        if self._session_cancel:
+            with suppress(OSError):
+                await asyncio.to_thread(self._session_cancel.touch)
+        for pending in (self._mic_task, self._session_task):
+            if pending and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+        self._mic_task = self._session_task = None
+        await self.idle()
 
     async def idle(self):
         async with self.lock:

@@ -359,7 +359,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     ADMIN_WRITE_PATHS = frozenset({
         "/api/select-model", "/api/console-settings/providers", "/api/console-settings/library",
         "/api/online-music/config", "/api/online-music/ping", "/api/online-music/scrobble",
-        "/api/music/prefs", "/api/voice/pronunciations",
+        "/api/music/prefs", "/api/voice/pronunciations", "/api/voice/backends",
         "/api/iot/config", "/api/iot/ha-mcp-discover", "/api/ha/service",
         "/api/hardware/moss/command", "/api/hardware/moss/telemetry", "/api/hardware/moss/audio", "/api/hardware/moss/token",
         "/api/proactive/config", "/api/proactive/briefing",
@@ -570,7 +570,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         app, voice=voice, speech=speech, read_json_dict=_read_json_dict,
         speech_prepare=speech_prepare, speech_mic_warm=speech_mic_warm,
         speech_mic_warm_on_activity=speech_mic_warm_on_activity, speech_session_warm=speech_session_warm,
-        can_warm_microphone=can_warm_microphone, root_dir=ROOT,
+        can_warm_microphone=can_warm_microphone, root_dir=ROOT, moss=moss,
     )
     install_console_routes(
         app, moss, stopped, local_engine=local_engine, qwen_backend=qwen_backend,

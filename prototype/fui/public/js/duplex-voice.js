@@ -1,5 +1,6 @@
 import { activateVoice } from './agent-voice.moss.js?v=fui-live';
 import { normalizeSpoken } from '/static/voice-wake.js?v=spoken-stop';
+import { classifyPlaybackUtterance, createSlidingVoiceGate } from './duplex-policy.js';
 import { safeUuid } from './safe-web.js';
 
 const ACTIVE = new Set(['thinking', 'pending', 'saving']);
@@ -24,6 +25,24 @@ export function createDuplexVoice(output, {
     'wake-interrupt': wakeInterrupt, 'wake-status': document.createElement('small'),
     interrupt: document.getElementById('comms-interrupt'), message};
   let recordState = false, changeDevice, lastChat, lastOwner, lastMode, microphonePreparation;
+  const voiceGate = createSlidingVoiceGate({ windowSize: 10, minHits: 8, rmsThreshold: 0.024 });
+  let backchannelResumeTimer = 0;
+  let speechStartedAt = 0;
+
+  function clearBackchannelResume() {
+    clearTimeout(backchannelResumeTimer);
+    backchannelResumeTimer = 0;
+  }
+
+  function armBackchannelResume() {
+    clearBackchannelResume();
+    backchannelResumeTimer = setTimeout(() => {
+      backchannelResumeTimer = 0;
+      if (output.isPaused?.() && !capture?.processingInput?.()) {
+        output.resumeSpeech?.();
+      }
+    }, 2400);
+  }
 
   try {
     const previous = localStorage.getItem('moss.conversation.micDevice');
@@ -35,7 +54,9 @@ export function createDuplexVoice(output, {
   }
 
   function interruptSpeech() {
-    if (!(output.isSpeaking() || output.isBusy?.())) return false;
+    clearBackchannelResume();
+    voiceGate.reset();
+    if (!(output.isSpeaking() || output.isBusy?.() || output.isPaused?.())) return false;
     output.interrupt();
     return true;
   }
@@ -124,7 +145,21 @@ export function createDuplexVoice(output, {
     onCaptureState({recording}) { recordState = recording; onMicState({active: recording}); },
     onWakeState: syncWakeState,
     status: speakStatus,
-    draw: (time, freq, sampleRate) => onMicFrame(time ? {time, freq, sampleRate} : null),
+    draw: (time, freq, sampleRate) => {
+      onMicFrame(time ? {time, freq, sampleRate} : null);
+      if (time && output.isSpeaking?.() && !output.isPaused?.() && (recordState || wakeInterrupt.checked)) {
+        const echoMatch = speechStartedAt > 0 && (performance.now() - speechStartedAt) < 160;
+        const gate = voiceGate.push(time, { echoMatch });
+        if (gate.triggered) {
+          voiceGate.reset();
+          if (output.isSpeakingStatement?.() && output.pauseSpeech?.()) {
+            armBackchannelResume();
+          } else {
+            interruptSpeech();
+          }
+        }
+      }
+    },
     pendingCalendar: () => getState()?.turns?.find(row => row.status === 'pending' && CALENDAR.has(row.desktop_confirmation?.action))?.id,
     replaceableReply: () => getState()?.turns?.find(row => row.status === 'thinking' && row.conversation_replaceable === true)?.id,
     targetsPlayback,
@@ -132,8 +167,30 @@ export function createDuplexVoice(output, {
     onActualSpeech: prepareForSpokenInput,
     onAcceptedWake: prepareImports,
     onInterrupt: interruptSpeech,
-    send: (text, calendarTurn, replyTurn) => STOP_SPEECH.test(normalizeSpoken(text)) && interruptSpeech() ? true :
-      onTranscript(text, {spoken: true, calendarTurn, replyTurn}),
+    send: (text, calendarTurn, replyTurn) => {
+      clearBackchannelResume();
+      voiceGate.reset();
+      if (output.isSpeaking?.() || output.isPaused?.()) {
+        const verdict = classifyPlaybackUtterance(text, {
+          speakingStatement: output.isSpeakingStatement?.() !== false,
+        });
+        if (verdict.action === 'resume') {
+          if (output.isPaused?.()) output.resumeSpeech?.();
+          onStatus('voice.resumed');
+          return true;
+        }
+        if (verdict.action === 'interrupt' && !verdict.shouldSubmit) {
+          interruptSpeech();
+          return true;
+        }
+        if (verdict.action === 'interrupt' && verdict.shouldSubmit) {
+          interruptSpeech();
+          return onTranscript(text, {spoken: true, calendarTurn, replyTurn});
+        }
+      }
+      return STOP_SPEECH.test(normalizeSpoken(text)) && interruptSpeech() ? true :
+        onTranscript(text, {spoken: true, calendarTurn, replyTurn});
+    },
     submitOverlappingDecision({original, filtered, turnId, calendarTurn, heardInPlayback}) {
       if (!turnId || heardInPlayback || !/^(?:确认|取消|算了|保留|不)/u.test(normalizeSpoken(original))) return null;
       const shortDecline = !filtered && /^(?:取消|算了)$/u.test(normalizeSpoken(original));
@@ -188,7 +245,22 @@ export function createDuplexVoice(output, {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) releasePreparation();
   });
-  window.addEventListener('pagehide', releasePreparation);
+  window.addEventListener('moss-speech-start', () => {
+    speechStartedAt = performance.now();
+    voiceGate.reset();
+  });
+  for (const evName of ['moss-speech-end', 'moss-speech-stop', 'moss-speech-error']) {
+    window.addEventListener(evName, () => {
+      speechStartedAt = 0;
+      clearBackchannelResume();
+      voiceGate.reset();
+    });
+  }
+  window.addEventListener('pagehide', () => {
+    clearBackchannelResume();
+    voiceGate.reset();
+    releasePreparation();
+  });
 
   function setChecked(control, enabled) {
     control.checked = Boolean(enabled);
