@@ -83,3 +83,13 @@ def selected_city(identifier):
     """Resolve a browser-supplied identifier using only the bundled points."""
     if isinstance(identifier, str) and (entry := _by_id().get(identifier)) is not None:
         return entry.copy()
+
+
+def named_international_city(query):
+    """Resolve an exact catalog name such as 东京 or 日本东京 to its forecast coordinates."""
+    name = query.strip().removesuffix("市")
+    matches = [city for city in city_catalog()["international"] if name in
+               (city["name"], city["country"] + city["name"])]
+    if len(matches) == 1:
+        city = matches[0]
+        return {"name": city["name"], "latitude": city["latitude"], "longitude": city["longitude"], "kind": "city"}

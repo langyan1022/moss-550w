@@ -970,5 +970,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     resumeWake: () => { if (wake.checked && !current && !speaking) resumeWake(200); },
     listenAfterWake,
     stopNativeNext:() => { if (current?.kind === "native-next") cancel("本次接续录音已结束。"); },
+    processingInput:() => Boolean(current && (current.endpoint?.heard || current.busy || current.next
+      || current.phase === "recognizing" || current.phase === "flushing")),
     active:() => current?.kind === "conversation" || current?.kind === "native-next"};
 }

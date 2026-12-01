@@ -92,7 +92,7 @@ async def answer(
     text = turn["user"]
     weather_text = normalize_weather_erhua(text)
     colloquial_text = normalize_colloquial_erhua(text)
-    compound_request = is_compound_request(colloquial_text, weather_text)
+    compound_request = is_compound_request(colloquial_text, weather_text, song_title=(named or {}).get("title", ""))
     nearby_location = configured_location or browser_location
     required = JEV if jev is not None else SONG if named else None
     day_follow = DAY_FOLLOWUP.fullmatch(weather_text.strip())

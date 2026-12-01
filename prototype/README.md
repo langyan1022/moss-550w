@@ -54,6 +54,16 @@ uv sync --frozen --group browser --group media-test --python 3.11.15
 .\.venv\Scripts\python.exe -u serve.py --lan-host 192.168.1.100 --tls-port 18443
 ```
 
+### 在主桌面连续提问
+
+在首页输入或说“查东京明天的天气”，看到“正在后台查天气，可以继续对话。”就可以接着提问。“那后天呢？”会沿用东京并创建独立的一轮。较晚的结果显示在发起查询的消息下。可以在那一轮点取消，或刷新页面查看最终结果。只有当前页面发起的最新天气回复可以自动播报。
+
+主桌面通过 `POST /api/message` 提交 `chat_id`、`background_weather: true` 和 32 位小写十六进制 `weather_request_id`。已委派的同一请求重投后仍对应 SQLite 中同一条话轮。用 `POST /api/cancel-weather` 提交该轮的 `chat_id` 和 `turn_id` 可独立取消。查询最多同时运行四个。页面断线期间结果仍可保存，服务进程退出时未完成的查询会在原轮标明中断。
+
+在当前目录运行 `verify_weather_delegation_browser.py`、`verify_weather_delegation_access.py` 和 `verify_weather_delegation_lifecycle.py` 可分别复验浏览器对话、登录权限和任务恢复。运行浏览器用例需 Edge 及项目的 browser 依赖组。
+
+主桌面的 OmniVoice 单句与连续播报共用离线发音词典，含 144,628 个有读音提示的词语和 32,570 个成语。遇到同词异读，优先匹配明确的上下文，例如“勤奋好学”读 hào，“简单好学”读 hǎo。聊天和字幕保留原句。用户发音词表可覆盖内置读音，录制好的问候语和状态播报沿用已有缓存。[词库来源](./voice/mandarin_dictionary.NOTICE.md) · [语境词表](./voice/mandarin_pronunciations.json) · [主桌面回归](./verify_mandarin_pronunciation.py)
+
 ### 3. 本地媒体与在线音乐配置
 
 - **本地音乐示例**：将 [`local_media/sources.example.json`](./local_media/sources.example.json) 复制为 `local_media/sources.json` 并填入你的媒体文件夹，或在控制台中通过 **设置 → 媒体库** 新增。

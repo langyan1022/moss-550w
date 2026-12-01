@@ -768,7 +768,7 @@ export function createMiniMossController({ onCycleCamera } = {}) {
 
   syncStageAspect();
   syncCameraUi();
-  requestAnimationFrame(() => { // fui-ok: R15 — one-shot initial paint after layout
+  requestAnimationFrame(() => { // fui-lint-ignore: R15 one-shot initial paint after layout
     syncStageAspect();
     drawWireframe();
   });

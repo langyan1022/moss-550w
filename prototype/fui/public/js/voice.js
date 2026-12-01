@@ -871,14 +871,19 @@ export function createVoiceEngine({
       return;
     }
     if (action !== 'message' && action !== 'approve') return;
-    if (keepSpeech) return;
+    if (keepSpeech) {
+      silenceWeather();
+      return;
+    }
     interruptSpeech();
     prepareOutput({ deferred: deferOutput });
     if (state) {
       owner = {
         chat: state.chat_id,
+        ownerCode: state.owner_code,
         id: payload.turn_id || null,
         text: payload.text,
+        weatherRequestId: payload.weatherRequestId,
         previous: new Set((state.turns || []).map((t) => t.id)),
         importsRequested: false,
         prepared: false,
@@ -1318,7 +1323,11 @@ export function createVoiceEngine({
     }
   }
 
-  function observeState(state, { initial = false } = {}) {
+  function silenceWeather(turnId) {
+    if (owner && (!turnId || owner.weatherRequestId === turnId)) owner.quietWeather = true;
+  }
+
+  function observeState(state, { initial = false, inputBusy = false } = {}) {
     if (draftChat !== state?.chat_id) {
       clearDraftPreparation();
       draftPrepared = false;
@@ -1360,6 +1369,13 @@ export function createVoiceEngine({
     }
     if (key === lastSpeechState) return;
     if (!['pending', 'replied', 'saved', 'error'].includes(latest.status)) return;
+    if (latest.weather_job && (latest.weather_job.status !== 'completed' || latest.weather_job.late
+        || owner?.weatherRequestId !== latest.id || owner.chat !== state.chat_id || owner.ownerCode !== state.owner_code || owner.quietWeather
+        || inputBusy || ttsActive || document.hidden
+        || canStartOptionalSpeech?.() === false)) {
+      lastSpeechState = key;
+      return;
+    }
 
     const { text, category, expression, narration } = conversationSpeech(latest, state.turns);
     const words = text || (latest.status === 'saved' && latest.receipt ? '已保存。' : '');
@@ -1409,6 +1425,7 @@ export function createVoiceEngine({
       else if (prepared?.id === id) discardPrepared();
     },
     userAction,
+    silenceWeather,
     speakText,
     prepareGreeting,
     prepareOutput,

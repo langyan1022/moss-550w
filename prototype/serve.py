@@ -25,6 +25,7 @@ import win32job
 
 from core import Moss, WINDOW_IMAGE_PROVIDER
 from context_tools import recognize_capture
+from desktop_weather_jobs import WeatherJobLimit
 from device_status import DEFAULT_DEVICE_CACHE
 from jev_handoff import DRAFT_HANDOFF_ENABLED
 from mcp_configured import MCP_DATA
@@ -598,6 +599,15 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
                 raise ValueError("需要 JSON 对象")
             if verb == "new-chat":
                 await moss.new_chat(owner_code=owner)
+            elif verb == "cancel-weather":
+                chat_id, turn_id = body.get("chat_id"), body.get("turn_id")
+                if (not isinstance(chat_id, str) or not chat_id or not isinstance(turn_id, str)
+                        or not re.fullmatch("[0-9a-f]{32}", turn_id)):
+                    return web.json_response({"error": "请指定天气查询所属的对话和轮次。"}, status=400)
+                try:
+                    await moss.cancel_weather(turn_id, chat_id=chat_id, owner_code=owner)
+                except KeyError:
+                    return web.json_response({"error": "这段对话中找不到该天气查询。"}, status=404)
             elif verb == "transport-result":
                 moss.finish_transport(body, owner_code=owner)
             elif verb in {"media-select", "media-event"}:
@@ -628,6 +638,17 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
                 arg = body.get(fields[verb])
                 if not isinstance(arg, str) or not arg.strip():
                     raise ValueError("缺少文字或操作标识")
+                weather_args = {}
+                if verb == "message" and ("background_weather" in body or "weather_request_id" in body):
+                    enabled = body.get("background_weather", False)
+                    if type(enabled) is not bool or ("weather_request_id" in body and not enabled):
+                        return web.json_response({"error": "天气委派选项无效。"}, status=400)
+                    if enabled:
+                        chat_id, request_id = body.get("chat_id"), body.get("weather_request_id")
+                        if (not isinstance(chat_id, str) or not chat_id or not isinstance(request_id, str)
+                                or not re.fullmatch("[0-9a-f]{32}", request_id)):
+                            return web.json_response({"error": "后台天气查询需要对话和有效的请求编号。"}, status=400)
+                        weather_args = {"background_weather": True, "weather_request_id": request_id}
                 if verb == "message" and not body.get("chat_id"):
                     if any(field in body for field in ("reply_context_turn", "reply_context_goal", "reply_context_request_id")):
                         raise ValueError("请指定拟回复所属的对话。")
@@ -647,7 +668,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
                                                          reply_context_goal=body.get("reply_context_goal"),
                                                          reply_context_request_id=body.get("reply_context_request_id"),
                                                          window_context=body.get("window_context"), browser_location=position,
-                                                         configured_location=configured, owner_code=owner)
+                                                         configured_location=configured, owner_code=owner, **weather_args)
                 elif verb == "message":
                     await moss.message(arg, browser_location=position, configured_location=configured, owner_code=owner)
                 elif verb in {"approve", "cancel"}:
@@ -675,6 +696,8 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
                     await getattr(moss, verb.replace("-", "_"))(arg)
         except PermissionError as exc:
             return web.json_response({"error": str(exc)}, status=403)
+        except WeatherJobLimit as exc:
+            return web.json_response({"error": str(exc)}, status=429)
         except (ValueError, KeyError) as exc:
             return web.json_response({"error": str(exc)}, status=409)
         return state_response(transport_owner=transport_owner, owner_code=owner)
@@ -743,7 +766,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         web.post(r"/api/wake/{wake_action:activate|status|claim|shown}", wake.handle),
         web.get("/api/personality", personality_endpoint),
         web.post("/api/personality", personality_endpoint),
-        web.post("/api/{verb:message|approve|cancel|remember|forget|new-chat|switch-chat|select-model|select-personality|media-select|media-event|transport-result}", action),
+        web.post("/api/{verb:message|approve|cancel|cancel-weather|remember|forget|new-chat|switch-chat|select-model|select-personality|media-select|media-event|transport-result}", action),
         web.get("/media/{media_id}", moss.media.stream),
         web.get("/conversation", index),
         web.get("/conversation-assets/moss-view.js", model_view),

@@ -84,7 +84,7 @@ function turnTagMeta(turn) {
   if (turn.document || turn.file) return { code: 'DOC', state: 'intel' };
   if (turn.images?.length) return { code: 'IMG', state: 'data' };
   if (turn.media?.items?.length || turn.media?.selected || turn.media_in_flight) return { code: 'MEDIA', state: 'ok' };
-  if (turn.weather) return { code: 'METEO', state: 'data' };
+  if (turn.weather || turn.weather_job) return { code: 'METEO', state: 'data' };
   if (turn.local_overview?.length || turn.local_overview_partial?.length) return { code: 'HOST', state: 'warn' };
   if (matchIntelDossier(turn)) return { code: 'INTEL', state: 'intel' };
   if (turn.status === 'error') return { code: 'ERR', state: 'crit' };
@@ -96,6 +96,7 @@ export function createDialogueController({
   onMediaIntent,
   onApprove,
   onCancel,
+  onCancelWeather,
   onReplaceReply,
   onStopSpeech,
   onToggleMic,
@@ -308,6 +309,7 @@ export function createDialogueController({
     aiLi.className = 'fui-chat__item';
     aiLi.dataset.from = 'assistant';
     aiLi.dataset.turnId = turn.id;
+    if (turn.weather_job) aiLi.dataset.weatherStatus = turn.weather_job.status;
     const isStreaming = turn.status === 'thinking' || turn.status === 'saving';
     if (isStreaming) {
       aiLi.dataset.streaming = 'true';
@@ -434,7 +436,24 @@ export function createDialogueController({
     actions.className = 'fui-chat__actions';
 
     const isVisitor = document.body?.dataset?.authRole === 'C';
-    if (turn.status === 'pending') {
+    if (turn.weather_job?.status === 'pending') {
+      const cancel = document.createElement('button');
+      cancel.className = 'fui-btn';
+      cancel.type = 'button';
+      cancel.dataset.cancelWeather = turn.id;
+      cancel.textContent = t('turn.cancel_weather');
+      cancel.addEventListener('click', async () => {
+        cancel.disabled = true;
+        try { await onCancelWeather(turn); }
+        catch (error) {
+          if (cancel.isConnected) {
+            cancel.disabled = false;
+            showError(error.message);
+          }
+        }
+      });
+      actions.append(cancel);
+    } else if (turn.status === 'pending') {
       if (!isVisitor) {
         const okBtn = document.createElement('button');
         okBtn.type = 'button';
@@ -575,6 +594,8 @@ export function createDialogueController({
   }
 
   function turnStatusLine(turn) {
+    if (turn.weather_job?.status === 'pending') return t('turn.weather_pending');
+    if (turn.weather_job?.status === 'cancelled') return t('turn.weather_cancelled');
     switch (turn.status) {
       case 'thinking': return t('turn.thinking');
       case 'pending': return turn.desktop_confirmation ? t('turn.pending_desktop') : t('turn.pending_draft');
@@ -604,6 +625,7 @@ export function createDialogueController({
       index,
       turn.id,
       turn.status,
+      turn.weather_job?.status || '',
       turn.user,
       turn.reply || '',
       partialLen,

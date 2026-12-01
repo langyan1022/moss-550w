@@ -64,7 +64,11 @@ async def verify_provider_coordinates():
     with patch("assistant_brain.aiohttp.ClientSession", return_value=ForecastResponse()):
         await fetch_weather("", "today", browser_position(BROWSER))
         await fetch_weather("", "today", point(*BROWSER.values()))
-    assert calls == [("39.93", "116.44"), tuple(map(str, BROWSER.values()))], calls
+        for city in ("东京", "日本东京"):
+            _, weather = await fetch_weather(city, "tomorrow", None)
+            assert weather["city"] == "东京" and weather["location_kind"] == "city"
+    assert calls == [("39.93", "116.44"), tuple(map(str, BROWSER.values())),
+                     ("35.6895", "139.69171"), ("35.6895", "139.69171")], calls
 
 
 async def run(live):

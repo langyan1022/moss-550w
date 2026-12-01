@@ -21,7 +21,7 @@ import win32job
 
 from device_status import GIB, memory_sample
 from voice.pronunciation import apply_pronunciations
-from voice.spoken_numbers import spoken_numbers
+from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
 
 SPEECH_RATES = {"reply": 1.15, "media": 1.18, "confirm": 1.10, "notice": 1.08,
                 "warm": 1.05, "verse": 0.90, "verse-warm": 0.90}
@@ -506,7 +506,16 @@ class MossSpeech:
     def _spoken(self, text, category):
         if not isinstance(text, str) or not text.strip() or len(text) > 220:
             raise SpeechInputError("每次播报需要 1 至 220 个字符")
-        text = apply_pronunciations(text.strip(), model="omnivoice")
+        text = text.strip()
+        # Preserve the recorded clips, status cache keys and the number normalizer's
+        # complete spans. Explicit user and contextual readings still take priority.
+        if (category, text) in RECORDED_LINES or (
+                category == "reply" and text.startswith(("电量", "系统音量"))
+                and STATUS_REPLY.fullmatch(spoken_numbers(text))):
+            protected = [(0, len(text))]
+        else:
+            protected = [m.span() for m in NUMBER_TOKENS.finditer(text)] if category != "media" else ()
+        text = apply_pronunciations(text, model="omnivoice", dictionary_exclusions=protected)
         return text if category == "media" else spoken_numbers(text)
 
     def _cached(self, key):

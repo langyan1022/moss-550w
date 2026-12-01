@@ -67,7 +67,7 @@ from brain.registry import (
 from brain.weather_flow import WEATHER_TOPIC
 from media_chat import NEGATION
 from rsi_engine import CORRECTION_SIGNAL, EXPLICIT_TEACH_SIGNAL, SELF_ITERATE_QUERY, detect_correction_signal
-from weather_location import NO_LOOKUP
+from weather_location import NO_LOOKUP, forecast_reference
 
 _LOCAL_TOOL_ORDER_INDEX = {spec.name: i for i, spec in enumerate(ALL_TOOL_SPECS)}
 
@@ -158,12 +158,19 @@ _CONCEPTUAL_MUSIC_COMPARE = re.compile(
 )
 
 
-def is_compound_request(colloquial_text: str, weather_text: str = "") -> bool:
+def is_compound_request(colloquial_text: str, weather_text: str = "", *, song_title: str = "") -> bool:
     """Detect genuine multi-intent turns while stripping leading greetings/vocatives like 'MOSS，...'."""
+    if song_title:
+        # A title already resolved by the media router can itself contain words such as 天气预报.
+        colloquial_text = colloquial_text.replace(song_title, "《曲名》", 1)
+        weather_text = weather_text.replace(song_title, "《曲名》", 1)
     stripped = _LEADING_GREETING_VOCATIVE.sub("", str(colloquial_text or "")).strip()
+    w_body = _LEADING_GREETING_VOCATIVE.sub("", str(weather_text or colloquial_text or "")).strip()
+    # A complete weather follow-up can contain both 再看 and calendar words like 后天.
+    if forecast_reference(w_body)[1]:
+        return False
     if COMPOUND_OTHER_INTENT.search(stripped or str(colloquial_text or "")):
         return True
-    w_body = _LEADING_GREETING_VOCATIVE.sub("", str(weather_text or colloquial_text or "")).strip()
     has_song = bool(SONG_TOOL_REQUEST.search(stripped) and not _CONCEPTUAL_MUSIC_COMPARE.search(stripped))
     if has_song and any(
         pat.search(w_body)

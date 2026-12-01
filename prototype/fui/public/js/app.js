@@ -19,7 +19,7 @@ import { initOpening } from './opening.js';
 import { initLeftRailOrder } from './rail-order.js';
 import { createCommsDrawerController } from './comms-drawer.js';
 import { createAuthPrefsController } from './auth-prefs.js';
-import { safeUuid } from './safe-web.js';
+import { createWeatherSubmissions } from './weather-submission.js';
 import { createStageController } from './stage.js';
 import { createTelemetryController } from './telemetry.js';
 import { createVoiceEngine } from './voice.js';
@@ -28,6 +28,8 @@ import '/static/agent-transport.js';
 const GIB = 1024 ** 3;
 let lastSleepTurnId = '';
 let lastNotifiedTurnId = '';
+let pendingWeather = new Set();
+const weatherSubmissions = createWeatherSubmissions();
 let meetingMuted = false;
 let preMuteTts = true;
 let authPrefs = null;
@@ -548,6 +550,7 @@ const badge = createBadgeController({
 
 const api = createMossApi({
   onState(state, meta = {}) {
+    weatherSubmissions.observe(state);
     currentModelName = state.model || state.model_id || 'MOSS';
     if (modelBadgeEl) modelBadgeEl.textContent = currentModelName.toUpperCase();
     lastStateWorking = (state.turns || []).some((tr) => tr.status === 'thinking' || tr.status === 'saving');
@@ -584,6 +587,11 @@ const api = createMossApi({
       lastNotifiedTurnId = newestTurn.id;
       if (commsDrawer && !commsDrawer.isOpen()) commsDrawer.markUnread();
     }
+    const weatherTurns = (state.turns || []).filter(turn => turn.weather_job);
+    const lateReceipt = weatherTurns.some(turn => turn !== newestTurn && pendingWeather.has(turn.id)
+      && ['completed', 'failed'].includes(turn.weather_job.status));
+    if (lateReceipt && !meta.initial && commsDrawer && !commsDrawer.isOpen()) commsDrawer.markUnread();
+    pendingWeather = new Set(weatherTurns.filter(turn => turn.weather_job.status === 'pending').map(turn => turn.id));
 
     // Sync latest media queue & weather coordinates from conversation turns
     const lastMediaTurn = [...(state.turns || [])].reverse().find((tr) => tr.media?.items?.length || tr.media?.selected);
@@ -1066,17 +1074,23 @@ async function loadLiveLocation() {
 async function sendDialogueMessage(text, { playback = false } = {}) {
   const state = api.getState();
   const chatId = state.chat_id;
-  voice.userAction('message', { text }, state, { deferOutput: true, keepSpeech: playback });
+  const ticket = weatherSubmissions.ticket(state, text);
+  if (!ticket) return true;
+  const {requestId, id:weatherRequestId} = ticket;
+  voice.userAction('message', { text, weatherRequestId }, state, { deferOutput: true, keepSpeech: playback });
   const player = () => hudPopups.player(chatId);
-  const requestId = safeUuid();
   const location = await locationForMessage(text, state);
+  const sameView = () => api.getState().chat_id === chatId && api.getState().owner_code === state.owner_code;
+  if (!sameView()) return false;
   const cancel = playback ? null : hudPopups.armAutoplay?.(chatId, text);
   const pending = hudPopups.holdPending?.(chatId);
   try {
-    const next = await api.postAction('message', { text, chat_id: chatId || undefined, ...location,
-      player: player().snapshot, queued_player: pending?.target, transport_request_id: requestId });
+    const next = await weatherSubmissions.send(ticket, api, signal => api.postAction('message', { text, chat_id: chatId || undefined, ...location,
+      ...(chatId ? { background_weather: true, weather_request_id: weatherRequestId } : {}),
+      player: player().snapshot, queued_player: pending?.target, transport_request_id: requestId }, {signal}));
+    if (!next || !sameView()) return false;
     const settled = await window.mossTransport.apply(next, requestId, player, pending);
-    if (settled !== next) api.acceptState(settled);
+    if (settled !== next && sameView()) api.acceptState(settled);
   } catch (error) {
     cancel?.();
     throw error;
@@ -1098,6 +1112,10 @@ const dialogue = createDialogueController({
   onCancel: (turnId, scope) => {
     voice.userAction('cancel', { turn_id: turnId }, api.getState());
     return api.postAction('cancel', { turn_id: turnId, ...scope });
+  },
+  onCancelWeather(turn) {
+    voice.silenceWeather(turn.id);
+    return api.postAction('cancel-weather', { turn_id: turn.id, chat_id: turn.chat_id });
   },
   async onReplaceReply({ turnId, chatId, text }) {
     voice.userAction('cancel', { turn_id: turnId }, api.getState());

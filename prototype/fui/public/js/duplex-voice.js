@@ -23,7 +23,7 @@ export function createDuplexVoice(output, {
   const controls = {mic: button, 'mic-state': document.createElement('small'), 'wake-listen': wake,
     'wake-interrupt': wakeInterrupt, 'wake-status': document.createElement('small'),
     interrupt: document.getElementById('comms-interrupt'), message};
-  let recordState = false, changeDevice, lastChat, lastMode, microphonePreparation;
+  let recordState = false, changeDevice, lastChat, lastOwner, lastMode, microphonePreparation;
 
   try {
     const previous = localStorage.getItem('moss.conversation.micDevice');
@@ -159,7 +159,7 @@ export function createDuplexVoice(output, {
       const {grant, listen_next} = await (await wakeAction('claim', {ticket})).json();
       if (!visible() || !message?.getClientRects().length) return;
       if (!message.value.trim() && !message.closest('form')?.contains(document.activeElement)) focusComposer();
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); // fui-lint-ignore: R15 one-shot double-rAF paint barrier before confirming wake-shown
       if (!visible() || !message.getClientRects().length) return;
       await wakeAction('shown', {ticket, grant});
       const chat = getState()?.chat_id;
@@ -198,6 +198,7 @@ export function createDuplexVoice(output, {
   return {...output,
     toggleMic() {
       if (getMode() !== 'live') return output.toggleMic();
+      if (!capture.active()) output.silenceWeather();
       output.prepareOutput();
       return capture.toggle();
     },
@@ -232,7 +233,7 @@ export function createDuplexVoice(output, {
     setBargeInEnabled: enabled => getMode() === 'live' ? setChecked(wakeInterrupt, enabled) : output.setBargeInEnabled(enabled),
     acceptWake,
     observeState(state, options) {
-      const switched = lastChat && state.chat_id !== lastChat;
+      const switched = (lastChat && state.chat_id !== lastChat) || (lastOwner && state.owner_code !== lastOwner);
       if (switched) {
         capture.pause?.('已停止上一段语音输入。');
         output.stopMic();
@@ -245,8 +246,11 @@ export function createDuplexVoice(output, {
       if (lastMode === 'live' && mode !== 'live') capture.stop();
       if (lastMode && lastMode !== 'live' && mode === 'live') output.stopMic();
       lastChat = state.chat_id;
+      lastOwner = state.owner_code;
       lastMode = mode;
-      output.observeState(state, {initial: options?.initial === true || Boolean(switched)});
+      if (switched) output.silenceWeather();
+      output.observeState(state, {initial: options?.initial === true || Boolean(switched),
+        inputBusy: mode === 'live' ? capture.processingInput() : output.isMicActive()});
       acceptColdWake();
     },
   };

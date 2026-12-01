@@ -1,5 +1,8 @@
 """Local, literal pronunciation substitutions shared by the audition engines."""
+from bisect import bisect_left, bisect_right
 from functools import lru_cache
+import ctypes
+import gzip
 import json
 import os
 from pathlib import Path
@@ -9,8 +12,15 @@ import threading
 
 
 LEXICON = Path(__file__).with_name("pronunciations.json")
+MANDARIN_LEXICON = Path(__file__).with_name("mandarin_pronunciations.json")
+MANDARIN_DICTIONARY = Path(__file__).with_name("mandarin_dictionary.json.gz")
+HAN_RUN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
 HORIZONTAL_SPACE = r"[^\S\r\n]"
 ASCII_WORD = r"(?a:[A-Za-z0-9_])"
+LITERAL_SPAN = re.compile(r"`{3}[\s\S]*?(?:`{3}|$)|`[^`\n]*`|https?://[^\s，。！？；（）]+", re.IGNORECASE)
+PINYIN = r"(?:[ZCS]H|[BPMFDTNLGKHJQXZCSRYW])?(?:[AEIOUV]{1,3}(?:NG?|R)?|NG|M)[1-5]"
+HINT_START = re.compile(PINYIN)
+HINT_END = re.compile(r"(?<![A-Z])" + PINYIN + r"\Z")
 _file_lock = threading.Lock()
 
 
@@ -99,7 +109,167 @@ def _compile(rules):
     return re.compile(pattern, flags=re.IGNORECASE), tuple(spoken for _, spoken in ordered)
 
 
-def apply_pronunciations(text, entries=None, *, model=None):
+@lru_cache(maxsize=1)
+def _mandarin_rules(path, modified_ns, size):
+    """Keep a compiled table for the current on-disk revision."""
+    entries = _validate(json.loads(path.read_text(encoding="utf-8")))
+    return _compile(tuple((entry["term"], entry["spoken"]) for entry in entries))
+
+
+@lru_cache(maxsize=1)
+def _dictionary(path, modified_ns, size):
+    with gzip.open(path, "rt", encoding="utf-8") as source:
+        tables = json.load(source)
+    idioms = tables["idioms"]
+    lengths = sorted({len(word) for word in idioms}, reverse=True)
+    return tables["words"], idioms, lengths, set(tables["split_words"])
+
+
+def _word_matches(text, edges, words, split_words, begin, end):
+    i, limit = bisect_left(edges, begin), bisect_right(edges, end) - 1
+    while i < limit:
+        left, right = edges[i], edges[i+1]
+        i += 1
+        # Some dictionary words are split into two individual characters by ICU.
+        # Never take either character out of a longer neighbouring word.
+        if i < limit and right == left + 1 and edges[i+1] == right + 1:
+            pair = text[left:right+1]
+            if pair in split_words:
+                yield left, right + 1, words[pair]
+                i += 1
+                continue
+        reading = words.get(text[left:right])
+        if reading:
+            yield left, right, reading
+
+
+def _dictionary_matches(text, edges, boundaries, words, idioms, lengths, split_words, begin, end):
+    # With no system segmenter, a complete isolated Han run still has reliable edges.
+    if edges is None:
+        for match in HAN_RUN.finditer(text, begin, end):
+            left, right = match.span()
+            if _possible_edge(text, left, None) and _possible_edge(text, right, None):
+                reading = idioms.get(match[0]) or words.get(match[0])
+                if reading:
+                    yield left, right, reading
+        return
+    # Idioms have a fixed written form. ICU can absorb their first or last
+    # character into an adjacent word (鲜|为人|知的). Require both boundaries
+    # for short expressions and at least one for expressions of four or more.
+    cursor = begin
+    for run in HAN_RUN.finditer(text, begin, end):
+        left = run.start()
+        while left < run.end():
+            for length in lengths:
+                right = left + length
+                if right > run.end():
+                    continue
+                aligned = (left in boundaries) + (right in boundaries)
+                if aligned < (1 if length >= 4 else 2):
+                    continue
+                reading = idioms.get(text[left:right])
+                if not reading:
+                    continue
+                yield from _word_matches(text, edges, words, split_words, cursor, left)
+                yield left, right, reading
+                cursor = left = right
+                break
+            else:
+                left += 1
+    yield from _word_matches(text, edges, words, split_words, cursor, end)
+
+
+@lru_cache(maxsize=1)
+def _system_icu():
+    if os.name != "nt":
+        return None
+    try:
+        # LOAD_LIBRARY_SEARCH_SYSTEM32 keeps the Windows word breaker local to the OS.
+        lib = ctypes.CDLL("icu.dll", winmode=0x800)
+        i32 = ctypes.c_int32
+        lib.ubrk_open.argtypes = [i32, ctypes.c_char_p, ctypes.c_void_p, i32, ctypes.POINTER(i32)]
+        lib.ubrk_open.restype = ctypes.c_void_p
+        lib.ubrk_next.argtypes = [ctypes.c_void_p]
+        lib.ubrk_next.restype = i32
+        lib.ubrk_close.argtypes = [ctypes.c_void_p]
+        lib.ubrk_close.restype = None
+        return lib
+    except (OSError, AttributeError):
+        return None
+
+
+def _word_boundaries(text):
+    lib = _system_icu()
+    if lib is None:
+        return None
+    encoded = text.encode("utf-16-le", errors="surrogatepass")
+    buffer = ctypes.create_string_buffer(encoded)
+    status = ctypes.c_int32(0)
+    iterator = None
+    try:
+        iterator = lib.ubrk_open(1, b"zh_CN", buffer, len(encoded) // 2, ctypes.byref(status))
+        if not iterator or status.value > 0:
+            return None
+        offsets = {0}
+        while (offset := lib.ubrk_next(iterator)) != -1:
+            offsets.add(offset)
+        if len(encoded) == 2 * len(text):
+            return offsets
+        boundaries, offset = {0}, 0
+        for index, char in enumerate(text, 1):
+            offset += 2 if ord(char) > 0xffff else 1
+            if offset in offsets:
+                boundaries.add(index)
+        return boundaries
+    except (OSError, ValueError, ctypes.ArgumentError):
+        return None
+    finally:
+        if iterator:
+            lib.ubrk_close(iterator)
+
+
+def _possible_edge(text, position, boundaries):
+    if boundaries is not None:
+        return position in boundaries
+    # Without ICU, keep isolated terms and leave continuous Chinese to the speech model.
+    return (position == 0 or position == len(text) or
+            not (text[position - 1].isalpha() and not text[position - 1].isascii() and
+                 text[position].isalpha() and not text[position].isascii()))
+
+
+def _mandarin_matches(text, start, stop, literals, rules, boundaries):
+    pattern, readings = rules
+    if not readings:
+        return
+    while match := pattern.search(text, start, stop):
+        left, right = match.span()
+        start = left + 1
+        if not _possible_edge(text, left, boundaries):
+            continue
+        while match and not _possible_edge(text, match.end(), boundaries):
+            match = pattern.match(text, left, match.end() - 1)
+        if match and not any(a < match.end() and left < b for a, b in literals):
+            start = match.end()
+            yield left, start, readings[match.lastindex - 1]
+
+
+def _join_speech(pieces):
+    result = []
+    previous, previous_kind = "", None
+    for value, kind in pieces:
+        if not value:
+            continue
+        # Source text and user substitutions may produce ASCII right beside an inline hint.
+        if (previous and (previous_kind, kind) != ("builtin", "builtin") and
+                previous[-1].isascii() and previous[-1].isalnum() and value[0].isascii() and value[0].isalnum() and
+                (HINT_END.search(previous) or HINT_START.match(value))):
+            result.append(" ")
+        result.append(value)
+        previous, previous_kind = value, kind
+    return "".join(result)
+
+
+def apply_pronunciations(text, entries=None, *, model=None, dictionary_exclusions=()):
     """Replace longest literal matches once, without rescanning generated speech text."""
     checked = load_entries() if entries is None else _validate(entries)
     active = {}
@@ -111,8 +281,46 @@ def apply_pronunciations(text, entries=None, *, model=None):
         key = term.casefold()
         if key not in active or scope is not None:
             active[key] = (term, entry["spoken"])
-    if not active:
+    user_matches = []
+    if active:
+        pattern, spoken = _compile(tuple(active.values()))
+        if model != "omnivoice":
+            return pattern.sub(lambda match: spoken[match.lastindex - 1], text)
+        user_matches = [(m.start(), m.end(), spoken[m.lastindex - 1]) for m in pattern.finditer(text)]
+    if model != "omnivoice":
         return text
-    rules = tuple(active.values())
-    pattern, spoken = _compile(rules)
-    return pattern.sub(lambda match: spoken[match.lastindex - 1], text)
+
+    # Keep user matches even when a longer built-in overlaps them, and never
+    # scan replacement text. Pick additional phrases only in unclaimed spans.
+    pieces = []
+    end = 0
+    literals = [m.span() for m in LITERAL_SPAN.finditer(text)]
+    stamp = MANDARIN_LEXICON.stat()
+    rules = _mandarin_rules(MANDARIN_LEXICON, stamp.st_mtime_ns, stamp.st_size)
+    boundaries = _word_boundaries(text)
+    edges = sorted(boundaries) if boundaries is not None else None
+    protected = [*literals, *dictionary_exclusions]
+
+    def append_dictionary_gap(begin, stop):
+        if begin == stop or any(a <= begin and stop <= b for a, b in protected):
+            pieces.append((text[begin:stop], "source"))
+            return
+        revision = MANDARIN_DICTIONARY.stat()
+        dictionary = _dictionary(MANDARIN_DICTIONARY, revision.st_mtime_ns, revision.st_size)
+        cursor = begin
+        for left, right, reading in _dictionary_matches(text, edges, boundaries, *dictionary, begin, stop):
+            if any(a < right and left < b for a, b in protected):
+                continue
+            pieces.extend(((text[cursor:left], "source"), (reading, "builtin")))
+            cursor = right
+        pieces.append((text[cursor:stop], "source"))
+
+    for start, stop, replacement in [*user_matches, (len(text), len(text), "")]:
+        for left, right, reading in _mandarin_matches(text, end, start, literals, rules, boundaries):
+            append_dictionary_gap(end, left)
+            pieces.append((reading, "builtin"))
+            end = right
+        append_dictionary_gap(end, start)
+        pieces.append((replacement, "user"))
+        end = stop
+    return _join_speech(pieces)

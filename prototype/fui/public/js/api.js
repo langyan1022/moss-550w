@@ -77,6 +77,8 @@ export function createMossApi({
   let deviceTimer = 0;
   let reconnectTimer = 0;
   let streamInitial = true;
+  let connectionVersion = 0;
+  let identityVersion = 0;
   let paused = qs.get('paused') === '1';
 
   /* ── Deterministic simulated state for offline / storyboard QA ── */
@@ -281,6 +283,7 @@ export function createMossApi({
 
   function enterSimulated(beat = simBeat) {
     stopLiveStreams();
+    identityVersion++;
     mode = 'simulated';
     simBeat = beat;
     simHw = {
@@ -310,6 +313,7 @@ export function createMossApi({
   }
 
   function stopLiveStreams() {
+    connectionVersion++;
     if (eventSource) { eventSource.close(); eventSource = null; }
     if (runtimeLogSource) { runtimeLogSource.close(); runtimeLogSource = null; }
     clearInterval(deviceTimer);
@@ -341,8 +345,10 @@ export function createMossApi({
 
   async function connectLive({ reset = false } = {}) {
     stopLiveStreams();
+    const connection = connectionVersion;
     simFeed.pause();
     const leavingSimulation = mode === 'simulated';
+    if (reset || leavingSimulation) identityVersion++;
     if (reset) {
       currentState = { revision: -1, chat_id: '', owner_code: '', turns: [], chats: [], memories: [], timers: [] };
       streamInitial = true;
@@ -363,8 +369,10 @@ export function createMossApi({
       const healthResp = await fetch('/api/health', { cache: 'no-store' });
       if (!healthResp.ok) throw new Error('Backend offline');
       const health = await healthResp.json();
+      if (connection !== connectionVersion) return;
       if (health.offline || health.app !== 'moss-local-chat') throw new Error('Backend offline');
     } catch {
+      if (connection !== connectionVersion) return;
       mode = 'offline';
       onLink?.({ mode, online: false, beatId: 'live' });
       onLog?.({ time: Date.now(), source: 'LINK', text: 'MOSS backend unavailable', level: 'warn' });
@@ -381,7 +389,7 @@ export function createMossApi({
     fetch('/api/state', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((s) => {
-        if (mode === 'live' && streamInitial && Number.isFinite(s.revision)) {
+        if (connection === connectionVersion && mode === 'live' && streamInitial && Number.isFinite(s.revision)) {
           currentState = s;
           streamInitial = false;
           onState?.(s, { simulated: false, initial: true });
@@ -396,6 +404,7 @@ export function createMossApi({
     // Primary SSE state stream
     eventSource = new EventSource('/api/events?wake=1');
     eventSource.addEventListener('open', () => {
+      if (connection !== connectionVersion) return;
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -406,6 +415,7 @@ export function createMossApi({
       pollDeviceStatus();
     });
     eventSource.addEventListener('state', (ev) => {
+      if (connection !== connectionVersion) return;
       try {
         const next = JSON.parse(ev.data);
         const ownerChanged = Boolean(next.owner_code && currentState.owner_code && next.owner_code !== currentState.owner_code);
@@ -420,25 +430,30 @@ export function createMossApi({
       }
     });
     eventSource.addEventListener('auth-required', () => {
+      if (connection !== connectionVersion) return;
       stopLiveStreams();
       window.dispatchEvent(new CustomEvent('moss-auth-required'));
     });
     eventSource.addEventListener('wake-offer', (ev) => {
+      if (connection !== connectionVersion) return;
       onWakeOffer?.(ev.data);
     });
     eventSource.addEventListener('brain-alert', (ev) => {
+      if (connection !== connectionVersion) return;
       try {
         const alert = JSON.parse(ev.data);
         window.dispatchEvent(new CustomEvent('moss-brain-alert', { detail: alert }));
       } catch {}
     });
     eventSource.addEventListener('brain-alert-sync', (ev) => {
+      if (connection !== connectionVersion) return;
       try {
         const sync = JSON.parse(ev.data);
         window.dispatchEvent(new CustomEvent('moss-brain-alert-sync', { detail: sync }));
       } catch {}
     });
     eventSource.addEventListener('error', () => {
+      if (connection !== connectionVersion) return;
       mode = 'offline';
       if (eventSource) {
         try { eventSource.close(); } catch {}
@@ -454,6 +469,7 @@ export function createMossApi({
       void fetch('/api/auth/status', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((auth) => {
+          if (connection !== connectionVersion) return;
           if (auth && auth.enabled && !auth.authorized) {
             stopLiveStreams();
             window.dispatchEvent(new CustomEvent('moss-auth-required'));
@@ -501,27 +517,36 @@ export function createMossApi({
     reconnectTimer = setTimeout(tryProbeLive, 15000);
   }
 
-  async function postAction(verb, body = {}) {
+  async function postAction(verb, body = {}, {signal} = {}) {
     if (mode === 'simulated') {
       return handleSimulatedAction(verb, body);
     }
     if (mode !== 'live') throw new Error('MOSS 后端未连接。');
+    const origin = currentState;
+    const identity = identityVersion;
+    const scoped = verb === 'message' || verb === 'cancel-weather';
     const resp = await fetch(`/api/${verb}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal,
     });
     const data = await resp.json().catch(() => ({}));
+    if (identity !== identityVersion || origin.owner_code !== currentState.owner_code ||
+        (scoped && origin.chat_id !== currentState.chat_id)) return currentState;
     if (resp.status === 401) window.dispatchEvent(new CustomEvent('moss-auth-required'));
-    if (!resp.ok) throw new Error(data.error || data.detail || `HTTP ${resp.status}`);
+    if (!resp.ok) throw Object.assign(new Error(data.error || data.detail || `HTTP ${resp.status}`), {deliveryUnknown:resp.status >= 500});
+    if (scoped && !Array.isArray(data.turns)) throw Object.assign(new Error('未收到完整的对话回执。'), {deliveryUnknown:true});
+    if (scoped && ((origin.chat_id && data.chat_id !== origin.chat_id) ||
+        (data.owner_code && origin.owner_code && data.owner_code !== origin.owner_code))) return currentState;
     acceptState(data);
     return data;
   }
 
   function acceptState(data) {
     if (mode === 'live' && Array.isArray(data.turns) && Number.isFinite(data.revision) &&
-        ((data.owner_code && currentState.owner_code && data.owner_code !== currentState.owner_code) ||
-         data.revision >= currentState.revision)) {
+        !(data.owner_code && currentState.owner_code && data.owner_code !== currentState.owner_code) &&
+        data.revision >= currentState.revision) {
       currentState = data;
       onState?.(data, { simulated:false });
     }

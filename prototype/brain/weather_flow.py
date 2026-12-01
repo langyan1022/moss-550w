@@ -10,6 +10,7 @@ import aiohttp
 
 from brain.prompts import DAY_FOLLOWUP, SHORT_FOLLOWUP
 from brain.registry import ab as _ab
+from city_catalog import named_international_city
 from weather_forecast import DAILY_FIELDS, HOURLY_FIELDS, WEATHER_DAYS, forecast_focus, format_weather
 from weather_places import known_city
 from weather_location import (
@@ -108,7 +109,8 @@ def active_weather_clarification(earlier, turn):
 
 
 def weather_retry_intent(earlier, turn):
-    if earlier.get("status") != "replied" or earlier.get("chat_id") != turn["chat_id"]:
+    delegated_failure = earlier.get("status") == "error" and (earlier.get("weather_job") or {}).get("status") == "failed"
+    if (earlier.get("status") != "replied" and not delegated_failure) or earlier.get("chat_id") != turn["chat_id"]:
         return None
     retry = earlier.get("_weather_retry")
     if retry and datetime.fromisoformat(turn["created_at"]) <= datetime.fromisoformat(retry["expires_at"]):
@@ -147,6 +149,8 @@ def weather_result(reply, context, city, period, *, location=None, previous=None
 
 async def fetch_weather(city, period, place, *, part_of_day=None, question=""):
     http_mod = _ab("aiohttp", aiohttp)
+    if place is None and city and not known_city(city):
+        place = named_international_city(city)
     async with http_mod.ClientSession(timeout=http_mod.ClientTimeout(total=10), trust_env=True) as http:
         if place is None:
             params = {"name": city.strip().removesuffix("市"), "language": "zh", "count": "5"}

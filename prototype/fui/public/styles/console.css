@@ -2475,7 +2475,7 @@ body[data-frozen="true"] .moss-id-photo__img--reveal { clip-path: inset(0 0 0 0)
   color: var(--fui-text-hi);
 }
 .moss-settings-nav__code {
-  font-size: var(--fui-num-xs);
+  font-size: var(--fui-num-sm);
   color: var(--fui-text-dim);
   padding-top: 2px;
 }
