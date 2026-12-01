@@ -1,22 +1,88 @@
-"""Chat search, Markdown export, and multimodal composer attachment HTTP routes."""
+"""Chat search, rename, pin, Markdown export, and multimodal composer attachment HTTP routes."""
 from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import nullcontext
+from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
 import re
+import sqlite3
 import threading
 from urllib.parse import quote
 
 from aiohttp import web
 from PIL import Image
 
-from cognitive_utils import delete_sag_events
+from cognitive_utils import delete_sag_events, normalize_owner_code, redact_secrets
 from doc_extract import IMAGE_EXTS, extract_document_bytes
 
 _IMG_PIXEL_LOCK = threading.Lock()
+_CHAT_TITLE_MAX_LEN = 60
+
+
+def _pinned_pref_key(owner_code: str | None) -> str:
+    return f"_pinned_chats:{normalize_owner_code(owner_code)}"
+
+
+def _load_pinned_ids(moss, owner_code: str | None) -> list[str]:
+    norm_owner = normalize_owner_code(owner_code)
+    key = _pinned_pref_key(norm_owner)
+    lock_ctx = getattr(moss, "_db_lock", nullcontext())
+    try:
+        with lock_ctx:
+            row = moss.db.execute("SELECT value FROM console_prefs WHERE key=?", (key,)).fetchone()
+            if not row or not row[0]:
+                return []
+            raw = json.loads(row[0])
+            if not isinstance(raw, list):
+                return []
+            candidates = [str(x).strip() for x in raw if isinstance(x, str) and x.strip()]
+            if not candidates:
+                return []
+            owned_rows = moss.db.execute(
+                "SELECT id FROM chats WHERE COALESCE(owner_code, 'MOSS')=?",
+                (norm_owner,),
+            ).fetchall()
+            owned = {str(r[0]) for r in owned_rows}
+    except (sqlite3.OperationalError, ValueError, TypeError):
+        return []
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for cid in candidates:
+        if cid in owned and cid not in seen:
+            seen.add(cid)
+            cleaned.append(cid)
+    return cleaned
+
+
+def _save_pinned_ids(moss, owner_code: str | None, pinned_ids: list[str]) -> None:
+    norm_owner = normalize_owner_code(owner_code)
+    key = _pinned_pref_key(norm_owner)
+    payload = json.dumps(pinned_ids, ensure_ascii=False)
+    now_s = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    lock_ctx = getattr(moss, "_db_lock", nullcontext())
+    with lock_ctx:
+        tx_ctx = nullcontext() if moss.db.in_transaction else moss.db
+        with tx_ctx:
+            moss.db.execute(
+                "CREATE TABLE IF NOT EXISTS console_prefs("
+                "key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            moss.db.execute(
+                "INSERT INTO console_prefs(key, value, updated_at) VALUES(?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (key, payload, now_s),
+            )
+            try:
+                moss.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
+            except sqlite3.OperationalError:
+                pass
+    notify = getattr(moss, "_notify", None)
+    if callable(notify):
+        notify(norm_owner)
 
 
 def _scan_chat_rows(rows, q_text: str, needle: str) -> list[dict]:
@@ -89,13 +155,14 @@ def install_chat_attachment_routes(
     recognize_capture,
     window_image_provider: str,
 ):
-    """Register /api/chats/search, /api/chats/{chat_id}/export, and /api/chat/attach."""
+    """Register /api/chats/search, /api/chats/pins, rename/pin/export, and /api/chat/attach."""
 
     async def chats_search(request):
         owner = req_owner(request)
+        pinned_ids = _load_pinned_ids(moss, owner)
         q = (request.query.get("q") or "").strip()
         if not q:
-            return web.json_response({"query": "", "hits": []}, headers={"Cache-Control": "no-store"})
+            return web.json_response({"query": "", "hits": [], "pinned_ids": pinned_ids}, headers={"Cache-Control": "no-store"})
         needle = q.casefold()
         rows = moss.db.execute(
             "SELECT t.id, t.chat_id, c.title, t.doc FROM turns t "
@@ -104,7 +171,89 @@ def install_chat_attachment_routes(
             (owner,),
         ).fetchall()
         hits = await asyncio.to_thread(_scan_chat_rows, rows, q, needle)
-        return web.json_response({"query": q, "hits": hits}, headers={"Cache-Control": "no-store"})
+        return web.json_response({"query": q, "hits": hits, "pinned_ids": pinned_ids}, headers={"Cache-Control": "no-store"})
+
+    async def chats_pins(request):
+        owner = req_owner(request)
+        pinned_ids = _load_pinned_ids(moss, owner)
+        return web.json_response({"pinned_ids": pinned_ids}, headers={"Cache-Control": "no-store"})
+
+    async def chat_rename(request):
+        owner = req_owner(request)
+        cid = request.match_info["chat_id"]
+        try:
+            norm_owner = moss.require_chat_owner(cid, owner)
+        except PermissionError as exc:
+            return web.json_response({"error": str(exc)}, status=403)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        try:
+            body = await request.json()
+        except ValueError:
+            return web.json_response({"error": "请求体必须是合法 JSON 对象。"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "请求体必须是 JSON 对象。"}, status=400)
+        raw_title = body.get("title")
+        if not isinstance(raw_title, str):
+            return web.json_response({"error": "会话标题必须是字符串。"}, status=400)
+        no_nl = re.sub(r"[\r\n]+", " ", raw_title).strip()
+        if not no_nl or len(no_nl) > _CHAT_TITLE_MAX_LEN:
+            return web.json_response({"error": f"会话标题长度需在 1~{_CHAT_TITLE_MAX_LEN} 字之间。"}, status=400)
+        title = re.sub(r"[\r\n]+", " ", redact_secrets(no_nl)).strip()
+        if len(title) > _CHAT_TITLE_MAX_LEN:
+            title = title[:_CHAT_TITLE_MAX_LEN].strip()
+        if not title:
+            return web.json_response({"error": "会话标题不能为空。"}, status=400)
+        lock_ctx = getattr(moss, "_db_lock", nullcontext())
+        with lock_ctx:
+            tx_ctx = nullcontext() if moss.db.in_transaction else moss.db
+            with tx_ctx:
+                moss.db.execute("UPDATE chats SET title=? WHERE id=?", (title, cid))
+                try:
+                    moss.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
+                except sqlite3.OperationalError:
+                    pass
+        notify = getattr(moss, "_notify", None)
+        if callable(notify):
+            notify(norm_owner)
+        return web.json_response(
+            {"chat_id": cid, "title": title, "ok": True},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def chat_pin(request):
+        owner = req_owner(request)
+        cid = request.match_info["chat_id"]
+        try:
+            norm_owner = moss.require_chat_owner(cid, owner)
+        except PermissionError as exc:
+            return web.json_response({"error": str(exc)}, status=403)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        raw_body = await request.text()
+        if not raw_body.strip():
+            body = {}
+        else:
+            try:
+                body = json.loads(raw_body)
+            except ValueError:
+                return web.json_response({"error": "请求体必须是合法 JSON 对象。"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "请求体必须是 JSON 对象。"}, status=400)
+        desired = body.get("pinned", None)
+        if desired is not None and not isinstance(desired, bool):
+            return web.json_response({"error": "pinned 字段必须为布尔值。"}, status=400)
+        pinned_ids = _load_pinned_ids(moss, norm_owner)
+        pinned = (cid not in pinned_ids) if desired is None else desired
+        if pinned:
+            pinned_ids = [cid, *[x for x in pinned_ids if x != cid]]
+        else:
+            pinned_ids = [x for x in pinned_ids if x != cid]
+        _save_pinned_ids(moss, norm_owner, pinned_ids)
+        return web.json_response(
+            {"chat_id": cid, "pinned": pinned, "pinned_ids": pinned_ids},
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def chat_export(request):
         owner = req_owner(request)
@@ -249,6 +398,9 @@ def install_chat_attachment_routes(
 
     app.add_routes([
         web.get("/api/chats/search", chats_search),
+        web.get("/api/chats/pins", chats_pins),
         web.get(r"/api/chats/{chat_id:[A-Za-z0-9_-]{1,64}}/export", chat_export),
+        web.post(r"/api/chats/{chat_id:[A-Za-z0-9_-]{1,64}}/rename", chat_rename),
+        web.post(r"/api/chats/{chat_id:[A-Za-z0-9_-]{1,64}}/pin", chat_pin),
         web.post("/api/chat/attach", chat_attach),
     ])

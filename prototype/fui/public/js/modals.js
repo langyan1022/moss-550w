@@ -70,31 +70,214 @@ export function createModalsController({
   const historySearchStatus = document.getElementById('history-search-status');
   let historySearchTimer = 0;
   let historySearchSeq = 0;
+  let pinnedChatIds = new Set();
+  let pinnedChatsLoaded = false;
+  let pinnedFetchSeq = 0;
+  let renamingChatId = null;
+  const localChatTitles = new Map();
+
+  function setHistoryStatus(msg = '') {
+    if (!historySearchStatus) return;
+    historySearchStatus.hidden = !msg;
+    historySearchStatus.textContent = msg;
+  }
+
+  async function loadPinnedChats({ force = false } = {}) {
+    if (api.getMode() !== 'live') return;
+    if (!force && pinnedChatsLoaded) return;
+    const seq = ++pinnedFetchSeq;
+    try {
+      const resp = await fetch('/api/chats/pins', { cache: 'no-store' });
+      if (!resp.ok || seq !== pinnedFetchSeq) return;
+      const data = await resp.json().catch(() => ({}));
+      if (seq !== pinnedFetchSeq) return;
+      pinnedChatIds = new Set(Array.isArray(data?.pinned_ids) ? data.pinned_ids.map(String) : []);
+      pinnedChatsLoaded = true;
+      if (!historySearchInput?.value?.trim()) renderHistoryChats(api.getState());
+    } catch { /* ignore transient pin fetch errors */ }
+  }
+
+  async function togglePinChat(chatId, nextPinned) {
+    if (!chatId) return;
+    if (api.getMode() !== 'live') {
+      if (nextPinned) pinnedChatIds.add(chatId);
+      else pinnedChatIds.delete(chatId);
+      renderHistoryChats(api.getState());
+      return;
+    }
+    try {
+      const resp = await fetch(`/api/chats/${encodeURIComponent(chatId)}/pin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pinned: Boolean(nextPinned) }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      if (Array.isArray(data.pinned_ids)) {
+        pinnedChatIds = new Set(data.pinned_ids.map(String));
+      } else if (data.pinned) {
+        pinnedChatIds.add(chatId);
+      } else {
+        pinnedChatIds.delete(chatId);
+      }
+      pinnedChatsLoaded = true;
+      setHistoryStatus('');
+      renderHistoryChats(api.getState());
+    } catch (err) {
+      setHistoryStatus(err?.message || t('modal.history_pin_err'));
+    }
+  }
+
+  async function submitChatRename(chatId, rawTitle) {
+    const clean = String(rawTitle || '').replace(/[\r\n]+/g, ' ').trim();
+    if (!clean || clean.length > 60) {
+      setHistoryStatus(t('modal.history_rename_err'));
+      return false;
+    }
+    if (api.getMode() !== 'live') {
+      localChatTitles.set(chatId, clean);
+      renamingChatId = null;
+      setHistoryStatus('');
+      renderHistoryChats(api.getState());
+      return true;
+    }
+    try {
+      const resp = await fetch(`/api/chats/${encodeURIComponent(chatId)}/rename`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: clean }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      const finalTitle = String(data.title || clean);
+      localChatTitles.set(chatId, finalTitle);
+      const curState = api.getState();
+      const target = (curState?.chats || []).find((c) => c.id === chatId);
+      if (target) target.title = finalTitle;
+      renamingChatId = null;
+      setHistoryStatus('');
+      renderHistoryChats(curState);
+      return true;
+    } catch (err) {
+      setHistoryStatus(err?.message || t('modal.history_rename_err'));
+      return false;
+    }
+  }
 
   function renderHistoryChats(state) {
     if (!historyList) return;
-    if (historySearchStatus) { historySearchStatus.hidden = true; historySearchStatus.textContent = ''; }
-    const chats = state?.chats || [];
+    if (!renamingChatId) setHistoryStatus('');
+    const rawChats = [...(state?.chats || [])];
     historyList.replaceChildren();
-    if (!chats.length) {
+    if (!rawChats.length) {
       historyList.innerHTML = `<li class="moss-modal-row"><span class="moss-modal-row__meta">${escapeHtml(t('modal.history_empty'))}</span></li>`;
       return;
     }
+    const isPinned = (c) => pinnedChatIds.has(c.id) || Boolean(c.pinned);
+    const chats = rawChats
+      .map((chat, idx) => ({ chat, idx, pinned: isPinned(chat) }))
+      .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (a.idx - b.idx));
     const isLive = api.getMode() === 'live';
-    for (const chat of chats) {
+    for (const { chat, pinned } of chats) {
       const li = document.createElement('li');
       li.className = 'moss-modal-row moss-history-row';
+      li.dataset.chatId = chat.id;
+      li.dataset.pinned = String(pinned);
       const isCurrent = chat.id === state.chat_id;
+      const displayTitle = localChatTitles.get(chat.id) || chat.title || chat.id;
+
+      if (renamingChatId === chat.id) {
+        const form = document.createElement('form');
+        form.className = 'moss-history-rename-form';
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'fui-dialog__input moss-history-rename-input';
+        inp.maxLength = 60;
+        inp.required = true;
+        inp.value = displayTitle;
+        inp.placeholder = t('modal.history_rename_ph');
+        inp.setAttribute('aria-label', t('modal.history_rename'));
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'submit';
+        saveBtn.className = 'fui-btn fui-btn--primary moss-history-row__op';
+        saveBtn.textContent = t('modal.save');
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'fui-btn moss-history-row__op';
+        cancelBtn.textContent = t('modal.cancel');
+        cancelBtn.addEventListener('click', () => {
+          renamingChatId = null;
+          setHistoryStatus('');
+          renderHistoryChats(api.getState());
+        });
+        inp.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            renamingChatId = null;
+            setHistoryStatus('');
+            renderHistoryChats(api.getState());
+          }
+        });
+        form.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          saveBtn.disabled = true;
+          const ok = await submitChatRename(chat.id, inp.value);
+          if (!ok && saveBtn.isConnected) saveBtn.disabled = false;
+        });
+        form.append(inp, saveBtn, cancelBtn);
+        li.append(form);
+        historyList.append(li);
+        setTimeout(() => { if (inp.isConnected) { inp.focus(); inp.select(); } }, 0);
+        continue;
+      }
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'fui-btn moss-history-row__main';
       btn.setAttribute('aria-pressed', String(isCurrent));
-      btn.innerHTML = `<span>${escapeHtml(chat.title || chat.id)}</span>${isCurrent ? `<span class="fui-badge" data-state="ok">${escapeHtml(t('modal.current'))}</span>` : ''}`;
+      const pinStar = pinned
+        ? `<span class="moss-history-pin-mark" aria-label="${escapeHtml(t('modal.history_pinned'))}">★</span>`
+        : '';
+      btn.innerHTML = `<span class="moss-history-row__title">${pinStar}<span>${escapeHtml(displayTitle)}</span></span>`
+        + `${isCurrent ? `<span class="fui-badge" data-state="ok">${escapeHtml(t('modal.current'))}</span>` : ''}`;
       btn.addEventListener('click', async () => {
         if (!isCurrent) await api.postAction('switch-chat', { id: chat.id }).catch(() => {});
         closeDialog(historyDlg);
       });
       li.append(btn);
+
+      const ops = document.createElement('div');
+      ops.className = 'moss-history-row__ops';
+
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'fui-btn moss-history-row__op moss-history-pin-btn';
+      pinBtn.dataset.pinChat = chat.id;
+      pinBtn.setAttribute('aria-pressed', String(pinned));
+      if (pinned) pinBtn.dataset.state = 'warn';
+      const pinLabel = t(pinned ? 'modal.history_unpin' : 'modal.history_pin');
+      pinBtn.title = pinLabel;
+      pinBtn.setAttribute('aria-label', pinLabel);
+      pinBtn.textContent = pinned ? '★' : '☆';
+      pinBtn.addEventListener('click', async () => {
+        pinBtn.disabled = true;
+        await togglePinChat(chat.id, !pinned);
+        if (pinBtn.isConnected) pinBtn.disabled = false;
+      });
+      ops.append(pinBtn);
+
+      const renBtn = document.createElement('button');
+      renBtn.type = 'button';
+      renBtn.className = 'fui-btn moss-history-row__op';
+      renBtn.dataset.renameChat = chat.id;
+      renBtn.textContent = t('modal.history_rename');
+      renBtn.addEventListener('click', () => {
+        renamingChatId = chat.id;
+        renderHistoryChats(api.getState());
+      });
+      ops.append(renBtn);
+
       if (isLive) {
         const exp = document.createElement('a');
         exp.className = 'fui-btn moss-history-row__exp';
@@ -102,8 +285,9 @@ export function createModalsController({
         exp.download = `moss-chat-${chat.id.slice(0, 12)}.md`;
         exp.textContent = t('modal.history_export');
         exp.dataset.exportChat = chat.id;
-        li.append(exp);
+        ops.append(exp);
       }
+      li.append(ops);
       historyList.append(li);
     }
   }
@@ -127,6 +311,10 @@ export function createModalsController({
       if (!resp.ok || seq !== historySearchSeq) return;
       const data = await resp.json();
       if (seq !== historySearchSeq) return;
+      if (Array.isArray(data.pinned_ids)) {
+        pinnedChatIds = new Set(data.pinned_ids.map(String));
+        pinnedChatsLoaded = true;
+      }
       const hits = data.hits || [];
       if (historySearchStatus) {
         historySearchStatus.hidden = false;
@@ -192,13 +380,22 @@ export function createModalsController({
   });
 
   function renderHistory(state) {
-    if (historySearchInput?.value?.trim()) return;
+    if (historySearchInput?.value?.trim() || renamingChatId) return;
     renderHistoryChats(state);
   }
 
+  historyDlg?.addEventListener('close', () => {
+    renamingChatId = null;
+  });
+
   window.addEventListener('moss-auth-switched', () => {
     ++historySearchSeq;
+    ++pinnedFetchSeq;
     clearTimeout(historySearchTimer);
+    pinnedChatIds.clear();
+    pinnedChatsLoaded = false;
+    renamingChatId = null;
+    localChatTitles.clear();
     if (historySearchInput) historySearchInput.value = '';
     if (historySearchClear) historySearchClear.hidden = true;
     if (historySearchStatus) { historySearchStatus.hidden = true; historySearchStatus.textContent = ''; }
@@ -1090,7 +1287,12 @@ export function createModalsController({
   });
 
   function open(name, opts = {}) {
-    if (name === 'history') { renderHistory(api.getState()); historyDlg?.showModal(); }
+    if (name === 'history') {
+      renamingChatId = null;
+      renderHistory(api.getState());
+      void loadPinnedChats({ force: true });
+      historyDlg?.showModal();
+    }
     else if (name === 'memory') { renderMemories(api.getState()); memoryDlg?.showModal(); }
     else if (name === 'notes') { if (document.body.dataset.authRole === 'C') return; loadNotes(); notesDlg?.showModal(); }
     else if (name === 'tools') { renderToolsGrid(); toolsDlg?.showModal(); }

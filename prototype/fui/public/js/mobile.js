@@ -359,6 +359,15 @@ const tacticalUi = createMobileTacticalUi({
   modeStrip: document.getElementById('m-mode-strip'),
   quickBar: document.getElementById('m-quick-bar'),
   voxCaptionEl: document.getElementById('m-vox-caption'),
+  renameBtn: document.getElementById('m-rename-btn'),
+  renameBar: document.getElementById('m-rename-bar'),
+  renameInput: document.getElementById('m-rename-input'),
+  renameCancelBtn: document.getElementById('m-rename-cancel'),
+  getActiveChat: () => ({ id: chatId, title: chatSel?.selectedOptions?.[0]?.textContent || '' }),
+  onChatRenamed(data) {
+    const c = latestMobileState?.chats?.find((x) => x.id === data.chat_id);
+    if (c) { c.title = data.title; syncChatSwitcher(latestMobileState); }
+  },
   onSendText: (text) => sendText(text),
   onAuthRequired: (msg) => openAuthPrompt(msg),
   onFlashError: flashLinkError,
@@ -533,6 +542,7 @@ function syncMedia(turns) {
 }
 
 function syncChatSwitcher(state) {
+  tacticalUi.syncRenameTarget(state?.chat_id || '');
   if (!chatSel) return;
   const chats = Array.isArray(state?.chats) ? state.chats : [];
   if (!chats.length) {
@@ -986,6 +996,7 @@ function render(state) {
         if (rawTxt) {
           if (turn.status === 'replied') {
             bodyEl.append(renderSafeMarkdown(rawTxt));
+            tacticalUi.enhanceCodeBlocks(bodyEl);
           } else {
             const p = document.createElement('p');
             p.className = 'm-msg__text';
@@ -1050,6 +1061,7 @@ function render(state) {
         actions.append(cancelBtn);
       } else if (turn.status === 'replied' && turn.reply) {
         const cp = tacticalUi.createCopyButton(turn);
+        const sagBtn = tacticalUi.createSaveSagButton(turn);
         const spk = document.createElement('button');
         spk.type = 'button';
         spk.className = 'fui-btn';
@@ -1061,6 +1073,7 @@ function render(state) {
         rty.textContent = '重答';
         rty.addEventListener('click', () => void sendText(turn.user));
         if (cp) actions.append(cp);
+        if (sagBtn) actions.append(sagBtn);
         actions.append(spk, rty);
       } else if ((turn.status === 'error' || turn.status === 'cancelled' || job?.status === 'failed' || job?.status === 'cancelled') && turn.user) {
         const rty = document.createElement('button');

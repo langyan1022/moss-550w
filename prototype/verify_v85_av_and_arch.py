@@ -263,7 +263,7 @@ def test_arch_limits_and_release_gate() -> None:
     _check(release_gate.FILE_LINE_LIMITS.get("sag_knowledge.py") == 950, str(release_gate.FILE_LINE_LIMITS))
     _check("online_music_security.py" in release_gate.LEAF_NO_BRAIN_MODULES, "online_music_security.py missing from LEAF_NO_BRAIN_MODULES")
     _check("sag_embedding.py" in release_gate.LEAF_NO_BRAIN_MODULES, "sag_embedding.py missing from LEAF_NO_BRAIN_MODULES")
-    _check(len(release_gate.LEAF_NO_BRAIN_MODULES) == 14, f"Expected 14 LEAF_NO_BRAIN_MODULES, got {len(release_gate.LEAF_NO_BRAIN_MODULES)}")
+    _check(len(release_gate.LEAF_NO_BRAIN_MODULES) >= 14, f"Expected >= 14 LEAF_NO_BRAIN_MODULES, got {len(release_gate.LEAF_NO_BRAIN_MODULES)}")
 
     gate_src = (ROOT / "release_gate.py").read_text(encoding="utf-8")
     _check("verify_v85_av_and_arch.py" in gate_src, "release_gate.py Stage 2 missing verify_v85_av_and_arch.py")

@@ -36,6 +36,7 @@ let pendingDelegated = new Set();
 const weatherSubmissions = createWeatherSubmissions();
 let meetingMuted = false;
 let preMuteTts = true;
+let zenMode = false, preZenDrawerOpen = false;
 let authPrefs = null;
 let commsDrawer = null;
 let railLayout = null;
@@ -49,6 +50,9 @@ const tagTurnCodeEl = document.getElementById('tag-turn-code');
 const gestureStageBtn = document.getElementById('stage-gesture-btn');
 const brainStripBtn = document.getElementById('strip-brain-btn');
 const muteStripBtn = document.getElementById('strip-mute');
+const zenStripBtn = document.getElementById('strip-zen-btn');
+const stageZenBar = document.getElementById('stage-zen-bar');
+const stageZenMicBtn = document.getElementById('stage-zen-mic');
 
 const subEls = {
   link:  { row: document.getElementById('sub-link'),  chip: document.getElementById('sub-link-chip'),  val: document.getElementById('sub-link-val')  },
@@ -234,6 +238,7 @@ const cmdkPalette = createCmdkPaletteController({
   },
   onToggleDrawer: () => commsDrawer?.toggle(),
   onToggleDetach: () => commsDrawer?.toggleDetach(),
+  onToggleZen: () => toggleZenMode(),
   onResetLayout: () => { railLayout?.reset(); commsDrawer?.resetLayout(); },
   onToggleMute: () => setMeetingMute(!meetingMuted),
   onSelectPersonality: (id) => void api.postAction('select-personality', { id }).then(() => authPrefs?.savePrefs({ personality_id: id })).catch(reportFailure),
@@ -847,6 +852,7 @@ const dialogue = createDialogueController({
   },
   onSlashCommand(action) {
     if (action === 'toggle-mute') setMeetingMute(!meetingMuted);
+    else if (action === 'toggle-zen') toggleZenMode();
     else if (action === 'toggle-float') commsDrawer?.toggleDetach();
     else if (action === 'open-cmdk') cmdkPalette.open();
     else if (action === 'open-history') modals.open('history');
@@ -971,6 +977,7 @@ syncSpeechRoom();
 function syncVoiceUi(statusKey = voiceSpeaking ? 'voice.speaking' : voiceMicActive ? 'voice.listening' : 'voice.ready', extra = '') {
   const canInterrupt = voiceMicActive || voice.isBusy?.() || voiceSpeaking || lastStateWorking || hudPopups.hasPlayingMedia();
   dialogue.setVoiceUi({ micActive: voiceMicActive, canInterrupt, statusKey, extra });
+  if (stageZenMicBtn) stageZenMicBtn.setAttribute('aria-pressed', String(voiceMicActive));
 }
 
 // Language switch
@@ -1024,6 +1031,16 @@ document.addEventListener('keydown', (e) => {
   if (e.altKey && e.key.toLowerCase() === 'c') {
     e.preventDefault();
     commsDrawer?.toggle();
+    return;
+  }
+  if (e.altKey && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    toggleZenMode();
+    return;
+  }
+  if (e.key === 'Escape' && zenMode && !document.querySelector('dialog[open]')) {
+    e.preventDefault();
+    toggleZenMode(false);
     return;
   }
   if (e.altKey && e.key.toLowerCase() === 'm') {
@@ -1093,6 +1110,29 @@ function setMeetingMute(on, { persist = true } = {}) {
   if (persist) authPrefs?.savePrefs({ meeting_mute: meetingMuted });
 }
 muteStripBtn?.addEventListener('click', () => setMeetingMute(!meetingMuted));
+function toggleZenMode(force) {
+  const next = typeof force === 'boolean' ? force : !zenMode;
+  if (next === zenMode) return;
+  zenMode = next;
+  if (zenMode) { telemetry.setFrozen(true); miniMoss.setFrozen(true); benben?.setFrozen(true); }
+  document.body.dataset.zen = String(zenMode);
+  if (!zenMode) { const f = api.isPaused(); telemetry.setFrozen(f); miniMoss.setFrozen(f); benben?.setFrozen(f); }
+  if (stageZenBar) stageZenBar.hidden = !zenMode;
+  if (zenStripBtn) {
+    zenStripBtn.setAttribute('aria-pressed', String(zenMode));
+    if (zenMode) zenStripBtn.dataset.state = 'warn';
+    else zenStripBtn.removeAttribute('data-state');
+  }
+  if (zenMode) { preZenDrawerOpen = Boolean(commsDrawer?.isOpen()); if (preZenDrawerOpen) commsDrawer?.close(); }
+  else if (preZenDrawerOpen) { preZenDrawerOpen = false; commsDrawer?.open(); }
+  const kickResize = () => window.dispatchEvent(new Event('resize'));
+  requestAnimationFrame(kickResize); /* fui-lint-ignore: R15 one-shot post-layout 3D stage resize on Zen toggle */
+  setTimeout(kickResize, 180);
+}
+zenStripBtn?.addEventListener('click', () => toggleZenMode());
+document.getElementById('stage-zen-exit')?.addEventListener('click', () => toggleZenMode(false));
+document.getElementById('stage-zen-comms')?.addEventListener('click', () => commsDrawer?.toggle());
+stageZenMicBtn?.addEventListener('click', () => voice.toggleMic());
 
 commsDrawer = createCommsDrawerController({
   onModeChange(st) {

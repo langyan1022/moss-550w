@@ -87,6 +87,73 @@ function buildToolStepNode(tr) {
   return row;
 }
 
+function detectCodeLang(pre, codeEl) {
+  const rawClass = `${codeEl?.className || ''} ${pre?.className || ''}`;
+  const match = /(?:language|lang)-([a-z0-9_+#.-]+)/i.exec(rawClass);
+  const raw = match?.[1] || codeEl?.dataset?.lang || pre?.dataset?.lang || 'code';
+  return String(raw).trim().slice(0, 24).toUpperCase() || 'CODE';
+}
+
+export function enhanceCodeBlocks(bodyEl) {
+  if (!bodyEl || typeof bodyEl.querySelectorAll !== 'function') return;
+  for (const pre of bodyEl.querySelectorAll('pre')) {
+    if (pre.dataset.mCodeEnhanced === '1') continue;
+    const codeEl = pre.querySelector('code');
+    if (!codeEl) continue;
+    pre.dataset.mCodeEnhanced = '1';
+
+    const existingWrap = pre.closest('.moss-md-code, .moss-code-block, .m-code-block');
+    const firstChild = existingWrap?.firstElementChild;
+    const existingHead = firstChild && firstChild !== pre && firstChild.querySelector('button') ? firstChild : null;
+    const existingBtn = existingHead?.querySelector('button') || null;
+    if (existingWrap && existingHead && existingBtn) {
+      existingWrap.classList.add('m-code-block');
+      existingHead.classList.add('m-code-block__head');
+      const existingLang = existingHead.querySelector('.moss-md-code__lang, .moss-code-block__lang, .m-code-block__lang');
+      if (existingLang) existingLang.classList.add('m-code-block__lang');
+      existingBtn.classList.add('m-code-block__copy');
+      continue;
+    }
+
+    const block = existingWrap || document.createElement('div');
+    block.classList.add('m-code-block');
+    if (!existingWrap) {
+      pre.parentNode?.insertBefore(block, pre);
+      block.append(pre);
+    }
+    const head = document.createElement('div');
+    head.className = 'm-code-block__head';
+    const langSpan = document.createElement('span');
+    langSpan.className = 'fui-num m-code-block__lang';
+    langSpan.textContent = detectCodeLang(pre, codeEl);
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'fui-key fui-key--sm m-code-block__copy';
+    copyBtn.textContent = '复制';
+    copyBtn.setAttribute('aria-label', '复制代码块');
+    let resetTimer = 0;
+    copyBtn.addEventListener('click', async () => {
+      const ok = await safeCopyText(codeEl.textContent || '');
+      if (!copyBtn.isConnected) return;
+      clearTimeout(resetTimer);
+      if (ok) {
+        copyBtn.textContent = '已复制';
+        copyBtn.dataset.copied = 'true';
+      } else {
+        copyBtn.textContent = '复制失败';
+        delete copyBtn.dataset.copied;
+      }
+      resetTimer = setTimeout(() => {
+        if (!copyBtn.isConnected) return;
+        copyBtn.textContent = '复制';
+        delete copyBtn.dataset.copied;
+      }, 1400);
+    });
+    head.append(langSpan, copyBtn);
+    block.insertBefore(head, pre);
+  }
+}
+
 export function createMobileTacticalUi({
   skillsToggleBtn,
   skillsTray,
@@ -94,6 +161,12 @@ export function createMobileTacticalUi({
   modeStrip,
   quickBar,
   voxCaptionEl,
+  renameBtn,
+  renameBar,
+  renameInput,
+  renameCancelBtn,
+  getActiveChat,
+  onChatRenamed,
   onSendText,
   onAuthRequired,
   onFlashError,
@@ -114,6 +187,105 @@ export function createMobileTacticalUi({
   let modeAbort = null;
   let modeLoadedOwner = null;
   let voxRefs = null;
+  let renameBarOpen = false;
+  let renameBusy = false;
+  let renameAbort = null;
+  let activeRenameChatId = '';
+
+  function setRenameBarOpen(next) {
+    const canOpen = Boolean(next && activeRenameChatId);
+    renameBarOpen = canOpen;
+    if (canOpen) {
+      if (trayOpen) {
+        trayOpen = false;
+        renderSkillsTray();
+      }
+      if (modeStripOpen) {
+        modeStripOpen = false;
+        renderModeUi();
+      }
+      if (renameInput) {
+        const cur = getActiveChat?.();
+        renameInput.value = String(cur?.title || '').trim();
+      }
+    }
+    if (renameBar) renameBar.hidden = !canOpen;
+    if (renameBtn) renameBtn.setAttribute('aria-expanded', String(canOpen));
+    if (canOpen && renameInput) {
+      renameInput.focus();
+      renameInput.select();
+    }
+  }
+
+  function syncRenameTarget(nextChatId) {
+    const cid = String(nextChatId || '').trim();
+    const changed = cid !== activeRenameChatId;
+    activeRenameChatId = cid;
+    if (renameBtn) renameBtn.hidden = !cid;
+    if (!cid || changed) setRenameBarOpen(false);
+  }
+
+  async function submitRename() {
+    if (renameBusy) return;
+    const cid = String(getActiveChat?.()?.id || activeRenameChatId || '').trim();
+    if (!cid) return;
+    const title = String(renameInput?.value || '').replace(/[\r\n]+/g, ' ').trim();
+    if (!title || title.length > 60) {
+      onFlashError?.('标题须为 1~60 字');
+      renameInput?.focus();
+      return;
+    }
+    if (renameAbort) {
+      renameAbort.abort();
+      renameAbort = null;
+    }
+    renameAbort = new AbortController();
+    renameBusy = true;
+    const controls = renameBar ? [...renameBar.querySelectorAll('input, button')] : [];
+    for (const el of controls) el.disabled = true;
+    try {
+      const resp = await fetch(`/api/chats/${encodeURIComponent(cid)}/rename`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title }),
+        signal: renameAbort.signal,
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.status === 401) {
+        onAuthRequired?.(data?.error || '需要重新验证 4 位授权码');
+        return;
+      }
+      if (!resp.ok) {
+        onFlashError?.(data?.error || `HTTP ${resp.status}`);
+        return;
+      }
+      const nextTitle = String(data?.title || title).trim() || title;
+      onChatRenamed?.({ chat_id: cid, title: nextTitle });
+      setRenameBarOpen(false);
+    } catch (err) {
+      if (err?.name !== 'AbortError') onFlashError?.('重命名失败');
+    } finally {
+      renameBusy = false;
+      for (const el of controls) el.disabled = false;
+    }
+  }
+
+  renameBtn?.addEventListener('click', () => {
+    setRenameBarOpen(!renameBarOpen);
+  });
+  renameCancelBtn?.addEventListener('click', () => {
+    setRenameBarOpen(false);
+  });
+  renameBar?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    void submitRename();
+  });
+  renameInput?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      setRenameBarOpen(false);
+    }
+  });
 
   function ensureVoxCaptionNodes() {
     if (!voxCaptionEl) return null;
@@ -208,6 +380,7 @@ export function createMobileTacticalUi({
       trayOpen = false;
       renderSkillsTray();
     }
+    if (modeStripOpen && renameBarOpen) setRenameBarOpen(false);
     renderModeUi();
   }
 
@@ -324,6 +497,7 @@ export function createMobileTacticalUi({
       modeStripOpen = false;
       renderModeUi();
     }
+    if (trayOpen && renameBarOpen) setRenameBarOpen(false);
     if (trayOpen && isAdmin && (!skillsCache.length || Date.now() - lastSkillsFetchAt > 15000)) {
       void loadAdminSkills();
     }
@@ -549,12 +723,82 @@ export function createMobileTacticalUi({
       });
       return btn;
     },
+    createSaveSagButton(turn) {
+      if (!isAdmin) return null;
+      const replyText = String(turn?.reply ?? '').trim();
+      if (turn?.status !== 'replied' || !replyText) return null;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fui-btn m-sag-btn';
+      btn.dataset.csOnly = 'true';
+      btn.textContent = '存知识';
+      btn.setAttribute('aria-label', '存入 SAG 知识库');
+      let resetTimer = 0;
+      let busy = false;
+      btn.addEventListener('click', async () => {
+        if (!isAdmin || busy || btn.dataset.sagState === 'saved') return;
+        busy = true;
+        clearTimeout(resetTimer);
+        btn.disabled = true;
+        btn.textContent = '存入中…';
+        delete btn.dataset.sagState;
+        const title = String(turn?.user || replyText).replace(/\s+/g, ' ').trim().slice(0, 48);
+        const sourceRef = turn?.id ? `turn:${turn.id}` : '';
+        try {
+          const resp = await fetch('/api/sag/ingest', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title, content: replyText, source: 'chat', source_ref: sourceRef }),
+          });
+          const data = await resp.json().catch(() => null);
+          if (!btn.isConnected) return;
+          if (resp.status === 401) {
+            onAuthRequired?.(data?.error || '需要重新验证 4 位授权码');
+            btn.textContent = '存知识';
+            btn.disabled = false;
+            return;
+          }
+          if (!resp.ok) {
+            onFlashError?.(data?.error || `SAG ${resp.status}`);
+            btn.textContent = '失败';
+            btn.dataset.sagState = 'error';
+            btn.disabled = false;
+            resetTimer = setTimeout(() => {
+              if (!btn.isConnected) return;
+              btn.textContent = '存知识';
+              delete btn.dataset.sagState;
+            }, 1600);
+            return;
+          }
+          btn.textContent = '已存';
+          btn.dataset.sagState = 'saved';
+          btn.title = '已存入 SAG 知识库';
+          btn.disabled = false;
+        } catch {
+          if (!btn.isConnected) return;
+          onFlashError?.('存入 SAG 失败');
+          btn.textContent = '失败';
+          btn.dataset.sagState = 'error';
+          btn.disabled = false;
+          resetTimer = setTimeout(() => {
+            if (!btn.isConnected) return;
+            btn.textContent = '存知识';
+            delete btn.dataset.sagState;
+          }, 1600);
+        } finally {
+          busy = false;
+        }
+      });
+      return btn;
+    },
+    enhanceCodeBlocks,
+    syncRenameTarget,
     buildTurnSig(turn) {
       const tt = Array.isArray(turn?.tool_trace)
         ? turn.tool_trace.map((x) => `${x?.id || ''}:${x?.name || ''}:${x?.status || ''}:${x?.ms ?? ''}:${x?.error || ''}`).join(';')
         : '';
       const tr = turn?.trace && typeof turn.trace === 'object' ? JSON.stringify(turn.trace) : '';
-      return `${tt}|${tr}`;
+      return `${isAdmin ? 'CS' : 'C'}|${tt}|${tr}`;
     },
     renderToolSteps(bodyEl, turn) {
       const node = renderToolSteps(turn);
@@ -609,6 +853,7 @@ export function createMobileTacticalUi({
       expandedTraceIds.clear();
       setTrayOpen(false);
       setModeStripOpen(false);
+      syncRenameTarget('');
       renderVoxCaption({ active: false });
     },
     teardown() {
@@ -619,6 +864,10 @@ export function createMobileTacticalUi({
       if (modeAbort) {
         modeAbort.abort();
         modeAbort = null;
+      }
+      if (renameAbort) {
+        renameAbort.abort();
+        renameAbort = null;
       }
     },
   };

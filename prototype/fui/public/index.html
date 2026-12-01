@@ -71,6 +71,7 @@
           <button class="fui-key fui-key--sm moss-strip__badge-btn" id="strip-badge-btn" type="button" data-i18n="strip.badge">工牌</button>
           <button class="fui-key fui-key--sm moss-strip__auth-chip" id="strip-auth-chip" type="button" data-state="intel" data-i18n-title="auth.switch_title" title="点击切换 4 位身份授权码">CS / C</button>
           <button class="fui-key fui-key--sm" id="strip-settings" type="button" data-i18n="strip.settings">设置</button>
+          <button class="fui-key fui-key--sm moss-strip__zen-btn" id="strip-zen-btn" type="button" aria-pressed="false" data-i18n="strip.zen" data-i18n-title="strip.zen_title" title="550W 电影级沉浸舱（Alt+Z）">ZEN</button>
           <button class="fui-key fui-key--sm moss-strip__hide-sm" id="strip-fullscreen" type="button" aria-pressed="false" data-i18n="strip.fullscreen">全屏</button>
         </div>
       </div>
@@ -466,6 +467,14 @@
                   <span class="fui-progress" aria-busy="true"></span>
                 </span>
               </div>
+            </div>
+
+            <!-- v8.6 Cinema Zen Floating Bar (visible only in Zen Mode) -->
+            <div class="moss-stage-zen-bar" id="stage-zen-bar" role="toolbar" aria-label="550W 沉浸舱控制栏" data-i18n-label="zen.bar_label" hidden>
+              <span class="fui-badge fui-badge--solid" data-state="data">550W · CINEMA ZEN</span>
+              <button class="fui-key fui-key--sm" id="stage-zen-mic" type="button" aria-pressed="false" data-i18n="zen.voice">语音</button>
+              <button class="fui-key fui-key--sm" id="stage-zen-comms" type="button" data-i18n="zen.comms">对话抽屉</button>
+              <button class="fui-key fui-key--sm moss-stage-zen-bar__exit" id="stage-zen-exit" type="button" data-i18n="zen.exit">退出沉浸 (Alt+Z)</button>
             </div>
 
             <!-- v8.3 Live Neural Telemetry & Concurrent Delegation Radar Overlay (hidden while idle) -->

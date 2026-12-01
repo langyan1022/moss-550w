@@ -53,6 +53,7 @@ LEAF_NO_BRAIN_MODULES = (
     "sag_knowledge.py",
     "sag_embedding.py",
     "rsi_engine.py",
+    "rsi_signals.py",
     "online_music.py",
     "online_music_security.py",
     "media_chat.py",
@@ -68,8 +69,10 @@ FILE_LINE_LIMITS = {
     "media_chat.py": 1150,
     "online_music.py": 1000,
     "sag_knowledge.py": 950,
+    "rsi_engine.py": 900,
     "fui/public/js/app.js": 1250,
     "fui/public/js/brain-deck.js": 1150,
+    "fui/public/js/dialogue.js": 1150,
     "fui/public/js/hud-popups.js": 1350,
     "fui/public/js/mobile.js": 1450,
     "fui/public/js/voice.js": 1150,
@@ -1120,6 +1123,9 @@ def run_stage_unit():
 
     results["v85_av_and_arch"] = run_cmd([sys.executable, "verify_v85_av_and_arch.py"], label="verify_v85_av_and_arch.py")
     print(f"  [PASS] verify_v85_av_and_arch ({results['v85_av_and_arch']['seconds']}s, {results['v85_av_and_arch']['tail']})")
+
+    results["v86_zen_and_arch"] = run_cmd([sys.executable, "verify_v86_zen_and_arch.py"], label="verify_v86_zen_and_arch.py")
+    print(f"  [PASS] verify_v86_zen_and_arch ({results['v86_zen_and_arch']['seconds']}s, {results['v86_zen_and_arch']['tail']})")
     return results
 
 

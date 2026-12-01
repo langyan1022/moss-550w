@@ -177,6 +177,7 @@ export function createCmdkPaletteController({
   onOpenLexicon,
   onToggleDrawer,
   onToggleDetach,
+  onToggleZen,
   onResetLayout,
   onToggleMute,
   onSelectPersonality,
@@ -318,6 +319,15 @@ export function createCmdkPaletteController({
         kw: 'lexicon pronunciation pinyin polyphone audio 词典 发音 注音 多音字 读音 声学',
         label: t('cmdk.open_lexicon'),
         run: () => (onOpenLexicon ? onOpenLexicon() : onOpenModal?.('settings', { tab: 'audio' })),
+      },
+      {
+        id: 'cmd:zen',
+        scope: 'cmd',
+        group: L('通讯与布局', 'LAYOUT'),
+        badgeState: 'data',
+        kw: 'zen cinema fullscreen focus stage 沉浸 全屏 电影 专注 550w alt+z',
+        label: t('cmdk.toggle_zen'),
+        run: () => onToggleZen?.(),
       },
       {
         id: 'cmd:drawer',

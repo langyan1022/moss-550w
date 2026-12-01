@@ -89,9 +89,75 @@
       color: var(--fui-act);
       background: var(--fui-surface-2);
     }
-    .m-copy-btn[data-copied="true"] {
+    .m-copy-btn[data-copied="true"],
+    .m-code-block__copy[data-copied="true"],
+    .m-sag-btn[data-sag-state="saved"] {
       border-color: var(--fui-ok);
       color: var(--fui-ok);
+    }
+    .m-sag-btn[data-sag-state="error"] {
+      border-color: var(--fui-crit);
+      color: var(--fui-crit);
+    }
+    .m-rename-bar {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: 6px;
+      align-items: center;
+      padding: 6px 8px;
+      border: 1px solid var(--fui-line-2);
+      border-left: 3px solid var(--fui-data);
+      background: var(--fui-surface-1);
+    }
+    .m-rename-bar[hidden] { display: none; }
+    .m-rename-bar__input {
+      min-height: 32px;
+      padding: 4px 8px;
+      font-size: var(--fui-text-label);
+    }
+    .m-code-block {
+      margin: 6px 0;
+      border: 1px solid var(--fui-line-2);
+      border-radius: var(--fui-radius);
+      background: var(--fui-void);
+      max-width: 100%;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .m-code-block__head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 8px;
+      border-bottom: 1px solid var(--fui-line-1);
+      background: var(--fui-surface-1);
+    }
+    .m-code-block__lang {
+      font-size: var(--fui-text-micro);
+      letter-spacing: 0.06em;
+      color: var(--fui-data);
+      text-transform: uppercase;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .m-code-block__copy {
+      min-height: 24px;
+      padding: 2px 8px;
+      font-size: var(--fui-text-label);
+      flex: none;
+    }
+    .m-code-block pre,
+    .m-msg__body pre {
+      margin: 0;
+      padding: 8px;
+      overflow-x: auto;
+      max-width: 100%;
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num);
+      line-height: 1.45;
+      color: var(--fui-text-hi);
     }
     .m-select {
       min-height: 36px;
@@ -500,10 +566,17 @@
       </select>
       <select class="m-select" id="m-model" aria-label="推理模型"></select>
       <div class="m-controls__btns">
+        <button class="fui-key fui-key--sm" id="m-rename-btn" type="button" aria-expanded="false" aria-controls="m-rename-bar" title="重命名当前会话" hidden>重命名</button>
         <button class="fui-key fui-key--sm m-mode-btn" id="m-mode-btn" type="button" data-mode="companion" data-state="ok" aria-expanded="false" aria-controls="m-mode-strip" title="切换战术情境模式">情境·伴侣</button>
         <button class="fui-key fui-key--sm" id="m-tts" type="button" aria-pressed="false">播报 关</button>
       </div>
     </section>
+
+    <form class="m-rename-bar" id="m-rename-bar" aria-label="重命名当前会话" hidden>
+      <input class="m-input m-rename-bar__input" id="m-rename-input" type="text" maxlength="60" placeholder="输入会话标题（1~60 字）…" autocomplete="off">
+      <button class="fui-btn fui-btn--primary" id="m-rename-save" type="submit">保存</button>
+      <button class="fui-key fui-key--sm" id="m-rename-cancel" type="button">取消</button>
+    </form>
 
     <section class="m-mode-strip" id="m-mode-strip" aria-label="战术情境模式" hidden></section>
 
