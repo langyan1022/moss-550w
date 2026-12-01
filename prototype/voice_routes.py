@@ -305,6 +305,18 @@ def install_voice_routes(
     def _is_cs_admin(request) -> bool:
         return _resolve_identity(request).get("role") == "CS"
 
+    if hasattr(getattr(speech, "backends", None), "register_status_callback"):
+        speech.backends.register_status_callback(
+            "omnivoice",
+            lambda: {
+                "warm": bool(getattr(speech, "session_warm_ready", False)),
+                "worker_alive": bool(
+                    getattr(speech, "worker", None) is not None
+                    and getattr(speech.worker, "returncode", 1) is None
+                ),
+            },
+        )
+
     async def get_voice_backends(request):
         try:
             pfn = request.app.get("moss_realtime_profiles_fn")
@@ -357,6 +369,59 @@ def install_voice_routes(
         except OSError as exc:
             return web.json_response(
                 {"error": redact_secrets(str(exc) or "保存语音引擎配置失败")},
+                status=500,
+                headers={"Cache-Control": "no-store"},
+            )
+
+    async def probe_voice_backends(request):
+        if not _is_cs_admin(request):
+            role = _resolve_identity(request).get("role", "C")
+            return web.json_response(
+                {
+                    "error": "当前为 C 级普通权限，探测语音引擎连通性需 CS 管理员授权。",
+                    "required_role": "CS",
+                    "role": role,
+                },
+                status=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            raw_text = (await request.text()).strip()
+            if not raw_text:
+                body = {}
+            else:
+                body = json.loads(raw_text)
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须是 JSON 对象。")
+            raw_backend = body.get("backend")
+            if raw_backend is not None and not isinstance(raw_backend, str):
+                raise ValueError("backend 必须是字符串。")
+            has_url = "streaming_url" in body
+            raw_url = body.get("streaming_url") if has_url else None
+            if has_url and raw_url is not None and not isinstance(raw_url, str):
+                raise ValueError("streaming_url 必须是字符串。")
+            raw_timeout = 3.0 if body.get("timeout") is None else body.get("timeout")
+            try:
+                probe_timeout = max(0.2, min(3.0, float(raw_timeout)))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("timeout 必须是有效数字。") from exc
+            pfn = request.app.get("moss_realtime_profiles_fn")
+            result = await speech.backends.probe_backend(
+                raw_backend,
+                streaming_url=raw_url if has_url else None,
+                timeout=probe_timeout,
+                profiles_fn=pfn,
+            )
+            return web.json_response(result, headers={"Cache-Control": "no-store"})
+        except (ValueError, UnicodeDecodeError) as exc:
+            return web.json_response(
+                {"error": redact_secrets(str(exc))},
+                status=400,
+                headers={"Cache-Control": "no-store"},
+            )
+        except OSError as exc:
+            return web.json_response(
+                {"error": redact_secrets(str(exc) or "探测语音引擎失败")},
                 status=500,
                 headers={"Cache-Control": "no-store"},
             )
@@ -487,6 +552,7 @@ def install_voice_routes(
         web.post("/api/prepare-speech", prepare_speech),
         web.get("/api/voice/backends", get_voice_backends),
         web.post("/api/voice/backends", update_voice_backends),
+        web.post("/api/voice/backends/probe", probe_voice_backends),
         web.get("/api/voice/pronunciations", list_pronunciations),
         web.post("/api/voice/pronunciations/preview", preview_pronunciation),
         web.post("/api/voice/pronunciations", mutate_pronunciations),

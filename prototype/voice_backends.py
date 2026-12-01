@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import importlib.util
 import inspect
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_address
 import json
@@ -21,6 +22,7 @@ from pathlib import Path
 import re
 import socket
 import tempfile
+from time import perf_counter
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -34,9 +36,12 @@ from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
 
 DEFAULT_BACKEND_ID = "omnivoice"
 DEFAULT_CLOUD_TTS_MODEL = "qwen-audio-3.0-tts-plus"
+DEFAULT_REALTIME_LIVE_MODEL = "qwen-audio-3.0-realtime-plus"
 AUTO_SHORT_REPLY_MAX_CHARS = 90
+DNS_VALIDATE_TIMEOUT_SECONDS = 3.0
 
 VALID_BACKEND_IDS: tuple[str, ...] = ("omnivoice", "auto", "streaming_local", "cloud_tts")
+VALID_PROBE_BACKEND_IDS: tuple[str, ...] = ("omnivoice", "auto", "streaming_local", "cloud_tts", "realtime_live")
 LOCAL_GPU_BACKENDS: frozenset[str] = frozenset({"omnivoice", "streaming_local"})
 AUTO_HIGH_FIDELITY_CATEGORIES: frozenset[str] = frozenset(
     {"reading", "recite", "narration", "media", "verse", "verse-warm"}
@@ -258,6 +263,49 @@ def _is_valid_wav(data: bytes) -> bool:
     return isinstance(data, (bytes, bytearray)) and len(data) >= 45 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
 
 
+def _resolve_smart_turn_model_path() -> Path | None:
+    try:
+        from voice.smart_turn import resolve_smart_turn_model
+
+        return resolve_smart_turn_model()
+    except Exception:
+        pass
+    env_path = os.environ.get("MOSS_SMART_TURN_MODEL", "").strip()
+    studio = Path(os.environ.get("VOICESTUDIO_ROOT", r"E:\VoiceStudio"))
+    root = Path(__file__).resolve().parent
+    cands: list[Path] = []
+    if env_path:
+        cands.append(Path(env_path))
+    cands.extend((
+        studio / "models/smart-turn-v3/smart-turn-v3.2-cpu.onnx",
+        studio / "models/smart-turn-v3/smart-turn-v3.1-cpu.onnx",
+        root / "data/models/smart-turn-v3/smart-turn-v3.2-cpu.onnx",
+    ))
+    for path in cands:
+        try:
+            if path.is_file() and path.stat().st_size > 100_000:
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def get_smart_turn_status() -> dict[str, Any]:
+    """Check Smart-Turn v3.2 CPU ONNX readiness without exposing local filesystem paths."""
+    ort_ok = importlib.util.find_spec("onnxruntime") is not None
+    model_path = _resolve_smart_turn_model_path()
+    model_name = "smart-turn-v3.2-cpu"
+    if model_path is not None:
+        stem = model_path.stem.strip()
+        if re.fullmatch(r"smart-turn-[A-Za-z0-9._-]{1,40}", stem):
+            model_name = stem
+    return {
+        "ready": bool(ort_ok and model_path is not None),
+        "model": model_name,
+        "runtime": "onnxruntime" if ort_ok else "unavailable",
+    }
+
+
 class SpeechBackendRegistry:
     """Persistent, VRAM-mutually-exclusive speech backend registry (8GB GPU safe)."""
 
@@ -277,6 +325,7 @@ class SpeechBackendRegistry:
         self._streaming_url: str = ""
         self._resident_gpu_backend: str | None = None
         self._release_callbacks: dict[str, Callable[[], Any]] = {}
+        self._status_callbacks: dict[str, Callable[[], Any]] = {}
         self._cache_clear_callbacks: list[Callable[[], Any]] = []
         self._load_persisted()
 
@@ -295,6 +344,10 @@ class SpeechBackendRegistry:
     def register_release_callback(self, backend_id: str, callback: Callable[[], Any]) -> None:
         """Register async or sync callback invoked to free VRAM/resources when leaving backend_id."""
         self._release_callbacks[str(backend_id)] = callback
+
+    def register_status_callback(self, backend_id: str, callback: Callable[[], Any]) -> None:
+        """Register lightweight sync/async status callback (must NOT load GPU weights)."""
+        self._status_callbacks[str(backend_id)] = callback
 
     def register_cache_clear_callback(self, callback: Callable[[], Any]) -> None:
         """Register callback to purge in-memory TTS caches upon backend switch."""
@@ -407,7 +460,17 @@ class SpeechBackendRegistry:
         async with self._lock:
             new_url = self._streaming_url
             if has_streaming_url or streaming_url is not None:
-                new_url = validate_streaming_tts_url(streaming_url, resolver=self._url_resolver)
+                try:
+                    new_url = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            validate_streaming_tts_url,
+                            streaming_url,
+                            resolver=self._url_resolver,
+                        ),
+                        timeout=DNS_VALIDATE_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError as exc:
+                    raise ValueError("流式本地 TTS 地址 DNS 解析超时。") from exc
 
             new_active = self._active
             if active is not None and str(active).strip() != "":
@@ -499,13 +562,180 @@ class SpeechBackendRegistry:
             "backends": backends,
             "realtime_live": {
                 "available": bool(rt.get("available")),
-                "model": str(rt.get("model") or "qwen-audio-3.0-realtime-plus"),
+                "model": str(rt.get("model") or DEFAULT_REALTIME_LIVE_MODEL),
                 "host": str(rt.get("host") or ""),
             },
+            "smart_turn": get_smart_turn_status(),
         }
         if can_edit is not None:
             result["can_edit"] = bool(can_edit)
         return result
+
+    def describe(
+        self,
+        *,
+        realtime_info: dict | None = None,
+        can_edit: bool | None = None,
+    ) -> dict:
+        """Alias for snapshot() returning non-secret backend registry & Smart-Turn status."""
+        return self.snapshot(realtime_info=realtime_info, can_edit=can_edit)
+
+    async def probe_backend(
+        self,
+        backend_id: str | None = None,
+        *,
+        streaming_url: str | None = None,
+        http_client: aiohttp.ClientSession | None = None,
+        timeout: float = 3.0,
+        profiles_fn: Callable[[], dict] | None = None,
+    ) -> dict[str, Any]:
+        """Lightweight, non-destructive readiness & connectivity probe for any speech backend."""
+        t0 = perf_counter()
+        raw_bid = self._active if (backend_id is None or str(backend_id).strip() == "") else str(backend_id)
+        bid = raw_bid.strip().lower()
+        if bid not in VALID_PROBE_BACKEND_IDS:
+            raise ValueError(f"不支持的语音引擎探针目标：{bid}")
+
+        probe_timeout = max(0.1, min(3.0, float(timeout if timeout is not None else 3.0)))
+
+        if bid == "auto":
+            cand_url = self._streaming_url if streaming_url is None else streaming_url
+            effective = "streaming_local" if str(cand_url or "").strip() else "omnivoice"
+            sub = await self.probe_backend(
+                effective,
+                streaming_url=cand_url if effective == "streaming_local" else None,
+                http_client=http_client,
+                timeout=probe_timeout,
+                profiles_fn=profiles_fn,
+            )
+            return {
+                **sub,
+                "backend": "auto",
+                "resolved_backend": effective,
+                "detail": f"auto -> {effective}: {sub['detail']}",
+                "latency_ms": max(int(sub.get("latency_ms") or 0), int(round((perf_counter() - t0) * 1000))),
+            }
+
+        if bid == "omnivoice":
+            warm = False
+            worker_alive = False
+            cb = self._status_callbacks.get("omnivoice")
+            if cb is not None:
+                try:
+                    info = cb()
+                    if inspect.isawaitable(info):
+                        info = await info
+                    if isinstance(info, dict):
+                        warm = bool(info.get("warm"))
+                        worker_alive = bool(info.get("worker_alive"))
+                except Exception:
+                    warm = False
+                    worker_alive = False
+            resident = self._resident_gpu_backend == "omnivoice"
+            detail = (
+                "OmniVoice 本地引擎就绪（热态常驻）"
+                if (warm or resident or worker_alive)
+                else "OmniVoice 本地引擎就绪（按需加载，当前未占显存）"
+            )
+            return {
+                "ok": True,
+                "backend": "omnivoice",
+                "latency_ms": int(round((perf_counter() - t0) * 1000)),
+                "detail": detail,
+                "warm": bool(warm or resident or worker_alive),
+                "resident_gpu_backend": self._resident_gpu_backend,
+            }
+
+        if bid in ("cloud_tts", "realtime_live"):
+            pfn = profiles_fn or self._profiles_fn
+            ready, base_url, _ = _cloud_aliyun_ready(pfn)
+            host = (urlsplit(base_url).hostname or "") if ready else ""
+            model_name = DEFAULT_CLOUD_TTS_MODEL if bid == "cloud_tts" else DEFAULT_REALTIME_LIVE_MODEL
+            detail = (
+                redact_secrets(f"已就绪 ({host} · {model_name})")
+                if ready
+                else "未配置阿里云百炼凭据，请先在模型提供方中配置。"
+            )
+            return {
+                "ok": bool(ready),
+                "backend": bid,
+                "latency_ms": int(round((perf_counter() - t0) * 1000)),
+                "detail": detail,
+                "host": host,
+                "model": model_name,
+                "resident_gpu_backend": self._resident_gpu_backend,
+            }
+
+        # streaming_local probe: async SSRF/DNS validation + no-redirect HTTP GET
+        raw_url = self._streaming_url if streaming_url is None else streaming_url
+        try:
+            target_url = await asyncio.wait_for(
+                asyncio.to_thread(validate_streaming_tts_url, raw_url, resolver=self._url_resolver),
+                timeout=probe_timeout,
+            )
+        except asyncio.TimeoutError:
+            return {
+                "ok": False,
+                "backend": "streaming_local",
+                "latency_ms": int(round((perf_counter() - t0) * 1000)),
+                "detail": "流式本地 TTS 地址 DNS 解析超时。",
+                "resident_gpu_backend": self._resident_gpu_backend,
+            }
+        if not target_url:
+            return {
+                "ok": False,
+                "backend": "streaming_local",
+                "latency_ms": int(round((perf_counter() - t0) * 1000)),
+                "detail": "尚未配置流式本地 TTS 服务地址。",
+                "resident_gpu_backend": self._resident_gpu_backend,
+            }
+
+        parsed = urlsplit(target_url)
+        health_url = f"{parsed.scheme}://{parsed.netloc}/health"
+        probe_urls = [target_url]
+        if parsed.path.rstrip("/") != "/health" and health_url not in probe_urls:
+            probe_urls.append(health_url)
+
+        async def _probe_http(session: aiohttp.ClientSession) -> tuple[bool, str]:
+            last_status = 0
+            last_err = ""
+            for idx, candidate in enumerate(probe_urls):
+                elapsed = perf_counter() - t0
+                rem = max(0.1, probe_timeout - elapsed)
+                async with session.get(
+                    candidate,
+                    allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=rem),
+                ) as resp:
+                    if 200 <= resp.status < 300:
+                        return True, f"流式本地 TTS 连通正常 (HTTP {resp.status})"
+                    if 300 <= resp.status < 400:
+                        return False, f"流式本地 TTS 返回重定向 HTTP {resp.status}（安全策略已拦截）"
+                    last_status = resp.status
+                    last_err = redact_secrets((await resp.text(errors="replace"))[:160].strip())
+                    if idx == 0 and resp.status in (404, 405) and len(probe_urls) > 1:
+                        continue
+                    break
+            suffix = f": {last_err}" if last_err else ""
+            return False, redact_secrets(f"流式本地 TTS 返回 HTTP {last_status}{suffix}")
+
+        try:
+            if http_client is not None:
+                ok, detail = await _probe_http(http_client)
+            else:
+                async with aiohttp.ClientSession(trust_env=False) as session:
+                    ok, detail = await _probe_http(session)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            err_msg = redact_secrets(str(exc) or exc.__class__.__name__)
+            ok, detail = False, f"流式本地 TTS 连接失败: {err_msg}"
+
+        return {
+            "ok": bool(ok),
+            "backend": "streaming_local",
+            "latency_ms": int(round((perf_counter() - t0) * 1000)),
+            "detail": redact_secrets(detail),
+            "resident_gpu_backend": self._resident_gpu_backend,
+        }
 
     async def synthesize_streaming_local(
         self,
@@ -514,10 +744,22 @@ class SpeechBackendRegistry:
         category: str = "reply",
         speed: float = 1.0,
         timeout: float = 20.0,
+        dns_timeout: float = DNS_VALIDATE_TIMEOUT_SECONDS,
         http_client: aiohttp.ClientSession | None = None,
     ) -> bytes:
         """POST adapted text to the configured streaming_local HTTP TTS server (SSRF-safe, no redirects)."""
-        target_url = validate_streaming_tts_url(self._streaming_url, resolver=self._url_resolver)
+        eff_dns_timeout = min(DNS_VALIDATE_TIMEOUT_SECONDS, max(0.05, float(dns_timeout)), max(0.05, float(timeout)))
+        try:
+            target_url = await asyncio.wait_for(
+                asyncio.to_thread(
+                    validate_streaming_tts_url,
+                    self._streaming_url,
+                    resolver=self._url_resolver,
+                ),
+                timeout=eff_dns_timeout,
+            )
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError("流式本地 TTS 地址 DNS 解析超时。") from exc
         if not target_url:
             raise RuntimeError("尚未配置流式本地 TTS 服务地址。")
         spoken = pronunciation_for_backend(text, "streaming_local", category=category)

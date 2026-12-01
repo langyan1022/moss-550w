@@ -239,6 +239,7 @@ const voiceBridge = createMobileVoiceBridge({
   onFlashError: flashLinkError,
   onAuthRequired: (msg) => openAuthPrompt(msg),
   onCaptionState: (meta) => tacticalUi.renderVoxCaption(meta),
+  onVoiceBackendChange: (info) => tacticalUi.setVoiceBackend(info),
 });
 
 const tacticalUi = createMobileTacticalUi({
@@ -906,6 +907,7 @@ for (const btn of document.querySelectorAll('[data-quick]')) {
 let sseAuthChecking = false;
 function connectLive() {
   void loadModels();
+  void voiceBridge.refreshVoiceBackend();
   if (es) es.close();
   es = new EventSource('/api/events');
   es.addEventListener('open', () => {

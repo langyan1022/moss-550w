@@ -522,22 +522,65 @@ function installConsoleSettings() {
   const vbRefresh = get('set-voice-backend-refresh');
   const vbActiveBadge = get('set-voice-backend-active');
   const vbRealtimeBadge = get('set-voice-realtime-badge');
+  const vbSmartTurnBadge = get('set-voice-smartturn-badge');
   const vbList = get('set-voice-backend-list');
   const vbForm = get('set-voice-backend-form');
   const vbFields = get('set-voice-backend-fields');
   const vbSelect = get('set-voice-backend-select');
   const vbUrl = get('set-voice-streaming-url');
+  const vbProbeBtn = get('set-voice-backend-probe');
+  const vbProbeResult = get('set-voice-probe-result');
   const vbFeedback = get('set-voice-backend-feedback');
   let vbData = null;
   let vbLoading = false;
   let vbSaving = false;
+  let vbProbing = false;
   let vbLoaded = false;
   let vbDirty = false;
+  let lastProbeResult = null;
   const isLiveBackend = () => !demo && document.body.dataset.backend !== 'simulated';
+
+  function syncVoiceFormState() {
+    const disabled = !canAccess() || vbLoading || vbSaving || vbProbing || !vbData;
+    if (vbFields) vbFields.disabled = disabled;
+    if (vbProbeBtn) {
+      vbProbeBtn.disabled = disabled;
+      vbProbeBtn.textContent = t(vbProbing ? 'set.voice_engine_probing' : 'set.voice_engine_probe');
+    }
+  }
+
+  function renderProbeResult(res) {
+    if (!vbProbeResult) return;
+    if (!res || !canAccess()) {
+      vbProbeResult.hidden = true;
+      vbProbeResult.replaceChildren();
+      return;
+    }
+    const ok = Boolean(res.ok);
+    const backendId = String(res.backend || vbSelect?.value || vbData?.active || 'omnivoice').toUpperCase();
+    const latency = Number.isFinite(res.latency_ms) ? `${Math.round(res.latency_ms)} ms` : '—';
+    const gpuName = res.resident_gpu_backend
+      ? String(res.resident_gpu_backend).toUpperCase()
+      : t('set.voice_probe_gpu_none');
+    const detail = String(res.detail || '');
+    vbProbeResult.hidden = false;
+    vbProbeResult.dataset.state = ok ? 'ok' : 'crit';
+    vbProbeResult.innerHTML = `<div class="moss-voice-probe-readout__head">`
+      + `<span class="moss-voice-probe-readout__title">`
+      + `<span class="fui-badge" data-state="${ok ? 'ok' : 'crit'}">${escapeHtml(t(ok ? 'set.voice_probe_ok' : 'set.voice_probe_fail'))}</span>`
+      + `<code class="fui-num">${escapeHtml(backendId)}</code>`
+      + `</span>`
+      + `<span class="moss-voice-probe-readout__metrics fui-num">`
+      + `<span>${escapeHtml(latency)}</span>`
+      + `<span>${escapeHtml(t('set.voice_probe_gpu'))}: ${escapeHtml(gpuName)}</span>`
+      + `</span>`
+      + `</div>`
+      + (detail ? `<p class="moss-voice-probe-readout__detail">${escapeHtml(detail)}</p>` : '');
+  }
 
   function renderVoiceBackends() {
     if (!vbCard) return;
-    if (vbFields) vbFields.disabled = !canAccess() || vbLoading || vbSaving || !vbData;
+    syncVoiceFormState();
     if (!vbData) {
       if (vbList) vbList.replaceChildren();
       return;
@@ -554,6 +597,13 @@ function installConsoleSettings() {
       vbRealtimeBadge.textContent = avail
         ? `${t('set.voice_realtime_ready')}${rt.model ? ' · ' + rt.model : ''}`
         : t('set.voice_realtime_unavail');
+    }
+    const st = vbData.smart_turn || {};
+    if (vbSmartTurnBadge) {
+      const stReady = Boolean(st.ready);
+      vbSmartTurnBadge.dataset.state = stReady ? 'ok' : 'idle';
+      vbSmartTurnBadge.textContent = t(stReady ? 'set.voice_smartturn_ready' : 'set.voice_smartturn_unavail');
+      vbSmartTurnBadge.title = [st.model, st.runtime].filter(Boolean).join(' · ');
     }
     if (vbSelect && !vbDirty) {
       const hasOpt = [...vbSelect.options].some((opt) => opt.value === activeId);
@@ -583,12 +633,16 @@ function installConsoleSettings() {
   }
 
   async function loadVoiceBackends() {
-    if (!vbCard || vbLoading || vbSaving) return;
+    if (!vbCard || vbLoading || vbSaving || vbProbing) return;
     if (vbFields) vbFields.disabled = true;
     if (!isLiveBackend()) {
       if (vbRealtimeBadge) {
         vbRealtimeBadge.dataset.state = 'idle';
         vbRealtimeBadge.textContent = t('set.voice_realtime_unavail');
+      }
+      if (vbSmartTurnBadge) {
+        vbSmartTurnBadge.dataset.state = 'idle';
+        vbSmartTurnBadge.textContent = t('set.voice_smartturn_unavail');
       }
       feedback(vbFeedback, 'console.offline', { error: true });
       return;
@@ -607,21 +661,60 @@ function installConsoleSettings() {
       feedback(vbFeedback, null, { reason: error.message, error: true });
     } finally {
       vbLoading = false;
-      if (vbFields) vbFields.disabled = !canAccess() || !vbData;
+      syncVoiceFormState();
+    }
+  }
+
+  async function probeVoiceBackend() {
+    if (!canAccess() || !isLiveBackend() || vbLoading || vbSaving || vbProbing) return;
+    const backend = String(vbSelect?.value || vbData?.active || 'omnivoice');
+    const payload = { backend };
+    const rawUrl = String(vbUrl?.value || '').trim();
+    if (rawUrl) payload.streaming_url = rawUrl;
+    vbProbing = true;
+    syncVoiceFormState();
+    feedback(vbFeedback, 'set.voice_probe_running');
+    try {
+      const res = await requestApi('/api/voice/backends/probe', payload);
+      lastProbeResult = res;
+      renderProbeResult(res);
+      feedback(vbFeedback);
+    } catch (error) {
+      lastProbeResult = {
+        ok: false,
+        backend,
+        latency_ms: null,
+        resident_gpu_backend: vbData?.resident_gpu_backend || null,
+        detail: error.message,
+      };
+      renderProbeResult(lastProbeResult);
+      feedback(vbFeedback, null, { reason: error.message, error: true });
+    } finally {
+      vbProbing = false;
+      syncVoiceFormState();
     }
   }
 
   vbRefresh?.addEventListener('click', () => { vbDirty = false; void loadVoiceBackends(); });
+  vbProbeBtn?.addEventListener('click', () => { void probeVoiceBackend(); });
+  window.addEventListener('moss-voice-backend-changed', (ev) => {
+    if (ev.detail && Array.isArray(ev.detail.backends)) {
+      vbData = ev.detail;
+      vbLoaded = true;
+      vbDirty = false;
+      renderVoiceBackends();
+    }
+  });
   vbForm?.addEventListener('input', () => { vbDirty = true; });
   vbForm?.addEventListener('change', () => { vbDirty = true; });
   vbForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!canAccess() || vbLoading || vbSaving) return;
+    if (!canAccess() || vbLoading || vbSaving || vbProbing) return;
     const payload = { active: String(vbSelect?.value || 'omnivoice') };
     const rawUrl = String(vbUrl?.value || '').trim();
     if (rawUrl || vbData?.streaming_url) payload.streaming_url = rawUrl;
     vbSaving = true;
-    if (vbFields) vbFields.disabled = true;
+    syncVoiceFormState();
     feedback(vbFeedback, 'console.saving');
     try {
       vbData = await requestApi('/api/voice/backends', payload);
@@ -634,7 +727,7 @@ function installConsoleSettings() {
       feedback(vbFeedback, null, { reason: error.message, error: true });
     } finally {
       vbSaving = false;
-      if (vbFields) vbFields.disabled = !canAccess() || !vbData;
+      syncVoiceFormState();
     }
   });
 
@@ -685,6 +778,8 @@ function installConsoleSettings() {
       omLoaded = false;
       vbDirty = false;
       vbLoaded = false;
+      lastProbeResult = null;
+      renderProbeResult(null);
       syncSecretBadges();
       voiceLexicon.stopAudio();
     }
@@ -702,7 +797,7 @@ function installConsoleSettings() {
     providerFields.disabled = !canAccess() || loadingProviders || savingProvider || !providers.length;
     if (cascadeCheck) cascadeCheck.disabled = !canAccess() || cascadeSaving;
     if (omFields) omFields.disabled = !canAccess() || omLoading || omSaving || !omHasConfig;
-    if (vbFields) vbFields.disabled = !canAccess() || vbLoading || vbSaving || !vbData;
+    syncVoiceFormState();
     providersShown = showProvider;
     libraryShown = showLibrary;
     omShown = showOnlineMusic;
@@ -716,6 +811,8 @@ function installConsoleSettings() {
   window.addEventListener('moss-auth-switched', () => {
     vbLoaded = false;
     vbDirty = false;
+    lastProbeResult = null;
+    renderProbeResult(null);
     voiceLexicon.resetCache();
     syncVisibility();
   });
@@ -731,6 +828,7 @@ function installConsoleSettings() {
     updateAvailability();
     renderLibrary();
     renderVoiceBackends();
+    renderProbeResult(lastProbeResult);
     voiceLexicon.refreshI18n();
   });
   syncVisibility();

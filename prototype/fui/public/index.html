@@ -1340,6 +1340,10 @@
                 <span class="moss-card__meta" data-i18n="set.voice_realtime_state">云端 Realtime LIVE</span>
                 <span class="fui-badge" id="set-voice-realtime-badge" data-state="idle" data-i18n="set.voice_realtime_checking">检测中</span>
               </div>
+              <div class="moss-voice-engine-kv">
+                <span class="moss-card__meta" data-i18n="set.voice_smartturn_state">Smart Turn v3.2 端点检测</span>
+                <span class="fui-badge" id="set-voice-smartturn-badge" data-state="idle" data-i18n="set.voice_realtime_checking">检测中</span>
+              </div>
             </div>
             <p class="moss-card__meta" id="set-voice-backend-note" data-i18n="set.voice_engine_note">8GB 显存互斥调度：同一时刻至多驻留一个本地语音模型；智能自动模式按日常短答 / 长文朗诵自动路由。</p>
             <ul class="moss-voice-backend-list" id="set-voice-backend-list" aria-live="polite"></ul>
@@ -1361,9 +1365,11 @@
                 </label>
                 <div class="moss-row moss-row--tight">
                   <button class="fui-btn fui-btn--primary" id="set-voice-backend-save" type="submit" data-cs-only="true" data-i18n="set.voice_engine_save">应用引擎配置</button>
+                  <button class="fui-btn" id="set-voice-backend-probe" type="button" data-cs-only="true" data-i18n="set.voice_engine_probe">探测连通性</button>
                 </div>
               </fieldset>
             </form>
+            <div class="moss-voice-probe-readout" id="set-voice-probe-result" data-cs-only="true" role="status" aria-live="polite" hidden></div>
             <p class="moss-card__meta moss-console-settings__status" id="set-voice-backend-feedback" role="status" hidden></p>
           </div>
 

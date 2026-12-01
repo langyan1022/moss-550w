@@ -1454,7 +1454,7 @@ body[data-zen="true"] .moss-tagstrip-bottom {
 }
 .moss-voice-engine-summary {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--fui-space-2);
 }
 .moss-voice-engine-kv {
@@ -1506,6 +1506,52 @@ body[data-zen="true"] .moss-tagstrip-bottom {
 .moss-voice-backend-form {
   padding-top: var(--fui-space-1);
   border-top: 1px solid var(--fui-line-1);
+}
+.moss-voice-probe-readout {
+  display: grid;
+  gap: var(--fui-space-1);
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+  font-size: var(--fui-text-label);
+}
+.moss-voice-probe-readout[hidden] {
+  display: none;
+}
+.moss-voice-probe-readout[data-state="ok"] {
+  border-left-color: var(--fui-ok);
+}
+.moss-voice-probe-readout[data-state="crit"] {
+  border-left-color: var(--fui-crit);
+}
+.moss-voice-probe-readout__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--fui-space-2);
+}
+.moss-voice-probe-readout__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fui-space-2);
+  color: var(--fui-text-hi);
+}
+.moss-voice-probe-readout__metrics {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--fui-space-2);
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+}
+.moss-voice-probe-readout__detail {
+  margin: 0;
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text);
+  overflow-wrap: anywhere;
 }
 @media (max-width: 640px) {
   .moss-voice-engine-summary {

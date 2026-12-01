@@ -340,6 +340,9 @@ def run_stage_unit():
     results["v91_duplex_and_realtime"] = run_cmd([sys.executable, "verify_v91_duplex_and_realtime.py"], label="verify_v91_duplex_and_realtime.py")
     print(f"  [PASS] verify_v91_duplex_and_realtime ({results['v91_duplex_and_realtime']['seconds']}s, {results['v91_duplex_and_realtime']['tail']})")
 
+    results["v92_arch_and_voice_probe"] = run_cmd([sys.executable, "verify_v92_arch_and_voice_probe.py"], label="verify_v92_arch_and_voice_probe.py")
+    print(f"  [PASS] verify_v92_arch_and_voice_probe ({results['v92_arch_and_voice_probe']['seconds']}s, {results['v92_arch_and_voice_probe']['tail']})")
+
     results["duplex_policy"] = run_cmd(["node", "fui/scripts/verify-duplex-policy.cjs"], label="verify-duplex-policy.cjs")
     print(f"  [PASS] verify-duplex-policy ({results['duplex_policy']['seconds']}s, {results['duplex_policy']['tail']})")
     return results

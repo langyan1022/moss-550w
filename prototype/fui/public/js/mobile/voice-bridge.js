@@ -32,6 +32,18 @@ export function encodeWav16k(floatBuf, inRate) {
   return wav;
 }
 
+const VOICE_BACKEND_TAGS = {
+  auto: 'VOX:AUTO',
+  omnivoice: 'VOX:OMNI',
+  streaming_local: 'VOX:STRM',
+  cloud_tts: 'VOX:CLD',
+};
+
+export function formatVoiceBackendTag(active) {
+  const key = String(active || 'omnivoice').trim().toLowerCase();
+  return VOICE_BACKEND_TAGS[key] || `VOX:${(key || 'OMNI').toUpperCase().slice(0, 4)}`;
+}
+
 export function createMobileVoiceBridge({
   micBtn,
   ttsBtn,
@@ -41,6 +53,7 @@ export function createMobileVoiceBridge({
   onAuthRequired,
   onCaptionState,
   onIdle,
+  onVoiceBackendChange,
 }) {
   let ttsOn = (() => { try { return localStorage.getItem('moss-mobile.tts') === '1'; } catch { return false; } })();
   if (ttsBtn) {
@@ -76,6 +89,38 @@ export function createMobileVoiceBridge({
   const liveVoiceWaiters = new Map();
   let liveVoiceSeq = 1;
   let micLockRelease = null;
+  let voiceBackendInfo = null;
+  let voiceBackendAbort = null;
+
+  async function refreshVoiceBackend() {
+    if (tearingDown || typeof fetch !== 'function') return null;
+    if (voiceBackendAbort) {
+      voiceBackendAbort.abort();
+      voiceBackendAbort = null;
+    }
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    voiceBackendAbort = ac;
+    try {
+      const resp = await fetch('/api/voice/backends', { cache: 'no-store', signal: ac?.signal });
+      if (!resp.ok) return null;
+      const data = await resp.json().catch(() => null);
+      if (!data || typeof data !== 'object' || tearingDown) return null;
+      const active = String(data.active || 'omnivoice').trim().toLowerCase() || 'omnivoice';
+      const info = {
+        active,
+        tag: formatVoiceBackendTag(active),
+        smartTurnReady: Boolean(data.smart_turn?.ready),
+        realtimeAvailable: Boolean(data.realtime_live?.available),
+      };
+      voiceBackendInfo = info;
+      try { onVoiceBackendChange?.(info); } catch { /* ignore */ }
+      return info;
+    } catch {
+      return null;
+    } finally {
+      if (voiceBackendAbort === ac) voiceBackendAbort = null;
+    }
+  }
 
   function emitCaptionInactive() {
     onCaptionState?.({ active: false, text: '', index: 0, total: 0, progress: 0 });
@@ -705,6 +750,8 @@ export function createMobileVoiceBridge({
     isMicActive: () => Boolean(micStream),
     isSpeaking,
     getOutputEpoch: () => outputEpoch,
+    refreshVoiceBackend,
+    getVoiceBackendInfo: () => voiceBackendInfo,
     onIdle(cb) {
       if (typeof cb !== 'function') return () => {};
       idleListeners.add(cb);
@@ -714,6 +761,10 @@ export function createMobileVoiceBridge({
       tearingDown = true;
       cancelIdleSchedule();
       idleListeners.clear();
+      if (voiceBackendAbort) {
+        voiceBackendAbort.abort();
+        voiceBackendAbort = null;
+      }
       micOpenGen += 1;
       closeMobileVoiceWs();
       void releaseMicResources();

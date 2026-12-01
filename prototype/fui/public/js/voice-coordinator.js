@@ -41,7 +41,7 @@ export function createVoiceCoordinator({
     voiceLiveBtn,
   } = els;
 
-  const liveBtn = voiceLiveBtn ?? document.querySelector('#voice-live-btn');
+  const liveBtn = voiceLiveBtn || null;
   const deferredQueue = createDeferredSpeakQueue({ maxRemainingMs: 20 });
   const prevDelegatedStates = new Map();
   let deferredPollTimer = 0;
@@ -325,6 +325,60 @@ export function createVoiceCoordinator({
   }
 
   liveBtn?.addEventListener('click', () => { void toggleRealtimeLive(); });
+
+  async function selectVoiceBackend(mode) {
+    const target = String(mode || '').trim();
+    if (!target) return { ok: false, error: 'invalid_backend' };
+    if (api.getMode() !== 'live') {
+      const msg = t('voice.backend_offline');
+      telemetry.addLog({ time: Date.now(), source: 'VOX', text: msg, level: 'warn' });
+      return { ok: false, error: msg };
+    }
+    const isAdmin = getAuthPrefs?.()?.isAdmin?.() ?? (document.body?.dataset?.authRole !== 'C');
+    if (!isAdmin) {
+      const msg = t('voice.backend_cs_only');
+      telemetry.addLog({ time: Date.now(), source: 'VOX', text: msg, level: 'warn' });
+      return { ok: false, error: msg };
+    }
+    try {
+      const resp = await fetch('/api/voice/backends', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: target }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errMsg = data.error || t('console.request_error', { code: resp.status });
+        telemetry.addLog({ time: Date.now(), source: 'VOX', text: errMsg, level: 'warn' });
+        reportFailure?.(new Error(errMsg));
+        return { ok: false, error: errMsg };
+      }
+      const rt = data?.realtime_live;
+      if (rt && typeof rt === 'object') {
+        realtimeInfo = {
+          available: Boolean(rt.available),
+          model: String(rt.model || ''),
+          host: String(rt.host || ''),
+          reason: String(rt.reason || ''),
+        };
+        backendsProbed = true;
+        syncLiveBtn();
+      }
+      window.dispatchEvent(new CustomEvent('moss-voice-backend-changed', { detail: data }));
+      telemetry.addLog({
+        time: Date.now(),
+        source: 'VOX',
+        text: t('voice.backend_switched', { mode: String(data.active || target).toUpperCase() }),
+        level: 'ok',
+      });
+      return { ok: true, data };
+    } catch (error) {
+      const errMsg = error?.message || t('voice.backend_offline');
+      telemetry.addLog({ time: Date.now(), source: 'VOX', text: errMsg, level: 'warn' });
+      reportFailure?.(error);
+      return { ok: false, error: errMsg };
+    }
+  }
   window.addEventListener('moss-providers-changed', () => { void refreshVoiceBackends(); });
   window.addEventListener('moss-voice-backend-changed', (ev) => {
     const rt = ev.detail?.realtime_live;
@@ -565,6 +619,7 @@ export function createVoiceCoordinator({
       return voice.toggleMic();
     },
     toggleRealtimeLive,
+    selectVoiceBackend,
     isRealtimeActive: () => realtimeActive,
     refreshVoiceBackends,
     prepareOutput: () => voice.prepareOutput(),

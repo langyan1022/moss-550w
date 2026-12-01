@@ -180,6 +180,8 @@ export function createCmdkPaletteController({
   onToggleZen,
   onResetLayout,
   onToggleMute,
+  onToggleVoiceLive,
+  onSelectVoiceBackend,
   onSelectPersonality,
   onSelectModel,
   onCycleCamera,
@@ -356,10 +358,19 @@ export function createCmdkPaletteController({
       {
         id: 'cmd:mute',
         scope: 'cmd',
-        group: L('声学控制', 'AUDIO'),
+        group: t('cmdk.group_audio'),
         kw: 'mute focus 静音 静默 会议 关闭声音',
         label: L('一键切换会议静音 / 静默总闸 (Ctrl+Shift+M)', 'Toggle Meeting Focus Mute (Ctrl+Shift+M)'),
         run: () => onToggleMute?.(),
+      },
+      {
+        id: 'cmd:voice-live',
+        scope: 'cmd',
+        group: t('cmdk.group_audio'),
+        badgeState: 'data',
+        kw: 'voice live realtime duplex full-duplex 语音 实时 全双工 云端',
+        label: t('cmdk.voice_live'),
+        run: () => onToggleVoiceLive?.(),
       },
     );
 
@@ -404,6 +415,24 @@ export function createCmdkPaletteController({
 
     if (admin) {
       items.push(
+        {
+          id: 'cmd:voice-auto',
+          scope: 'cmd',
+          group: t('cmdk.group_audio_cs'),
+          badgeState: 'data',
+          kw: 'voice backend auto smart routing stream omnivoice 语音 引擎 智能 自动 路由 流式',
+          label: t('cmdk.voice_auto'),
+          run: () => onSelectVoiceBackend?.('auto'),
+        },
+        {
+          id: 'cmd:voice-omni',
+          scope: 'cmd',
+          group: t('cmdk.group_audio_cs'),
+          badgeState: 'ok',
+          kw: 'voice backend omnivoice local hifi 语音 引擎 本地 高保真',
+          label: t('cmdk.voice_omni'),
+          run: () => onSelectVoiceBackend?.('omnivoice'),
+        },
         {
           id: 'cmd:brain',
           scope: 'cmd',

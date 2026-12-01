@@ -359,7 +359,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     ADMIN_WRITE_PATHS = frozenset({
         "/api/select-model", "/api/console-settings/providers", "/api/console-settings/library",
         "/api/online-music/config", "/api/online-music/ping", "/api/online-music/scrobble",
-        "/api/music/prefs", "/api/voice/pronunciations", "/api/voice/backends",
+        "/api/music/prefs", "/api/voice/pronunciations", "/api/voice/backends", "/api/voice/backends/probe",
         "/api/iot/config", "/api/iot/ha-mcp-discover", "/api/ha/service",
         "/api/hardware/moss/command", "/api/hardware/moss/telemetry", "/api/hardware/moss/audio", "/api/hardware/moss/token",
         "/api/proactive/config", "/api/proactive/briefing",
