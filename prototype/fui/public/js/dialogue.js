@@ -719,47 +719,63 @@ export function createDialogueController({
       }
     }
 
-    // Restrained per-turn utility action bar for completed or failed MOSS turns (v5.5)
-    if (turn.status === 'replied' && turn.reply) {
+    // Restrained per-turn utility action bar for completed or failed MOSS turns (v5.5 / v8.4)
+    const hasCompletedReply = (turn.status === 'replied' || turn.status === 'saved') && Boolean(String(turn.reply || '').trim());
+    if (hasCompletedReply) {
       const utilRow = document.createElement('div');
       utilRow.className = 'moss-turn-tools';
 
       const cpBtn = document.createElement('button');
       cpBtn.type = 'button';
-      cpBtn.className = 'moss-turn-tool-btn';
+      cpBtn.className = 'moss-turn-tool-btn moss-copy-reply-btn';
+      cpBtn.dataset.copyReply = turn.id;
       cpBtn.textContent = t('turn.copy');
+      cpBtn.title = t('turn.copy_reply');
+      cpBtn.setAttribute('aria-label', t('turn.copy_reply'));
+      let copyResetTimer = 0;
       cpBtn.addEventListener('click', async () => {
         if (!(await safeCopyText(turn.reply))) return;
+        clearTimeout(copyResetTimer);
         cpBtn.textContent = t('turn.copied');
-        setTimeout(() => { cpBtn.textContent = t('turn.copy'); }, 1400);
+        cpBtn.dataset.copied = 'true';
+        cpBtn.dataset.state = 'ok';
+        copyResetTimer = setTimeout(() => {
+          if (!cpBtn.isConnected) return;
+          cpBtn.textContent = t('turn.copy');
+          delete cpBtn.dataset.copied;
+          delete cpBtn.dataset.state;
+        }, 1500);
       });
+      utilRow.append(cpBtn);
 
-      const spkBtn = document.createElement('button');
-      spkBtn.type = 'button';
-      spkBtn.className = 'moss-turn-tool-btn';
-      spkBtn.textContent = t('turn.speak');
-      spkBtn.addEventListener('click', () => onSpeakTurn?.(turn));
+      if (turn.status === 'replied') {
+        const spkBtn = document.createElement('button');
+        spkBtn.type = 'button';
+        spkBtn.className = 'moss-turn-tool-btn';
+        spkBtn.textContent = t('turn.speak');
+        spkBtn.addEventListener('click', () => onSpeakTurn?.(turn));
 
-      const rtyBtn = document.createElement('button');
-      rtyBtn.type = 'button';
-      rtyBtn.className = 'moss-turn-tool-btn';
-      rtyBtn.textContent = t('turn.retry');
-      rtyBtn.addEventListener('click', () => onRetryTurn?.(turn));
+        const rtyBtn = document.createElement('button');
+        rtyBtn.type = 'button';
+        rtyBtn.className = 'moss-turn-tool-btn';
+        rtyBtn.textContent = t('turn.retry');
+        rtyBtn.addEventListener('click', () => onRetryTurn?.(turn));
 
-      utilRow.append(cpBtn, spkBtn, rtyBtn);
-      if (document.body?.dataset?.authRole !== 'C') {
-        const noteBtn = document.createElement('button');
-        noteBtn.type = 'button';
-        noteBtn.className = 'moss-turn-tool-btn';
-        noteBtn.textContent = t('turn.save_note');
-        noteBtn.addEventListener('click', async () => {
-          const ok = await onSaveNoteTurn?.(turn);
-          if (ok !== false) {
-            noteBtn.textContent = t('turn.saved_note');
-            setTimeout(() => { noteBtn.textContent = t('turn.save_note'); }, 1500);
-          }
-        });
-        utilRow.append(noteBtn);
+        utilRow.append(spkBtn, rtyBtn);
+        if (document.body?.dataset?.authRole !== 'C') {
+          const noteBtn = document.createElement('button');
+          noteBtn.type = 'button';
+          noteBtn.className = 'moss-turn-tool-btn';
+          noteBtn.textContent = t('turn.save_note');
+          noteBtn.addEventListener('click', async () => {
+            const ok = await onSaveNoteTurn?.(turn);
+            if (ok !== false) {
+              noteBtn.textContent = t('turn.saved_note');
+              setTimeout(() => { if (noteBtn.isConnected) noteBtn.textContent = t('turn.save_note'); }, 1500);
+            }
+          });
+          utilRow.append(noteBtn);
+        }
       }
       actions.append(utilRow);
     // Error / Cancelled utility retry (+ Edit-before-retry)

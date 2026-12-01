@@ -46,10 +46,52 @@
     .m-brand { display: flex; align-items: center; gap: 6px; min-width: 0; }
     .m-brand strong { font-size: 0.96rem; letter-spacing: 0.08em; color: var(--fui-text-hi); white-space: nowrap; }
     .m-controls {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+      display: flex;
+      flex-wrap: wrap;
       gap: 6px;
       align-items: center;
+    }
+    .m-controls .m-select {
+      flex: 1 1 88px;
+      width: auto;
+    }
+    .m-controls__btns {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex: 0 0 auto;
+    }
+    .m-mode-btn { white-space: nowrap; }
+    .m-mode-btn[data-state="ok"] { border-color: var(--fui-ok); color: var(--fui-ok); }
+    .m-mode-btn[data-state="act"] { border-color: var(--fui-act); color: var(--fui-act); }
+    .m-mode-btn[data-state="info"] { border-color: var(--fui-data); color: var(--fui-data); }
+    .m-mode-btn[data-state="intel"] { border-color: var(--fui-intel); color: var(--fui-intel); }
+    .m-mode-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 5px;
+      padding: 6px;
+      border: 1px solid var(--fui-line-2);
+      border-left: 3px solid var(--fui-act);
+      background: var(--fui-surface-1);
+    }
+    .m-mode-strip[hidden] { display: none; }
+    .m-mode-opt {
+      min-height: 32px;
+      padding: 4px 6px;
+      font-size: var(--fui-text-label);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .m-mode-opt[aria-pressed="true"] {
+      border-color: var(--fui-act);
+      color: var(--fui-act);
+      background: var(--fui-surface-2);
+    }
+    .m-copy-btn[data-copied="true"] {
+      border-color: var(--fui-ok);
+      color: var(--fui-ok);
     }
     .m-select {
       min-height: 36px;
@@ -408,8 +450,13 @@
         <option value="sassy">傲娇嘴硬</option>
       </select>
       <select class="m-select" id="m-model" aria-label="推理模型"></select>
-      <button class="fui-key fui-key--sm" id="m-tts" type="button" aria-pressed="false">播报 关</button>
+      <div class="m-controls__btns">
+        <button class="fui-key fui-key--sm m-mode-btn" id="m-mode-btn" type="button" data-mode="companion" data-state="ok" aria-expanded="false" aria-controls="m-mode-strip" title="切换战术情境模式">情境·伴侣</button>
+        <button class="fui-key fui-key--sm" id="m-tts" type="button" aria-pressed="false">播报 关</button>
+      </div>
     </section>
+
+    <section class="m-mode-strip" id="m-mode-strip" aria-label="战术情境模式" hidden></section>
 
     <section class="m-alert" id="m-alert-banner" hidden>
       <span class="fui-badge" id="m-alert-badge" data-state="info">PULSE</span>
@@ -446,10 +493,10 @@
       <audio id="m-audio" hidden></audio>
     </section>
 
-    <section class="m-quick" aria-label="快捷指令">
-      <button class="fui-key" type="button" data-quick="请给我一份当前时刻的态势简报">态势简报</button>
+    <section class="m-quick" id="m-quick-bar" aria-label="快捷指令">
+      <button class="fui-key" type="button" data-quick="请给我一份当前时刻的态势简报" data-role-quick="1" data-cs-label="态势简报" data-cs-quick="请给我一份当前时刻的态势简报" data-c-label="今日天气" data-c-quick="查一下今天的天气和穿衣建议">态势简报</button>
       <button class="fui-key" type="button" data-quick="先来首歌吧">先来首歌</button>
-      <button class="fui-key" type="button" data-quick="帮我做一次深度整理并汇报世界模型">深度整理</button>
+      <button class="fui-key" type="button" data-quick="帮我做一次深度整理并汇报世界模型" data-role-quick="1" data-cs-label="深度整理" data-cs-quick="帮我做一次深度整理并汇报世界模型" data-c-label="热点速览" data-c-quick="帮我汇总一下今天的重点新闻">深度整理</button>
       <button class="fui-key" type="button" id="m-skills-toggle" aria-expanded="false" aria-controls="m-skills-tray">战术技能</button>
       <button class="fui-key" type="button" id="m-new-chat">新会话</button>
     </section>

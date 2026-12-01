@@ -4,11 +4,28 @@
  *  2) Collapsible Mini Neural Trace Pill + Detail (`turn.trace`, preserving expand state)
  *  3) Smart Follow-up Suggestion Chips (`turn.suggestions`, latest replied turn only, <= 3)
  *  4) Dynamic Tactical Skills Tray (CS syncs `/api/skills`, C gets read-only safe presets, 0 403s)
+ *  5) Tactical Modes Switcher (`#m-mode-btn` + `#m-mode-strip`, GET/POST `/api/tactical-mode`)
+ *  6) One-Click Reply Copy Button (reusing `safeCopyText`) & Role-Aware Quick Bar Sync
  *
  * Factory-injected DOM & callbacks — zero bare document.getElementById calls.
  */
 import { escapeHtml } from '../hud/utils.js';
 import { t } from '../i18n.js';
+import { safeCopyText } from '../safe-web.js';
+
+const DEFAULT_TACTICAL_MODES = [
+  { id: 'companion', name_zh: '日常伴侣', name_en: 'Companion', personality: 'partner', dnd: false },
+  { id: 'focus', name_zh: '专注工作', name_en: 'Focus', personality: 'rational', dnd: true },
+  { id: 'night', name_zh: '深夜轻语', name_en: 'Night', personality: 'partner', dnd: true },
+  { id: 'briefing', name_zh: '战情简报', name_en: 'Briefing', personality: 'rational', dnd: false },
+];
+
+const MODE_META = {
+  companion: { label: '伴侣', state: 'ok' },
+  focus: { label: '专注', state: 'act' },
+  night: { label: '深夜', state: 'info' },
+  briefing: { label: '简报', state: 'intel' },
+};
 
 const C_SAFE_SKILLS = [
   { id: 'c-weather', name: '今日天气', category: 'safe', prompt: '查一下今天的天气和穿衣建议' },
@@ -73,8 +90,13 @@ function buildToolStepNode(tr) {
 export function createMobileTacticalUi({
   skillsToggleBtn,
   skillsTray,
+  modeBtn,
+  modeStrip,
+  quickBar,
   onSendText,
   onAuthRequired,
+  onFlashError,
+  onModeApplied,
 }) {
   const expandedTraceIds = new Set();
   let isAdmin = false;
@@ -83,6 +105,125 @@ export function createMobileTacticalUi({
   let lastSkillsFetchAt = 0;
   let skillsCache = [];
   let skillsLoading = false;
+  let currentMode = 'companion';
+  let modesList = DEFAULT_TACTICAL_MODES;
+  let modeStripOpen = false;
+  let modeBusy = false;
+  let modeAbort = null;
+  let modeLoadedOwner = null;
+
+  function syncQuickBar() {
+    if (!quickBar) return;
+    for (const btn of quickBar.querySelectorAll('[data-role-quick]')) {
+      const label = isAdmin ? btn.dataset.csLabel : btn.dataset.cLabel;
+      const quick = isAdmin ? btn.dataset.csQuick : btn.dataset.cQuick;
+      if (label) btn.textContent = label;
+      if (quick) {
+        btn.dataset.quick = quick;
+        btn.title = quick;
+      }
+    }
+  }
+
+  function renderModeUi() {
+    const meta = MODE_META[currentMode] || MODE_META.companion;
+    const activeInfo = modesList.find((m) => m.id === currentMode);
+    if (modeBtn) {
+      modeBtn.textContent = `情境·${meta.label}`;
+      modeBtn.dataset.mode = currentMode;
+      modeBtn.dataset.state = meta.state;
+      modeBtn.setAttribute('aria-expanded', String(modeStripOpen));
+      const roleHint = isAdmin ? 'CS 全局联动' : '个人语气模式';
+      modeBtn.title = `${activeInfo?.name_zh || meta.label}（${roleHint}）`;
+    }
+    if (!modeStrip) return;
+    modeStrip.hidden = !modeStripOpen;
+    if (!modeStripOpen) return;
+    modeStrip.replaceChildren();
+    for (const m of modesList) {
+      const id = String(m.id || '');
+      const mMeta = MODE_META[id] || { label: m.name_zh || id, state: 'data' };
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fui-key fui-key--sm m-mode-opt';
+      btn.dataset.mode = id;
+      btn.setAttribute('aria-pressed', String(id === currentMode));
+      btn.disabled = modeBusy;
+      btn.textContent = mMeta.label;
+      btn.title = m.name_zh || mMeta.label;
+      btn.addEventListener('click', () => {
+        void selectTacticalMode(id);
+      });
+      modeStrip.append(btn);
+    }
+  }
+
+  function setModeStripOpen(next) {
+    modeStripOpen = Boolean(next);
+    if (modeStripOpen && trayOpen) {
+      trayOpen = false;
+      renderSkillsTray();
+    }
+    renderModeUi();
+  }
+
+  async function loadTacticalMode() {
+    if (modeAbort) {
+      modeAbort.abort();
+      modeAbort = null;
+    }
+    modeAbort = new AbortController();
+    try {
+      const resp = await fetch('/api/tactical-mode', { cache: 'no-store', signal: modeAbort.signal });
+      if (resp.status === 401) {
+        onAuthRequired?.('需要重新验证 4 位授权码');
+        return;
+      }
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => null);
+      if (!data || typeof data !== 'object') return;
+      if (Array.isArray(data.modes) && data.modes.length) modesList = data.modes;
+      if (typeof data.mode === 'string' && data.mode) currentMode = data.mode;
+      renderModeUi();
+    } catch {
+      /* ignore aborted or transient network errors */
+    }
+  }
+
+  async function selectTacticalMode(modeId) {
+    if (!modeId || modeBusy) return;
+    modeBusy = true;
+    renderModeUi();
+    try {
+      const resp = await fetch('/api/tactical-mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: modeId }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.status === 401) {
+        onAuthRequired?.(data?.error || '需要重新验证 4 位授权码');
+        return;
+      }
+      if (!resp.ok) {
+        onFlashError?.(data?.error || `HTTP ${resp.status}`);
+        return;
+      }
+      if (Array.isArray(data?.modes) && data.modes.length) modesList = data.modes;
+      currentMode = String(data?.mode || modeId);
+      modeStripOpen = false;
+      onModeApplied?.(data || { mode: currentMode });
+    } catch {
+      onFlashError?.('情境模式切换失败');
+    } finally {
+      modeBusy = false;
+      renderModeUi();
+    }
+  }
+
+  modeBtn?.addEventListener('click', () => {
+    setModeStripOpen(!modeStripOpen);
+  });
 
   function renderSkillsTray() {
     if (!skillsTray) return;
@@ -135,6 +276,10 @@ export function createMobileTacticalUi({
 
   function setTrayOpen(next) {
     trayOpen = Boolean(next);
+    if (trayOpen && modeStripOpen) {
+      modeStripOpen = false;
+      renderModeUi();
+    }
     if (trayOpen && isAdmin && (!skillsCache.length || Date.now() - lastSkillsFetchAt > 15000)) {
       void loadAdminSkills();
     }
@@ -295,14 +440,21 @@ export function createMobileTacticalUi({
     return wrap;
   }
 
+  syncQuickBar();
+  renderModeUi();
+
   return {
-    setRole(nextIsAdmin) {
+    setRole(nextIsAdmin, ownerCode = '') {
       const admin = Boolean(nextIsAdmin);
-      if (admin === isAdmin && (!admin || lastSkillsFetchAt > 0)) {
-        renderSkillsTray();
-        return;
-      }
+      const code = String(ownerCode || (admin ? 'MOSS' : 'C'));
+      const ownerChanged = code !== modeLoadedOwner;
       isAdmin = admin;
+      syncQuickBar();
+      renderModeUi();
+      if (ownerChanged) {
+        modeLoadedOwner = code;
+        void loadTacticalMode();
+      }
       if (!isAdmin) {
         if (skillsAbort) {
           skillsAbort.abort();
@@ -315,7 +467,43 @@ export function createMobileTacticalUi({
         return;
       }
       renderSkillsTray();
-      void loadAdminSkills({ force: true });
+      if (ownerChanged || lastSkillsFetchAt === 0) {
+        void loadAdminSkills({ force: true });
+      }
+    },
+    syncMode(modeId) {
+      if (typeof modeId === 'string' && modeId && !modeBusy && modeId !== currentMode) {
+        currentMode = modeId;
+        renderModeUi();
+      }
+    },
+    createCopyButton(turn) {
+      const replyText = String(turn?.reply ?? '');
+      if (turn?.status !== 'replied' || !replyText.trim()) return null;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fui-btn m-copy-btn';
+      btn.textContent = '复制';
+      btn.setAttribute('aria-label', '复制回复');
+      let resetTimer = 0;
+      btn.addEventListener('click', async () => {
+        const ok = await safeCopyText(replyText);
+        if (!btn.isConnected) return;
+        clearTimeout(resetTimer);
+        if (ok) {
+          btn.textContent = '已复制';
+          btn.dataset.copied = 'true';
+        } else {
+          btn.textContent = '复制失败';
+          delete btn.dataset.copied;
+        }
+        resetTimer = setTimeout(() => {
+          if (!btn.isConnected) return;
+          btn.textContent = '复制';
+          delete btn.dataset.copied;
+        }, 1400);
+      });
+      return btn;
     },
     buildTurnSig(turn) {
       const tt = Array.isArray(turn?.tool_trace)
@@ -375,11 +563,16 @@ export function createMobileTacticalUi({
     reset() {
       expandedTraceIds.clear();
       setTrayOpen(false);
+      setModeStripOpen(false);
     },
     teardown() {
       if (skillsAbort) {
         skillsAbort.abort();
         skillsAbort = null;
+      }
+      if (modeAbort) {
+        modeAbort.abort();
+        modeAbort = null;
       }
     },
   };

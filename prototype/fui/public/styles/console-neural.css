@@ -382,6 +382,137 @@
   white-space: nowrap;
 }
 
+/* ── 4. v8.4 Top-Strip Tactical Mode Switcher, Omni-Command Hub 2.0 & Copy Feedback ── */
+.moss-strip__mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  border-color: var(--fui-line-3);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text-hi);
+  white-space: nowrap;
+  flex: none;
+}
+.moss-strip__mode-btn[data-state="data"] {
+  border-left-color: var(--fui-data);
+}
+.moss-strip__mode-btn[data-state="warn"] {
+  border-color: var(--fui-warn);
+  border-left-color: var(--fui-warn);
+  color: var(--fui-warn);
+}
+.moss-strip__mode-btn[data-state="intel"] {
+  border-color: var(--fui-intel);
+  border-left-color: var(--fui-intel);
+  color: var(--fui-intel);
+}
+.moss-strip__mode-btn[data-state="ok"] {
+  border-color: var(--fui-ok);
+  border-left-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+.moss-strip__mode-btn:hover {
+  background: var(--fui-surface-2);
+  border-color: var(--fui-line-hi);
+}
+.moss-strip__mode-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  background: var(--fui-data);
+}
+.moss-strip__mode-btn[data-state="warn"] .moss-strip__mode-dot {
+  background: var(--fui-warn);
+}
+.moss-strip__mode-btn[data-state="intel"] .moss-strip__mode-dot {
+  background: var(--fui-intel);
+}
+.moss-strip__mode-btn[data-state="ok"] .moss-strip__mode-dot {
+  background: var(--fui-ok);
+}
+.moss-strip__mode-code {
+  font-size: var(--fui-num-sm);
+  letter-spacing: var(--fui-track-label);
+}
+
+.moss-cmdk__main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.moss-cmdk__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fui-text-hi);
+}
+.moss-cmdk__sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+}
+.moss-cmdk__mru {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--fui-line-2);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text-dim);
+  font-size: var(--fui-num-sm);
+}
+.moss-cmdk__item--ask {
+  border-left: 2px solid var(--fui-ok);
+}
+.moss-cmdk__foot {
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--fui-line-1);
+}
+.moss-cmdk__prefixes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fui-space-1);
+}
+.moss-cmdk__prefix-btn {
+  min-height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--fui-line-2);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text-dim);
+  font-size: var(--fui-num-sm);
+  cursor: pointer;
+  transition: border-color var(--fui-dur-fast) var(--fui-ease),
+              background-color var(--fui-dur-fast) var(--fui-ease),
+              color var(--fui-dur-fast) var(--fui-ease);
+}
+.moss-cmdk__prefix-btn:hover {
+  border-color: var(--fui-data);
+  color: var(--fui-text-hi);
+}
+.moss-cmdk__prefix-btn[aria-pressed="true"] {
+  border-color: var(--fui-act);
+  background: var(--fui-surface-2);
+  color: var(--fui-act);
+}
+.moss-cmdk__hint {
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+}
+
+.moss-copy-reply-btn[data-copied="true"] {
+  border-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+
 @media (max-width: 820px) {
   .moss-stage-ops {
     max-width: calc(100% - 28px);
@@ -390,7 +521,8 @@
 }
 @media (pointer: coarse) {
   .moss-ops-cancel,
-  .moss-suggestion-chip {
+  .moss-suggestion-chip,
+  .moss-cmdk__prefix-btn {
     min-height: 38px;
   }
 }

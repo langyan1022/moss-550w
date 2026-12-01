@@ -54,17 +54,21 @@ LEAF_NO_BRAIN_MODULES = (
     "rsi_engine.py",
     "online_music.py",
     "media_chat.py",
+    "media_intent_parser.py",
     "turn_suggestions.py",
+    "tactical_modes.py",
 )
 
 FILE_LINE_LIMITS = {
     "core.py": 1900,
     "serve.py": 850,
     "brain/handlers.py": 500,
+    "media_chat.py": 1150,
     "fui/public/js/app.js": 1250,
     "fui/public/js/brain-deck.js": 1150,
     "fui/public/js/hud-popups.js": 1350,
     "fui/public/js/mobile.js": 1450,
+    "fui/public/js/voice.js": 1150,
 }
 
 
@@ -1106,6 +1110,9 @@ def run_stage_unit():
 
     results["v83_neural_ux_and_arch"] = run_cmd([sys.executable, "verify_v83_neural_ux_and_arch.py"], label="verify_v83_neural_ux_and_arch.py")
     print(f"  [PASS] verify_v83_neural_ux_and_arch ({results['v83_neural_ux_and_arch']['seconds']}s, {results['v83_neural_ux_and_arch']['tail']})")
+
+    results["v84_modes_and_arch"] = run_cmd([sys.executable, "verify_v84_modes_and_arch.py"], label="verify_v84_modes_and_arch.py")
+    print(f"  [PASS] verify_v84_modes_and_arch ({results['v84_modes_and_arch']['seconds']}s, {results['v84_modes_and_arch']['tail']})")
     return results
 
 

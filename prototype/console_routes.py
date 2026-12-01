@@ -13,6 +13,11 @@ from pydantic import ValidationError
 from assistant_notes import NoteConflict, NoteUpdate, NoteWrite
 from city_catalog import city_catalog, selected_city
 from context_tools import MAX_CAPTURE_BYTES, recognize_capture
+from tactical_modes import (
+    apply_mode as apply_tactical_mode,
+    get_mode as get_tactical_mode,
+    list_modes as list_tactical_modes,
+)
 from weather_location import browser_position
 
 
@@ -342,9 +347,46 @@ def install_console_routes(
             charset="utf-8", headers={"X-Content-Type-Options": "nosniff"},
         )
 
+    def _req_is_admin(request) -> bool:
+        ident = request.get("moss_identity")
+        if isinstance(ident, dict):
+            return ident.get("role") == "CS"
+        auth_check = request.app.get("moss_auth_check")
+        if auth_check:
+            ok, resolved = auth_check(request)
+            return bool(ok and isinstance(resolved, dict) and resolved.get("role") == "CS")
+        return False
+
+    async def tactical_mode_get(request):
+        owner = req_owner(request)
+        is_admin = _req_is_admin(request)
+        mode = get_tactical_mode(moss.db, owner, db_lock=getattr(moss, "_db_lock", None))
+        return web.json_response(
+            {"mode": mode, "modes": list_tactical_modes(), "is_admin": is_admin},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def tactical_mode_post(request):
+        owner = req_owner(request)
+        is_admin = _req_is_admin(request)
+        headers = {"Cache-Control": "no-store"}
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            return web.json_response({"error": "请求体必须是合法 JSON。"}, status=400, headers=headers)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "请求体必须是 JSON 对象。"}, status=400, headers=headers)
+        try:
+            result = await apply_tactical_mode(moss, body.get("mode"), owner_code=owner, is_admin=is_admin)
+        except ValueError as error:
+            return web.json_response({"error": str(error)}, status=400, headers=headers)
+        return web.json_response(result, headers=headers)
+
     app.add_routes([
         web.get("/api/health", health),
         web.get("/api/state", state),
+        web.get("/api/tactical-mode", tactical_mode_get),
+        web.post("/api/tactical-mode", tactical_mode_post),
         web.get("/api/device-status", device_readings),
         web.get("/api/runtime-log/stream", backend_log_stream),
         web.get("/api/runtime-log/source", runtime_log_source),

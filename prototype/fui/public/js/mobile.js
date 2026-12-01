@@ -1,6 +1,5 @@
 import { escapeHtml } from '/js/hud/utils.js';
 import { t } from '/js/i18n.js';
-import { safeCopyText } from '/js/safe-web.js';
 import { renderSafeMarkdown } from '/js/dialogue.js';
 import { renderGenerativeWidget } from '/js/brain-deck.js';
 import { createWeatherSubmissions, delegatedKindMeta, getDelegatedJob } from '/js/weather-submission.js';
@@ -171,6 +170,7 @@ let seekingMedia = false;
 let isAdminRole = true;
 let activeOwnerCode = 'MOSS';
 let authRequiredMode = true;
+let modeArmedSleep = false;
 let es = null;
 
 function openAuthPrompt(msg, { switchMode = false } = {}) {
@@ -354,8 +354,20 @@ const voiceBridge = createMobileVoiceBridge({
 const tacticalUi = createMobileTacticalUi({
   skillsToggleBtn: document.getElementById('m-skills-toggle'),
   skillsTray: document.getElementById('m-skills-tray'),
+  modeBtn: document.getElementById('m-mode-btn'),
+  modeStrip: document.getElementById('m-mode-strip'),
+  quickBar: document.getElementById('m-quick-bar'),
   onSendText: (text) => sendText(text),
   onAuthRequired: (msg) => openAuthPrompt(msg),
+  onFlashError: flashLinkError,
+  onModeApplied(data) {
+    const pers = data?.applied?.personality;
+    if (pers && [...persSel.options].some((o) => o.value === pers)) persSel.value = pers;
+    if (latestMobileState && pers) latestMobileState.personality_id = pers;
+    const sleepMin = Number(data?.applied?.sleep_timer_min || 0);
+    if (sleepMin > 0) { modeArmedSleep = true; armMobileSleep(sleepMin); }
+    else if (modeArmedSleep) { modeArmedSleep = false; armMobileSleep(0); }
+  },
 });
 
 function syncMobileSleepBtn() {
@@ -802,6 +814,7 @@ function render(state) {
   if (state.personality_id && persSel.value !== state.personality_id) {
     persSel.value = state.personality_id;
   }
+  if (state.tactical_mode) tacticalUi.syncMode(state.tactical_mode);
   if (state.model_id && [...modelSel.options].some((o) => o.value === state.model_id)) {
     modelSel.value = state.model_id;
   }
@@ -1033,16 +1046,7 @@ function render(state) {
         });
         actions.append(cancelBtn);
       } else if (turn.status === 'replied' && turn.reply) {
-        const cp = document.createElement('button');
-        cp.type = 'button';
-        cp.className = 'fui-btn';
-        cp.textContent = '复制';
-        cp.addEventListener('click', async () => {
-          if (await safeCopyText(turn.reply)) {
-            cp.textContent = '已复制';
-            setTimeout(() => { cp.textContent = '复制'; }, 1200);
-          }
-        });
+        const cp = tacticalUi.createCopyButton(turn);
         const spk = document.createElement('button');
         spk.type = 'button';
         spk.className = 'fui-btn';
@@ -1053,7 +1057,8 @@ function render(state) {
         rty.className = 'fui-btn';
         rty.textContent = '重答';
         rty.addEventListener('click', () => void sendText(turn.user));
-        actions.append(cp, spk, rty);
+        if (cp) actions.append(cp);
+        actions.append(spk, rty);
       } else if ((turn.status === 'error' || turn.status === 'cancelled' || job?.status === 'failed' || job?.status === 'cancelled') && turn.user) {
         const rty = document.createElement('button');
         rty.type = 'button';
@@ -1350,7 +1355,7 @@ function applyRole(info) {
   }
   modelSel.disabled = !isAdminRole;
   modelSel.title = isAdminRole ? '推理模型（管理级权限可切换）' : '仅系统管理员有权切换推理模型';
-  tacticalUi.setRole(isAdminRole);
+  tacticalUi.setRole(isAdminRole, activeOwnerCode);
 }
 
 authChip?.addEventListener('click', () => openAuthPrompt('', { switchMode: true }));

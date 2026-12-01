@@ -43,6 +43,10 @@
         <h1 class="fui-console__title" data-i18n="strip.title">MOSS 控制台</h1>
         <span class="moss-strip__sep moss-strip__hide-sm" aria-hidden="true"></span>
         <span class="fui-chip fui-num moss-strip__model moss-strip__hide-sm" id="strip-model" data-state="data">DEEPSEEK</span>
+        <button class="fui-key fui-key--sm moss-strip__mode-btn" id="strip-tactical-mode" type="button" data-tactical-mode="companion" data-state="data" data-i18n-title="tactical.mode_title" data-i18n-label="tactical.mode_title" title="战术情境模式 · 点击循环切换（日常伴侣 / 专注工作 / 深夜轻语 / 战情简报），或按 Ctrl+K 直选">
+          <span class="moss-strip__mode-dot" aria-hidden="true"></span>
+          <span class="fui-num moss-strip__mode-code" id="strip-tactical-mode-code">COMPANION</span>
+        </button>
         <span class="fui-chip" id="strip-sim-badge" data-state="warn" data-i18n="strip.simulated" hidden>模拟模式</span>
 
         <span class="moss-strip__spacer"></span>
@@ -1723,7 +1727,7 @@
     </footer>
   </dialog>
 
-  <!-- Ctrl+K Global Tactical Command Palette -->
+  <!-- Ctrl+K Global Tactical Command Palette (Omni-Command Hub 2.0) -->
   <dialog class="fui-dialog moss-cmdk" id="dlg-cmdk" aria-labelledby="dlg-cmdk-title">
     <header class="fui-dialog__head">
       <div class="moss-dialog-title">
@@ -1735,7 +1739,16 @@
     <div class="fui-dialog__body moss-cmdk__body">
       <input class="fui-dialog__input" id="cmdk-input" type="search" autocomplete="off" placeholder="输入指令、模型、性格、机位、布局或自定义技能…" data-i18n-placeholder="cmdk.placeholder">
       <ul class="moss-cmdk__list" id="cmdk-list" role="listbox"></ul>
-      <p class="moss-card__meta" data-i18n="cmdk.hint">↑↓ 选择 · Enter 执行 · Esc 关闭</p>
+      <div class="moss-cmdk__foot">
+        <div class="moss-cmdk__prefixes" id="cmdk-prefix-bar" role="group" aria-label="前缀滤波">
+          <button class="moss-cmdk__prefix-btn fui-num" type="button" data-cmdk-prefix="" aria-pressed="true" data-i18n="cmdk.prefix_all">全部</button>
+          <button class="moss-cmdk__prefix-btn fui-num" type="button" data-cmdk-prefix=">" aria-pressed="false" data-i18n="cmdk.prefix_cmd">&gt; 指令</button>
+          <button class="moss-cmdk__prefix-btn fui-num" type="button" data-cmdk-prefix="#" aria-pressed="false" data-i18n="cmdk.prefix_skill"># 技能</button>
+          <button class="moss-cmdk__prefix-btn fui-num" type="button" data-cmdk-prefix="@" aria-pressed="false" data-i18n="cmdk.prefix_model">@ 模型</button>
+          <button class="moss-cmdk__prefix-btn fui-num" type="button" data-cmdk-prefix="/" aria-pressed="false" data-i18n="cmdk.prefix_chat">/ 会话</button>
+        </div>
+        <p class="moss-card__meta moss-cmdk__hint" data-i18n="cmdk.prefix_hint">&gt; 指令 · # 技能 · @ 模型 · / 会话 · 回车直问 MOSS</p>
+      </div>
     </div>
   </dialog>
 

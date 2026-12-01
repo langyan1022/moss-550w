@@ -173,7 +173,7 @@ export function createStageOpsHudController({
         labelBtn.className = 'moss-ops-deleg__label';
         labelBtn.textContent = item.label || meta.code;
         labelBtn.title = item.label || meta.code;
-        labelBtn.addEventListener('click', () => onLocateTurn?.(item.turn_id));
+        labelBtn.addEventListener('click', () => onLocateTurn?.(item.turn_id, item.chat_id));
 
         const cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';

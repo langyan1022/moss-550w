@@ -8,7 +8,7 @@ import { buildGreetingSpeech, createBadgeController } from './badge.js';
 import { createBenBenController } from './benben.js';
 import { createBrainDeckController } from './brain-deck.js';
 import { createCityPickerController } from './city-picker.js';
-import { createCmdkPaletteController } from './cmdk-palette.js';
+import { createCmdkPaletteController, createTacticalModeController } from './cmdk-palette.js';
 import { createDialogueController, isExplicitPlaybackControl } from './dialogue.js';
 import { createDuplexVoice } from './duplex-voice.js';
 import { createHandGestureController } from './gestures.js';
@@ -176,13 +176,57 @@ const mcpElicitations = createMcpElicitationsController({
   onAddLog: (entry) => telemetry.addLog(entry),
 });
 
+const tacticalModes = createTacticalModeController({
+  btnEl: document.getElementById('strip-tactical-mode'),
+  codeEl: document.getElementById('strip-tactical-mode-code'),
+  getMode: () => api.getMode(),
+  isAdmin: () => Boolean(authPrefs?.isAdmin()),
+  onSelectPersonality: (id) => void api.postAction('select-personality', { id }).catch(() => {}),
+  onSetSleepTimer: (minutes) => hudPopups.setSleepTimer(minutes),
+  onRefreshBrain: () => void brainDeck.refresh(),
+  onAddLog: (entry) => telemetry.addLog(entry),
+  onError: reportFailure,
+});
+
 const cmdkPalette = createCmdkPaletteController({
   dlgEl: document.getElementById('dlg-cmdk'),
   inputEl: document.getElementById('cmdk-input'),
   listEl: document.getElementById('cmdk-list'),
+  prefixBarEl: document.getElementById('cmdk-prefix-bar'),
   triggerBtn: document.getElementById('strip-cmdk'),
   isAdmin: () => Boolean(authPrefs?.isAdmin()),
+  getMode: () => api.getMode(),
+  getState: () => api.getState(),
   getModels: () => latestModels,
+  getTacticalMode: () => tacticalModes.getCurrent(),
+  getTacticalModes: () => tacticalModes.getModes(),
+  onSelectTacticalMode: (id) => void tacticalModes.apply(id),
+  onRunSkill: (sk) => {
+    const prompt = String(sk?.prompt || sk?.name || '').trim();
+    if (!prompt) return;
+    commsDrawer?.open();
+    void dialogue.fillComposer(prompt, { submit: true });
+    if (api.getMode() === 'live' && authPrefs?.isAdmin() && sk?.id) {
+      void fetch('/api/skills', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mark_used: sk.id }) }).catch(() => {});
+    }
+  },
+  onLocateTurn: (turnId, chatId) => void locateTurnInChat(turnId, chatId),
+  onCancelDelegated: (turn) => void cancelDelegatedTurn(turn).catch(reportFailure),
+  onSwitchChat: async (id) => {
+    try {
+      if (id && id !== api.getState()?.chat_id) await api.postAction('switch-chat', { id });
+      commsDrawer?.open();
+    } catch (error) { reportFailure(error); }
+  },
+  onNewChat: () => {
+    voice.userAction('new-chat', {}, api.getState());
+    commsDrawer?.open();
+    void api.postAction('new-chat', {}).catch(reportFailure);
+  },
+  onOpenLexicon: () => {
+    modals.open('settings', { tab: 'audio' });
+    setTimeout(() => document.getElementById('set-lexicon-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+  },
   onToggleDrawer: () => commsDrawer?.toggle(),
   onToggleDetach: () => commsDrawer?.toggleDetach(),
   onResetLayout: () => { railLayout?.reset(); commsDrawer?.resetLayout(); },
@@ -224,10 +268,7 @@ const stage = createStageController({
 const stageOpsHud = createStageOpsHudController({
   containerEl: document.getElementById('stage-ops-hud'),
   onCancelDelegated: (turn) => cancelDelegatedTurn(turn).catch(reportFailure),
-  onLocateTurn: (turnId) => {
-    commsDrawer?.open();
-    if (turnId) dialogue.scrollToTurn(turnId);
-  },
+  onLocateTurn: (turnId, chatId) => void locateTurnInChat(turnId, chatId),
 });
 
 miniMoss = createMiniMossController({
@@ -459,6 +500,7 @@ const api = createMossApi({
     statusDeck.updateBannerAndStage();
     if (info.mode === 'live' && info.online && !wasLive) {
       void loadLiveLocation();
+      void tacticalModes.refresh();
       voice.connectionRestored?.();
       if (document.body.dataset.authRole === 'CS') void telemetry.refreshLogSource?.();
     }
@@ -632,13 +674,18 @@ function reportFailure(error) {
   return null;
 }
 
-async function locateTimer(item) {
+async function locateTurnInChat(turnId, chatId) {
   try {
-    if (item.chat_id && item.chat_id !== api.getState().chat_id) {
-      await api.postAction('switch-chat', { id:item.chat_id });
+    if (chatId && chatId !== api.getState()?.chat_id) {
+      await api.postAction('switch-chat', { id: chatId });
     }
-    if (item.turn_id) dialogue.scrollToTurn(item.turn_id);
+    commsDrawer?.open();
+    if (turnId) dialogue.scrollToTurn(turnId);
   } catch (error) { reportFailure(error); }
+}
+
+async function locateTimer(item) {
+  await locateTurnInChat(item.turn_id, item.chat_id);
 }
 
 async function selectMedia({ chatId, turnId, item, index }) {
@@ -949,6 +996,8 @@ onLocaleChange(() => {
     }
   }
   statusDeck.syncAuthorityDeck();
+  tacticalModes.render();
+  cmdkPalette.refreshI18n();
   syncVoiceUi();
 });
 
@@ -1093,7 +1142,9 @@ authPrefs = createAuthPrefsController({
     } else {
       telemetry?.clearLogs?.();
       modals?.clearAdminCaches?.();
+      cmdkPalette.clearAdminCaches();
     }
+    if (api.getMode() === 'live') void tacticalModes.refresh();
   },
 });
 
@@ -1120,6 +1171,7 @@ void authPrefs.init().then((ident) => {
 window.addEventListener('moss-auth-switched', () => {
   api.reconnect({ reset: true });
   void brainDeck?.refresh();
+  void tacticalModes.refresh();
 });
 window.addEventListener('moss-auth-required', () => {
   authPrefs?.openGate({ forceRequired: true });
@@ -1130,6 +1182,7 @@ if (savedCity) {
   telemetry.setManualCity(savedCity, { fetchWeather:false });
 }
 statusDeck.syncAuthorityDeck();
+tacticalModes.render();
 opening.start(false);
 if (new URLSearchParams(location.search).get('badge') === '1') {
   badge.open({ mode: 'dual' });
