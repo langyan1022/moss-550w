@@ -205,10 +205,53 @@
     .m-media__artist { display: block; font-size: 0.72rem; color: var(--fui-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .m-quick {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 6px;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 5px;
     }
-    .m-quick .fui-key { min-height: 38px; font-size: 0.76rem; padding: 0 4px; }
+    .m-quick .fui-key {
+      min-height: 36px;
+      font-size: 0.72rem;
+      padding: 0 3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .m-quick .fui-key[aria-expanded="true"] {
+      border-color: var(--fui-act);
+      color: var(--fui-act);
+      background: var(--fui-surface-2);
+    }
+    .m-skills {
+      display: grid;
+      gap: 6px;
+      padding: 8px 10px;
+      border: 1px solid var(--fui-line-2);
+      border-left: 3px solid var(--fui-data);
+      background: var(--fui-surface-1);
+      max-height: 26dvh;
+      overflow-y: auto;
+    }
+    .m-skills[hidden] { display: none; }
+    .m-skills__head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .m-skills__grid { display: flex; flex-wrap: wrap; gap: 6px; }
+    .m-skills__btn {
+      min-height: 32px;
+      padding: 4px 8px;
+      border: 1px solid var(--fui-line-2);
+      border-radius: var(--fui-radius-control);
+      background: var(--fui-void);
+      color: var(--fui-text-hi);
+      font: 500 0.75rem / 1.2 var(--fui-font-sans);
+      cursor: pointer;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .m-skills__btn[data-state="act"] { border-left: 2px solid var(--fui-act); }
+    .m-skills__btn[data-state="ok"] { border-left: 2px solid var(--fui-ok); }
+    .m-skills__btn[data-state="data"] { border-left: 2px solid var(--fui-data); }
+    .m-skills__btn:active { background: var(--fui-surface-2); }
     .m-feed {
       list-style: none;
       margin: 0;
@@ -251,6 +294,95 @@
       border: 1px solid var(--fui-line-2);
       font: inherit;
     }
+    .m-tool-steps {
+      display: grid;
+      gap: 4px;
+      margin-bottom: 6px;
+      padding: 6px 8px;
+      border: 1px solid var(--fui-line-1);
+      border-left: 2px solid var(--fui-data);
+      background: var(--fui-void);
+    }
+    .m-tool-steps__sum { cursor: pointer; font-size: 0.75rem; color: var(--fui-text-dim); }
+    .m-tool-steps__list { display: grid; gap: 3px; margin: 2px 0 0; padding: 0; list-style: none; }
+    .m-tool-step {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 0.75rem;
+      color: var(--fui-text);
+      min-width: 0;
+    }
+    .m-tool-step__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .m-tool-step__meta { flex: none; color: var(--fui-text-dim); }
+    .m-tool-step[data-state="warn"] .m-tool-step__meta { color: var(--fui-warn); }
+    .m-tool-step[data-state="ok"] .m-tool-step__meta { color: var(--fui-ok); }
+    .m-tool-step[data-state="crit"] .m-tool-step__meta { color: var(--fui-crit); }
+    .m-trace { margin-top: 6px; display: grid; gap: 4px; }
+    .m-trace-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+      padding: 4px 8px;
+      border: 1px solid var(--fui-line-2);
+      border-left: 2px solid var(--fui-data);
+      border-radius: var(--fui-radius-control);
+      background: var(--fui-void);
+      color: var(--fui-text-dim);
+      font-size: 0.72rem;
+      text-align: left;
+      cursor: pointer;
+    }
+    .m-trace[data-state="ok"] .m-trace-pill { border-left-color: var(--fui-ok); }
+    .m-trace[data-state="warn"] .m-trace-pill { border-left-color: var(--fui-warn); }
+    .m-trace-pill__text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .m-trace-detail {
+      display: grid;
+      gap: 5px;
+      padding: 6px 8px;
+      border: 1px solid var(--fui-line-1);
+      background: var(--fui-void);
+      font-size: 0.72rem;
+      color: var(--fui-text);
+    }
+    .m-trace-detail[hidden] { display: none; }
+    .m-trace-detail__row { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+    .m-trace-detail__chips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .m-trace-chip {
+      padding: 1px 5px;
+      border: 1px solid var(--fui-line-2);
+      border-radius: var(--fui-radius);
+      color: var(--fui-text-hi);
+      overflow-wrap: anywhere;
+    }
+    .m-trace-chip[data-state="ok"] { border-color: var(--fui-ok); color: var(--fui-ok); }
+    .m-trace-chip[data-state="data"] { border-color: var(--fui-data); color: var(--fui-data); }
+    .m-trace-chip[data-state="warn"] { border-color: var(--fui-warn); color: var(--fui-warn); }
+    .m-suggest {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--fui-line-1);
+    }
+    .m-suggest__chip {
+      min-height: 32px;
+      padding: 4px 8px;
+      border: 1px solid var(--fui-line-3);
+      border-radius: var(--fui-radius-control);
+      background: var(--fui-surface-2);
+      color: var(--fui-text-hi);
+      font: 500 0.75rem / 1.2 var(--fui-font-sans);
+      cursor: pointer;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      text-align: left;
+    }
+    .m-suggest__chip:active { background: var(--fui-surface-3); border-color: var(--fui-act); }
   </style>
 </head>
 <body class="fui">
@@ -318,8 +450,11 @@
       <button class="fui-key" type="button" data-quick="请给我一份当前时刻的态势简报">态势简报</button>
       <button class="fui-key" type="button" data-quick="先来首歌吧">先来首歌</button>
       <button class="fui-key" type="button" data-quick="帮我做一次深度整理并汇报世界模型">深度整理</button>
+      <button class="fui-key" type="button" id="m-skills-toggle" aria-expanded="false" aria-controls="m-skills-tray">战术技能</button>
       <button class="fui-key" type="button" id="m-new-chat">新会话</button>
     </section>
+
+    <section class="m-skills" id="m-skills-tray" aria-label="战术技能" hidden></section>
 
     <ul class="m-feed" id="m-feed" aria-live="polite"></ul>
 

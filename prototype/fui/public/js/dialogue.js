@@ -233,6 +233,7 @@ export function createDialogueController({
   onSaveNoteTurn,
   onAttachSubmit,
   onSlashCommand,
+  onSuggestionClick,
 }) {
   const panelEl = document.getElementById('comms-panel');
   const logEl = document.getElementById('comms-log');
@@ -405,7 +406,19 @@ export function createDialogueController({
     return btn;
   }
 
-  function renderTurnItems(turn, index) {
+  function suggestionState(kind) {
+    switch (String(kind || '').toLowerCase()) {
+      case 'weather':
+      case 'search': return 'data';
+      case 'news':
+      case 'calendar': return 'intel';
+      case 'media': return 'ok';
+      case 'system': return 'warn';
+      default: return 'info';
+    }
+  }
+
+  function renderTurnItems(turn, index, { isLatestTurn = false } = {}) {
     const frag = document.createDocumentFragment();
     const seq = String(index + 1).padStart(2, '0');
     const stamp = turn.created_at ? formatClock(turn.created_at) : '--:--:--';
@@ -474,29 +487,63 @@ export function createDialogueController({
     const body = document.createElement('div');
     body.className = 'fui-chat__body';
 
-    // Collapsible 1-line tool execution micro-rail (v5.5 -> v6.1 args & errors)
+    // Live tool execution stepper during thinking/saving (v8.3) + collapsible rail after completion
     if (Array.isArray(turn.tool_trace) && turn.tool_trace.length) {
-      const traceBox = document.createElement('details');
-      traceBox.className = 'moss-tool-trace';
-      const totalMs = turn.tool_trace.reduce((acc, item) => acc + (Number(item.ms) || 0), 0);
-      const anyPar = turn.tool_trace.some((item) => item.parallel);
-      const sum = document.createElement('summary');
-      sum.className = 'moss-tool-trace__sum fui-num';
-      sum.textContent = `${t('turn.trace_label', { n: turn.tool_trace.length, ms: totalMs })}${anyPar ? ` · ${t('turn.trace_parallel')}` : ''}`;
-      traceBox.append(sum);
-      const ul = document.createElement('ul');
-      ul.className = 'moss-tool-trace__list';
-      for (const tr of turn.tool_trace) {
-        const li = document.createElement('li');
-        li.className = 'moss-tool-trace__item fui-num';
-        li.dataset.state = tr.status === 'error' ? 'crit' : tr.status === 'running' ? 'warn' : 'ok';
-        const argsTxt = tr.args ? ` (${tr.args})` : '';
-        const errTxt = tr.error ? ` · ERR: ${tr.error}` : '';
-        li.textContent = `${tr.name}${argsTxt} · ${tr.status === 'running' ? '…' : `${tr.ms ?? 0}ms`}${errTxt}`;
-        ul.append(li);
+      if (isStreaming) {
+        const stepsBox = document.createElement('div');
+        stepsBox.className = 'moss-tool-steps';
+        stepsBox.dataset.live = 'true';
+        const runningCnt = turn.tool_trace.filter((item) => item?.status === 'running').length;
+        const headRow = document.createElement('div');
+        headRow.className = 'moss-tool-steps__head';
+        headRow.innerHTML = `<span class="fui-label moss-tool-steps__title">${escapeHtml(t('turn.tool_steps_live', { n: turn.tool_trace.length }))}</span>`
+          + `<span class="fui-badge fui-num" data-state="${runningCnt ? 'warn' : 'ok'}">${escapeHtml(runningCnt ? t('stage_ops.tool_running') : t('stage_ops.tool_ok'))}</span>`;
+        stepsBox.append(headRow);
+        const ol = document.createElement('ol');
+        ol.className = 'moss-tool-steps__list';
+        turn.tool_trace.forEach((tr, stepIdx) => {
+          const st = tr.status === 'error' ? 'crit' : tr.status === 'running' ? 'warn' : 'ok';
+          const stepLi = document.createElement('li');
+          stepLi.className = 'moss-tool-step';
+          stepLi.dataset.state = st;
+          stepLi.dataset.toolStatus = tr.status || 'ok';
+          const labelTxt = `${tr.label || tr.name || 'tool'}${tr.args ? ` (${tr.args})` : ''}`;
+          const statTxt = tr.status === 'running'
+            ? t('stage_ops.tool_running')
+            : tr.status === 'error'
+              ? t('stage_ops.tool_error')
+              : `${t('stage_ops.tool_ok')} ${Math.round(Number(tr.ms) || 0)}ms`;
+          stepLi.innerHTML = `<span class="moss-tool-step__idx fui-num">${String(stepIdx + 1).padStart(2, '0')}</span>`
+            + `<i class="moss-tool-step__dot" aria-hidden="true"></i>`
+            + `<span class="moss-tool-step__name" title="${escapeHtml(tr.error ? `${labelTxt} · ${tr.error}` : labelTxt)}">${escapeHtml(labelTxt)}</span>`
+            + `<span class="moss-tool-step__stat fui-num">${escapeHtml(statTxt)}</span>`;
+          ol.append(stepLi);
+        });
+        stepsBox.append(ol);
+        body.append(stepsBox);
+      } else {
+        const traceBox = document.createElement('details');
+        traceBox.className = 'moss-tool-trace';
+        const totalMs = turn.tool_trace.reduce((acc, item) => acc + (Number(item.ms) || 0), 0);
+        const anyPar = turn.tool_trace.some((item) => item.parallel);
+        const sum = document.createElement('summary');
+        sum.className = 'moss-tool-trace__sum fui-num';
+        sum.textContent = `${t('turn.trace_label', { n: turn.tool_trace.length, ms: totalMs })}${anyPar ? ` · ${t('turn.trace_parallel')}` : ''}`;
+        traceBox.append(sum);
+        const ul = document.createElement('ul');
+        ul.className = 'moss-tool-trace__list';
+        for (const tr of turn.tool_trace) {
+          const li = document.createElement('li');
+          li.className = 'moss-tool-trace__item fui-num';
+          li.dataset.state = tr.status === 'error' ? 'crit' : tr.status === 'running' ? 'warn' : 'ok';
+          const argsTxt = tr.args ? ` (${tr.args})` : '';
+          const errTxt = tr.error ? ` · ERR: ${tr.error}` : '';
+          li.textContent = `${tr.label || tr.name}${argsTxt} · ${tr.status === 'running' ? '…' : `${tr.ms ?? 0}ms`}${errTxt}`;
+          ul.append(li);
+        }
+        traceBox.append(ul);
+        body.append(traceBox);
       }
-      traceBox.append(ul);
-      body.append(traceBox);
     }
 
     const stText = turnStatusLine(turn);
@@ -734,6 +781,59 @@ export function createDialogueController({
     }
 
     if (actions.children.length) aiLi.append(actions);
+
+    // v8.3 Smart Follow-up Chips — strictly on the latest completed non-empty MOSS reply (max 3)
+    const validSuggestions = (isLatestTurn && turn.status === 'replied' && String(turn.reply || '').trim() && Array.isArray(turn.suggestions))
+      ? turn.suggestions
+        .filter((item) => item && typeof item === 'object' && String(item.label || '').trim() && String(item.prompt || '').trim())
+        .slice(0, 3)
+      : [];
+    if (validSuggestions.length) {
+      const sugWrap = document.createElement('div');
+      sugWrap.className = 'moss-suggestions';
+      sugWrap.setAttribute('role', 'group');
+      sugWrap.setAttribute('aria-label', t('turn.suggestions_label'));
+      sugWrap.innerHTML = `<div class="moss-suggestions__head"><span class="fui-label moss-suggestions__kicker">${escapeHtml(t('turn.suggestions_label'))}</span></div>`;
+      const row = document.createElement('div');
+      row.className = 'moss-suggestions__row';
+      let chipBusy = false;
+      for (const item of validSuggestions) {
+        const label = String(item.label).trim();
+        const prompt = String(item.prompt).trim();
+        const kind = String(item.kind || 'general').trim();
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'moss-suggestion-chip';
+        btn.dataset.suggestionKind = kind;
+        btn.dataset.state = suggestionState(kind);
+        btn.title = prompt;
+        btn.innerHTML = `<span class="moss-suggestion-chip__arrow" aria-hidden="true">▸</span>`
+          + `<span class="moss-suggestion-chip__text">${escapeHtml(label)}</span>`;
+        btn.addEventListener('click', async () => {
+          if (chipBusy || posting) return;
+          chipBusy = true;
+          const siblings = [...row.querySelectorAll('button')];
+          for (const b of siblings) b.disabled = true;
+          try {
+            const res = onSuggestionClick ? await onSuggestionClick(prompt, item, turn) : await submitText(prompt);
+            if (res === false && row.isConnected) {
+              chipBusy = false;
+              for (const b of siblings) b.disabled = false;
+            }
+          } catch (err) {
+            if (err?.message) showError(err.message);
+            if (row.isConnected) {
+              chipBusy = false;
+              for (const b of siblings) b.disabled = false;
+            }
+          }
+        });
+        row.append(btn);
+      }
+      sugWrap.append(row);
+      aiLi.append(sugWrap);
+    }
+
     frag.append(aiLi);
     return frag;
   }
@@ -767,10 +867,14 @@ export function createDialogueController({
     return w ? `${w.kind || ''}:${w.title || ''}:${w.subtitle || ''}:${JSON.stringify(w.spec || {})}` : '';
   }
 
-  function turnSignature(turn, index) {
+  function turnSignature(turn, index, isLatestTurn = false) {
     const job = getDelegatedJob(turn);
-    const trLen = Array.isArray(turn.tool_trace) ? turn.tool_trace.length : 0;
-    const lastTr = trLen ? turn.tool_trace[trLen - 1] : null;
+    const toolTraceSig = Array.isArray(turn.tool_trace)
+      ? turn.tool_trace.map((tr) => `${tr.id || tr.name || ''}:${tr.label || ''}:${tr.status || ''}:${tr.ms ?? ''}:${tr.error || ''}`).join(',')
+      : '';
+    const suggestionsSig = isLatestTurn && Array.isArray(turn.suggestions)
+      ? turn.suggestions.slice(0, 3).map((s) => `${s?.kind || ''}:${s?.label || ''}:${s?.prompt || ''}`).join(';')
+      : '';
     const mediaSel = turn.media?.selected?.media_id || '';
     const mediaCnt = Array.isArray(turn.media?.items) ? turn.media.items.length : 0;
     const partialLen = turn.partial_reply ? turn.partial_reply.length : 0;
@@ -779,6 +883,7 @@ export function createDialogueController({
       index,
       turn.id,
       turn.status,
+      isLatestTurn ? '1' : '0',
       job ? `${job.kind}:${job.status}:${job.label}:${job.late}` : '',
       turn.user,
       turn.reply || '',
@@ -798,7 +903,8 @@ export function createDialogueController({
       turn.context_action?.kind || '',
       turn.jev?.candidate_count || 0,
       turn.reply_context?.request_id || '',
-      `${trLen}:${lastTr?.status || ''}:${lastTr?.ms || ''}`,
+      toolTraceSig,
+      suggestionsSig,
       turn.failover_provider ? JSON.stringify(turn.failover_provider) : '',
       turn.trace ? JSON.stringify(turn.trace) : '',
       turn.reply_ms ?? '',
@@ -868,8 +974,9 @@ export function createDialogueController({
       let cursor = prevLoader ? prevLoader.nextElementSibling : (emptyEl ? emptyEl.nextElementSibling : logEl.firstElementChild);
       turns.forEach((turn, relIdx) => {
         const idx = sliceStart + relIdx;
+        const isLatestTurn = idx === allTurns.length - 1;
         const wSig = widgetSignature(turn.fui_widget);
-        const sig = turnSignature(turn, idx);
+        const sig = turnSignature(turn, idx, isLatestTurn);
         const existing = renderedTurns.get(turn.id);
         if (existing && existing.sig === sig && existing.userLi.isConnected && existing.aiLi.isConnected) {
           if (cursor !== existing.userLi) {
@@ -880,7 +987,7 @@ export function createDialogueController({
           cursor = existing.aiLi.nextElementSibling;
           return;
         }
-        const frag = renderTurnItems(turn, idx);
+        const frag = renderTurnItems(turn, idx, { isLatestTurn });
         const [userLi, aiLi] = [...frag.children];
         const cachedWidget = savedWidgets.get(turn.id);
         if (cachedWidget && wSig && cachedWidget.wSig === wSig) {

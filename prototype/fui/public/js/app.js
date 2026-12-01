@@ -24,6 +24,7 @@ import { createAuthPrefsController } from './auth-prefs.js';
 import { createStatusDeckController } from './status-deck.js';
 import { createWeatherSubmissions, getDelegatedJob } from './weather-submission.js';
 import { createStageController } from './stage.js';
+import { createStageOpsHudController } from './stage-ops-hud.js';
 import { createTelemetryController } from './telemetry.js';
 import { createVoiceEngine } from './voice.js';
 import '/static/agent-transport.js';
@@ -220,6 +221,15 @@ const stage = createStageController({
   },
 });
 
+const stageOpsHud = createStageOpsHudController({
+  containerEl: document.getElementById('stage-ops-hud'),
+  onCancelDelegated: (turn) => cancelDelegatedTurn(turn).catch(reportFailure),
+  onLocateTurn: (turnId) => {
+    commsDrawer?.open();
+    if (turnId) dialogue.scrollToTurn(turnId);
+  },
+});
+
 miniMoss = createMiniMossController({
   onCycleCamera() {
     stage.cycleCamera();
@@ -351,6 +361,8 @@ const api = createMossApi({
     if (tagTurnCodeEl) tagTurnCodeEl.textContent = String(lastTurnCount).padStart(2, '0');
 
     dialogue.renderState(state);
+    stageOpsHud.update(state.live_ops || null);
+    stage.updateLiveOps(state.live_ops || null);
     mcpElicitations.render(state.mcp_elicitations || [], state.mcp_tasks || []);
     telemetry.renderReminders(state.timers || []);
     modals.renderHistory(state);
@@ -787,6 +799,11 @@ const dialogue = createDialogueController({
       if (gestureStageBtn && !gestureStageBtn.disabled) gestureStageBtn.click();
     }
   },
+  onSuggestionClick: (prompt) => {
+    if (!prompt) return false;
+    commsDrawer?.open();
+    return dialogue.submitText(prompt);
+  },
 });
 
 async function locationForMessage(text, state) {
@@ -912,6 +929,7 @@ onLocaleChange(() => {
   statusDeck.updateStripLink();
   statusDeck.updateBannerAndStage();
   stage.refreshI18n();
+  stageOpsHud.refreshI18n();
   hudPopups.refreshI18n();
   telemetry.refreshI18n();
   dialogue.refreshI18n();

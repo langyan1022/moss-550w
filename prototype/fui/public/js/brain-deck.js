@@ -1,238 +1,11 @@
 /**
- * MOSS Brain Control Deck (#dlg-brain) + Proactive Pulse Toast + Camera Vision-to-SAG
- * + Safe Declarative Generative FUI Widget Renderer (sliders, comparison tables, checklists, metrics).
+ * MOSS Brain Control Deck (#dlg-brain) + Proactive Pulse Toast + Camera Vision-to-SAG.
+ * Safe declarative generative FUI widget renderer lives in ./brain/gen-widget.js and is re-exported here.
  */
 import { onLocaleChange, t } from './i18n.js';
 import { escapeHtml as esc } from './hud/utils.js';
 import { createTracePulseView } from './brain/trace-pulse-view.js';
-
-/* ── Safe Recursive-Descent Arithmetic Evaluator for Generative FUI Calculators (zero eval) ── */
-function safeEvalExpr(expr, vars) {
-  const src = String(expr || '').replaceAll('**', '^').replaceAll('Math.', '').trim();
-  if (!src || src.length > 260) return NaN;
-  const tokens = [];
-  let i = 0;
-  while (i < src.length) {
-    const ch = src[i];
-    if (/\s/.test(ch)) { i += 1; continue; }
-    if ('+-*/()^,'.includes(ch)) { tokens.push({ type: 'op', val: ch }); i += 1; continue; }
-    if (/[0-9.]/.test(ch)) {
-      let j = i;
-      while (j < src.length && /[0-9.]/.test(src[j])) j += 1;
-      if ((src[j] === 'e' || src[j] === 'E') && j + 1 < src.length && /[0-9+-]/.test(src[j + 1])) {
-        j += 1;
-        if (src[j] === '+' || src[j] === '-') j += 1;
-        while (j < src.length && /[0-9]/.test(src[j])) j += 1;
-      }
-      tokens.push({ type: 'num', val: Number(src.slice(i, j)) });
-      i = j;
-      continue;
-    }
-    if (/[A-Za-z_]/.test(ch)) {
-      let j = i;
-      while (j < src.length && /[A-Za-z0-9_]/.test(src[j])) j += 1;
-      tokens.push({ type: 'id', val: src.slice(i, j) });
-      i = j;
-      continue;
-    }
-    return NaN;
-  }
-  let pos = 0;
-  const peek = () => tokens[pos];
-  const take = () => tokens[pos++];
-
-  function parseExpr() {
-    let left = parseTerm();
-    while (peek()?.type === 'op' && (peek().val === '+' || peek().val === '-')) {
-      const op = take().val;
-      const right = parseTerm();
-      left = op === '+' ? left + right : left - right;
-    }
-    return left;
-  }
-  function parseTerm() {
-    let left = parsePow();
-    while (peek()?.type === 'op' && (peek().val === '*' || peek().val === '/')) {
-      const op = take().val;
-      const right = parsePow();
-      left = op === '*' ? left * right : (right === 0 ? NaN : left / right);
-    }
-    return left;
-  }
-  function parsePow() {
-    let base = parseUnary();
-    if (peek()?.type === 'op' && peek().val === '^') {
-      take();
-      base = Math.pow(base, parsePow());
-    }
-    return base;
-  }
-  function parseUnary() {
-    if (peek()?.type === 'op' && (peek().val === '+' || peek().val === '-')) {
-      const op = take().val;
-      const v = parseUnary();
-      return op === '-' ? -v : v;
-    }
-    return parsePrimary();
-  }
-  function parsePrimary() {
-    const tok = peek();
-    if (!tok) return NaN;
-    if (tok.type === 'num') { take(); return tok.val; }
-    if (tok.type === 'id') {
-      take();
-      if (peek()?.type === 'op' && peek().val === '(') {
-        take();
-        const args = [];
-        if (peek()?.val !== ')') {
-          args.push(parseExpr());
-          while (peek()?.val === ',') { take(); args.push(parseExpr()); }
-        }
-        if (peek()?.val === ')') take();
-        if (tok.val === 'pow') return Math.pow(args[0], args[1]);
-        if (tok.val === 'sqrt') return Math.sqrt(args[0]);
-        if (tok.val === 'round') return Math.round(args[0]);
-        if (tok.val === 'floor') return Math.floor(args[0]);
-        if (tok.val === 'ceil') return Math.ceil(args[0]);
-        if (tok.val === 'log') return Math.log(args[0]);
-        if (tok.val === 'min') return Math.min(...args);
-        if (tok.val === 'max') return Math.max(...args);
-        if (tok.val === 'abs') return Math.abs(args[0]);
-        return NaN;
-      }
-      return Number(vars[tok.val] ?? NaN);
-    }
-    if (tok.type === 'op' && tok.val === '(') {
-      take();
-      const val = parseExpr();
-      if (peek()?.val === ')') take();
-      return val;
-    }
-    return NaN;
-  }
-  try {
-    const out = parseExpr();
-    return Number.isFinite(out) && pos === tokens.length ? out : NaN;
-  } catch {
-    return NaN;
-  }
-}
-
-export function renderGenerativeWidget(widget) {
-  if (!widget || typeof widget !== 'object') return null;
-  const spec = widget.spec || {};
-  const kind = widget.kind || 'metrics';
-  const wrap = document.createElement('section');
-  wrap.className = 'moss-gen-widget';
-  wrap.dataset.widgetKind = kind;
-  wrap.innerHTML = `<header class="moss-gen-widget__head">`
-    + `<span class="fui-badge" data-state="info">FUI · ${esc(kind.toUpperCase())}</span>`
-    + `<strong class="moss-gen-widget__title">${esc(widget.title || 'FUI Widget')}</strong>`
-    + (widget.subtitle ? `<span class="moss-gen-widget__sub">${esc(widget.subtitle)}</span>` : '')
-    + `</header><div class="moss-gen-widget__body"></div>`;
-  const body = wrap.querySelector('.moss-gen-widget__body');
-
-  if (kind === 'calculator' && Array.isArray(spec.inputs)) {
-    const state = {};
-    const outEls = [];
-    const controls = document.createElement('div');
-    controls.className = 'moss-gen-calc__inputs';
-    const outputsWrap = document.createElement('div');
-    outputsWrap.className = 'moss-gen-calc__outputs';
-
-    const recompute = () => {
-      for (const item of outEls) {
-        const val = safeEvalExpr(item.expr, state);
-        const formatted = Number.isFinite(val)
-          ? (Math.abs(val) >= 100 ? val.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) : val.toFixed(2))
-          : '—';
-        item.valEl.textContent = formatted;
-      }
-    };
-
-    for (const inp of spec.inputs.slice(0, 8)) {
-      const id = String(inp.id || 'x');
-      const min = Number.isFinite(Number(inp.min)) ? Number(inp.min) : 0;
-      const max = Number.isFinite(Number(inp.max)) ? Number(inp.max) : 100;
-      const step = Number.isFinite(Number(inp.step)) && Number(inp.step) > 0 ? Number(inp.step) : 1;
-      const rawInit = Number.isFinite(Number(inp.value)) ? Number(inp.value) : min;
-      const init = Math.min(max, Math.max(min, rawInit));
-      state[id] = init;
-
-      const row = document.createElement('label');
-      row.className = 'moss-gen-slider';
-      row.innerHTML = `<span class="moss-gen-slider__meta"><span>${esc(inp.label || id)}</span><strong class="fui-num">${esc(init)}</strong></span>`
-        + `<input type="range" min="${min}" max="${max}" step="${step}" value="${init}">`;
-      const range = row.querySelector('input');
-      const readout = row.querySelector('strong');
-      range.addEventListener('input', () => {
-        state[id] = Number(range.value);
-        readout.textContent = range.value;
-        recompute();
-      });
-      controls.append(row);
-    }
-
-    for (const out of (spec.outputs || []).slice(0, 6)) {
-      const card = document.createElement('div');
-      card.className = 'moss-gen-kpi';
-      card.innerHTML = `<span class="moss-gen-kpi__label">${esc(out.label || '')}</span>`
-        + `<span class="moss-gen-kpi__val fui-num">—</span>`
-        + (out.unit ? `<span class="moss-gen-kpi__unit">${esc(out.unit)}</span>` : '');
-      outEls.push({ expr: out.expr, valEl: card.querySelector('.moss-gen-kpi__val') });
-      outputsWrap.append(card);
-    }
-    body.append(controls, outputsWrap);
-    recompute();
-    return wrap;
-  }
-
-  if (kind === 'comparison' && Array.isArray(spec.columns) && Array.isArray(spec.rows)) {
-    const tblWrap = document.createElement('div');
-    tblWrap.className = 'fui-table-wrap moss-gen-table-wrap';
-    const ths = spec.columns.slice(0, 8).map(c => `<th>${esc(c)}</th>`).join('');
-    const trs = spec.rows.slice(0, 12).map(row => (
-      `<tr>${(Array.isArray(row) ? row : []).slice(0, 8).map(cell => `<td>${esc(cell)}</td>`).join('')}</tr>`
-    )).join('');
-    tblWrap.innerHTML = `<table class="fui-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
-    body.append(tblWrap);
-    return wrap;
-  }
-
-  if (kind === 'checklist' && Array.isArray(spec.items)) {
-    const list = document.createElement('ul');
-    list.className = 'moss-gen-checklist';
-    for (const it of spec.items.slice(0, 15)) {
-      const li = document.createElement('li');
-      const checked = it?.done ? ' checked' : '';
-      const text = typeof it === 'string' ? it : (it?.text || '');
-      li.innerHTML = `<label class="moss-check"><input type="checkbox"${checked}><span>${esc(text)}</span></label>`;
-      const cb = li.querySelector('input');
-      cb?.addEventListener('change', () => {
-        if (it && typeof it === 'object') it.done = cb.checked;
-        li.dataset.done = String(cb.checked);
-      });
-      list.append(li);
-    }
-    body.append(list);
-    return wrap;
-  }
-
-  // Default: KPI metrics grid
-  const grid = document.createElement('div');
-  grid.className = 'moss-gen-calc__outputs';
-  for (const it of (spec.items || []).slice(0, 8)) {
-    const card = document.createElement('div');
-    card.className = 'moss-gen-kpi';
-    if (it?.state) card.dataset.state = it.state;
-    card.innerHTML = `<span class="moss-gen-kpi__label">${esc(it?.label || '')}</span>`
-      + `<span class="moss-gen-kpi__val fui-num">${esc(it?.value ?? '—')}</span>`
-      + (it?.unit ? `<span class="moss-gen-kpi__unit">${esc(it.unit)}</span>` : '');
-    grid.append(card);
-  }
-  body.append(grid);
-  return wrap;
-}
+export { renderGenerativeWidget } from './brain/gen-widget.js';
 
 /* ── Brain Control Deck Controller (#dlg-brain) + Proactive Toast + Vision-to-SAG ── */
 async function apiJson(url, options = {}) {
@@ -384,6 +157,46 @@ export function createBrainDeckController({
   let activeTab = 'rsi';
   let hwStream = null;
 
+  function makeRow(html, ...tail) {
+    const li = document.createElement('li');
+    li.className = 'moss-modal-row';
+    li.innerHTML = html;
+    if (tail.length) li.append(...tail);
+    return li;
+  }
+
+  function makeActionBtn(label, handler, { primary = false, logSrc = '', onErr = null, reenableOnSuccess = false } = {}) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = primary ? 'fui-btn fui-btn--primary' : 'fui-btn';
+    btn.textContent = label;
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await handler(btn);
+        if (reenableOnSuccess) btn.disabled = false;
+      } catch (err) {
+        if (onErr) onErr(err);
+        else if (logSrc) onAddLog?.({ time: Date.now(), source: logSrc, text: err.message, level: 'warn' });
+        btn.disabled = false;
+      }
+    });
+    return btn;
+  }
+
+  function bindSubmit(form, handler) {
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const submitBtn = form.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        await handler();
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  }
+
   function renderHwFrameLine(frame) {
     if (!hwStatusEl || !frame) return;
     const sub = overview?.iot?.hardware_stream_subscribers ?? 0;
@@ -475,30 +288,16 @@ export function createBrainDeckController({
       if (!items.length) {
         rsiListEl.innerHTML = `<li class="moss-card__meta">${esc(t('brain.rsi_empty'))}</li>`;
       } else {
-        rsiListEl.replaceChildren(...items.map(l => {
-          const li = document.createElement('li');
-          li.className = 'moss-modal-row';
-          li.innerHTML = `<div class="moss-modal-row__main">`
+        rsiListEl.replaceChildren(...items.map((l) => makeRow(
+          `<div class="moss-modal-row__main">`
             + `<p class="moss-modal-row__text"><span class="fui-badge" data-state="info">L#${l.id} ${esc(l.scope)}</span> ${esc(l.rule)}</p>`
             + `<span class="moss-modal-row__meta fui-num">CONF ${Number(l.confidence).toFixed(2)} · HIT ${l.applied_count} · OK ${l.helped_count} · FAIL ${l.failed_count}</span>`
-            + `</div>`;
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'fui-btn';
-          btn.textContent = t('brain.retire');
-          btn.addEventListener('click', async () => {
-            btn.disabled = true;
-            try {
-              await apiJson(`/api/rsi/lessons/${l.id}`, { method: 'DELETE' });
-              await refresh();
-            } catch (err) {
-              onAddLog?.({ time: Date.now(), source: 'RSI', text: err.message, level: 'warn' });
-              btn.disabled = false;
-            }
-          });
-          li.append(btn);
-          return li;
-        }));
+            + `</div>`,
+          makeActionBtn(t('brain.retire'), async () => {
+            await apiJson(`/api/rsi/lessons/${l.id}`, { method: 'DELETE' });
+            await refresh();
+          }, { logSrc: 'RSI' }),
+        )));
       }
     }
     if (rsiCyclesEl) {
@@ -506,13 +305,12 @@ export function createBrainDeckController({
       if (!cycles.length) {
         rsiCyclesEl.innerHTML = `<li class="moss-card__meta">—</li>`;
       } else {
-        rsiCyclesEl.replaceChildren(...cycles.slice(0, 4).map(c => {
-          const li = document.createElement('li');
-          li.className = 'moss-modal-row';
+        rsiCyclesEl.replaceChildren(...cycles.slice(0, 4).map((c) => {
           const pct = Math.round(Number(c.eval_pass_rate ?? 1) * 100);
-          li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${pct >= 80 ? 'ok' : 'warn'}">#${c.id} · ${esc(c.trigger)}</span> ${esc(c.summary || '')}</p>`
-            + `<span class="moss-modal-row__meta fui-num">REPLAY ${pct}% · +${c.lessons_added} ~${c.lessons_merged} -${c.lessons_retired}</span></div>`;
-          return li;
+          return makeRow(
+            `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${pct >= 80 ? 'ok' : 'warn'}">#${c.id} · ${esc(c.trigger)}</span> ${esc(c.summary || '')}</p>`
+              + `<span class="moss-modal-row__meta fui-num">REPLAY ${pct}% · +${c.lessons_added} ~${c.lessons_merged} -${c.lessons_retired}</span></div>`,
+          );
         }));
       }
     }
@@ -529,14 +327,13 @@ export function createBrainDeckController({
         providerHealthEl.innerHTML = `<li class="moss-card__meta">—</li>`;
       } else {
         providerHealthEl.replaceChildren(...entries.map(([pid, st]) => {
-          const li = document.createElement('li');
-          li.className = 'moss-modal-row';
           const cooling = Number(st.cooldown_remaining_s || 0) > 0;
           const badge = cooling ? 'crit' : Number(st.failures || 0) > 0 ? 'warn' : 'ok';
           const label = cooling ? `COOLDOWN ${Math.ceil(st.cooldown_remaining_s)}s` : `${Math.round(st.ewma_ms || 0)}ms`;
-          li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${badge}">${esc(pid.toUpperCase())} · ${esc(label)}</span>`
-            + ` OK ${st.successes ?? 0} · FAIL ${st.failures ?? 0} · FAILOVER ${st.failover_hits ?? 0}</p></div>`;
-          return li;
+          return makeRow(
+            `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${badge}">${esc(pid.toUpperCase())} · ${esc(label)}</span>`
+              + ` OK ${st.successes ?? 0} · FAIL ${st.failures ?? 0} · FAILOVER ${st.failover_hits ?? 0}</p></div>`,
+          );
         }));
       }
     }
@@ -616,43 +413,19 @@ export function createBrainDeckController({
         pulseAlertsEl.innerHTML = `<li class="moss-card__meta">—</li>`;
       } else {
         pulseAlertsEl.replaceChildren(...alerts.slice(0, 12).map((al) => {
-          const li = document.createElement('li');
-          li.className = 'moss-modal-row';
           const badge = al.dismissed ? 'idle' : (al.level === 'crit' ? 'crit' : al.level === 'warn' ? 'warn' : 'info');
-          li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${badge}">${esc((al.kind || 'pulse').toUpperCase())}</span> ${esc(al.title || '')}</p>`
+          const html = `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${badge}">${esc((al.kind || 'pulse').toUpperCase())}</span> ${esc(al.title || '')}</p>`
             + `<span class="moss-modal-row__meta">${esc(al.body || '')}</span></div>`;
-          if (!al.dismissed) {
-            const ackBtn = document.createElement('button');
-            ackBtn.type = 'button';
-            ackBtn.className = 'fui-btn fui-btn--primary';
-            ackBtn.textContent = t('brain.pulse_ack');
-            ackBtn.addEventListener('click', async () => {
-              ackBtn.disabled = true;
-              try {
-                await apiJson(`/api/proactive/alerts/${al.id}/dismiss`, { method: 'POST', body: JSON.stringify({ accepted: true }) });
-                await refresh();
-              } catch (err) {
-                onAddLog?.({ time: Date.now(), source: 'PULSE', text: err.message, level: 'warn' });
-                ackBtn.disabled = false;
-              }
-            });
-            const disBtn = document.createElement('button');
-            disBtn.type = 'button';
-            disBtn.className = 'fui-btn';
-            disBtn.textContent = t('soul.dismiss_alert');
-            disBtn.addEventListener('click', async () => {
-              disBtn.disabled = true;
-              try {
-                await apiJson(`/api/proactive/alerts/${al.id}/dismiss`, { method: 'POST', body: JSON.stringify({ accepted: false }) });
-                await refresh();
-              } catch (err) {
-                onAddLog?.({ time: Date.now(), source: 'PULSE', text: err.message, level: 'warn' });
-                disBtn.disabled = false;
-              }
-            });
-            li.append(ackBtn, disBtn);
-          }
-          return li;
+          if (al.dismissed) return makeRow(html);
+          const dismiss = (accepted) => async () => {
+            await apiJson(`/api/proactive/alerts/${al.id}/dismiss`, { method: 'POST', body: JSON.stringify({ accepted }) });
+            await refresh();
+          };
+          return makeRow(
+            html,
+            makeActionBtn(t('brain.pulse_ack'), dismiss(true), { primary: true, logSrc: 'PULSE' }),
+            makeActionBtn(t('soul.dismiss_alert'), dismiss(false), { logSrc: 'PULSE' }),
+          );
         }));
       }
     }
@@ -663,51 +436,37 @@ export function createBrainDeckController({
       if (!jobs.length) {
         jobsListEl.innerHTML = `<li class="moss-card__meta">${esc(t('brain.jobs_empty'))}</li>`;
       } else {
-        jobsListEl.replaceChildren(...jobs.slice(0, 8).map(j => {
-          const li = document.createElement('li');
-          li.className = 'moss-modal-row';
+        jobsListEl.replaceChildren(...jobs.slice(0, 8).map((j) => {
           const st = j.status === 'done' ? 'ok' : j.status === 'error' ? 'crit' : 'warn';
-          li.innerHTML = `<div class="moss-modal-row__main">`
-            + `<p class="moss-modal-row__text"><span class="fui-badge" data-state="${st}">J#${j.id} ${j.progress}%</span> ${esc(j.title)}</p>`
-            + `<span class="moss-modal-row__meta">${esc(j.step_text)}</span>`
-            + `</div>`;
-          return li;
+          return makeRow(
+            `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${st}">J#${j.id} ${j.progress}%</span> ${esc(j.title)}</p>`
+              + `<span class="moss-modal-row__meta">${esc(j.step_text)}</span></div>`,
+          );
         }));
       }
     }
     if (skillsListEl) {
       const skills = data.skills || [];
-      skillsListEl.replaceChildren(...skills.map(sk => {
-        const li = document.createElement('li');
-        li.className = 'moss-modal-row';
-        li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text">${esc(sk.name)}</p><span class="moss-modal-row__meta">${esc(sk.description || sk.prompt)}</span></div>`;
+      skillsListEl.replaceChildren(...skills.map((sk) => {
         const runBtn = document.createElement('button');
         runBtn.type = 'button';
         runBtn.className = 'fui-btn fui-btn--primary';
         runBtn.textContent = t('brain.skill_run');
-        runBtn.addEventListener('click', async () => {
+        runBtn.addEventListener('click', () => {
           void apiJson('/api/skills', { method: 'POST', body: JSON.stringify({ mark_used: sk.id }) }).catch((err) => {
             onAddLog?.({ time: Date.now(), source: 'SKILL', text: err.message, level: 'warn' });
           });
           dlg?.close();
           onSendPrompt?.(sk.prompt);
         });
-        const delSkBtn = document.createElement('button');
-        delSkBtn.type = 'button';
-        delSkBtn.className = 'fui-btn';
-        delSkBtn.textContent = t('brain.skill_delete');
-        delSkBtn.addEventListener('click', async () => {
-          delSkBtn.disabled = true;
-          try {
+        return makeRow(
+          `<div class="moss-modal-row__main"><p class="moss-modal-row__text">${esc(sk.name)}</p><span class="moss-modal-row__meta">${esc(sk.description || sk.prompt)}</span></div>`,
+          runBtn,
+          makeActionBtn(t('brain.skill_delete'), async () => {
             await apiJson(`/api/skills/${sk.id}`, { method: 'DELETE' });
             await refresh();
-          } catch (err) {
-            onAddLog?.({ time: Date.now(), source: 'SKILL', text: err.message, level: 'warn' });
-            delSkBtn.disabled = false;
-          }
-        });
-        li.append(runBtn, delSkBtn);
-        return li;
+          }, { logSrc: 'SKILL' }),
+        );
       }));
     }
     if (watchersListEl) {
@@ -715,27 +474,13 @@ export function createBrainDeckController({
       if (!watchers.length) {
         watchersListEl.innerHTML = `<li class="moss-card__meta">—</li>`;
       } else {
-        watchersListEl.replaceChildren(...watchers.slice(0, 8).map(w => {
-          const li = document.createElement('li');
-          li.className = 'moss-modal-row';
-          li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text">${esc(w.name)}</p><span class="moss-modal-row__meta fui-num">${esc(w.file_path)} · /${esc(w.pattern)}/ · HIT ${w.hit_count ?? w.match_count ?? 0}</span></div>`;
-          const del = document.createElement('button');
-          del.type = 'button';
-          del.className = 'fui-btn';
-          del.textContent = '移除';
-          del.addEventListener('click', async () => {
-            del.disabled = true;
-            try {
-              await apiJson(`/api/watchers/${w.id}`, { method: 'DELETE' });
-              await refresh();
-            } catch (err) {
-              onAddLog?.({ time: Date.now(), source: 'WATCH', text: err.message, level: 'warn' });
-              del.disabled = false;
-            }
-          });
-          li.append(del);
-          return li;
-        }));
+        watchersListEl.replaceChildren(...watchers.slice(0, 8).map((w) => makeRow(
+          `<div class="moss-modal-row__main"><p class="moss-modal-row__text">${esc(w.name)}</p><span class="moss-modal-row__meta fui-num">${esc(w.file_path)} · /${esc(w.pattern)}/ · HIT ${w.hit_count ?? w.match_count ?? 0}</span></div>`,
+          makeActionBtn('移除', async () => {
+            await apiJson(`/api/watchers/${w.id}`, { method: 'DELETE' });
+            await refresh();
+          }, { logSrc: 'WATCH' }),
+        )));
       }
     }
     if (routinesListEl) {
@@ -743,42 +488,18 @@ export function createBrainDeckController({
       if (!routines.length) {
         routinesListEl.innerHTML = `<li class="moss-card__meta">—</li>`;
       } else {
-        routinesListEl.replaceChildren(...routines.slice(0, 8).map(rt => {
-          const li = document.createElement('li');
-          li.className = 'moss-modal-row';
-          li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${rt.enabled ? 'ok' : 'idle'}">${esc(rt.action_kind)}</span> ${esc(rt.name)}</p>`
-            + `<span class="moss-modal-row__meta fui-num">${esc(rt.schedule_label || '')}${rt.last_run_at ? ` · LAST ${esc(rt.last_run_at)}` : ''}</span></div>`;
-          const tgl = document.createElement('button');
-          tgl.type = 'button';
-          tgl.className = 'fui-btn';
-          tgl.textContent = rt.enabled ? '暂停' : '启用';
-          tgl.addEventListener('click', async () => {
-            tgl.disabled = true;
-            try {
-              await apiJson(`/api/routines/${rt.id}/toggle`, { method: 'POST', body: JSON.stringify({ enabled: !rt.enabled }) });
-              await refresh();
-            } catch (err) {
-              onAddLog?.({ time: Date.now(), source: 'ROUTINE', text: err.message, level: 'warn' });
-              tgl.disabled = false;
-            }
-          });
-          const del = document.createElement('button');
-          del.type = 'button';
-          del.className = 'fui-btn';
-          del.textContent = '删除';
-          del.addEventListener('click', async () => {
-            del.disabled = true;
-            try {
-              await apiJson(`/api/routines/${encodeURIComponent(rt.id)}`, { method: 'DELETE' });
-              await refresh();
-            } catch (err) {
-              onAddLog?.({ time: Date.now(), source: 'ROUTINE', text: err.message, level: 'warn' });
-              del.disabled = false;
-            }
-          });
-          li.append(tgl, del);
-          return li;
-        }));
+        routinesListEl.replaceChildren(...routines.slice(0, 8).map((rt) => makeRow(
+          `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${rt.enabled ? 'ok' : 'idle'}">${esc(rt.action_kind)}</span> ${esc(rt.name)}</p>`
+            + `<span class="moss-modal-row__meta fui-num">${esc(rt.schedule_label || '')}${rt.last_run_at ? ` · LAST ${esc(rt.last_run_at)}` : ''}</span></div>`,
+          makeActionBtn(rt.enabled ? '暂停' : '启用', async () => {
+            await apiJson(`/api/routines/${rt.id}/toggle`, { method: 'POST', body: JSON.stringify({ enabled: !rt.enabled }) });
+            await refresh();
+          }, { logSrc: 'ROUTINE' }),
+          makeActionBtn('删除', async () => {
+            await apiJson(`/api/routines/${encodeURIComponent(rt.id)}`, { method: 'DELETE' });
+            await refresh();
+          }, { logSrc: 'ROUTINE' }),
+        )));
       }
     }
 
@@ -803,13 +524,10 @@ export function createBrainDeckController({
       if (!acts.length) {
         iotActionsEl.innerHTML = `<li class="moss-card__meta">—</li>`;
       } else {
-        iotActionsEl.replaceChildren(...acts.slice(0, 5).map(a => {
-          const li = document.createElement('li');
-          li.className = 'moss-modal-row';
-          li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${a.ok ? 'ok' : 'warn'}">${esc(a.action)}</span> ${esc(a.target)}</p>`
-            + `<span class="moss-modal-row__meta fui-num">${esc(a.detail || '')} · ${esc(a.created_at || '')}</span></div>`;
-          return li;
-        }));
+        iotActionsEl.replaceChildren(...acts.slice(0, 5).map((a) => makeRow(
+          `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${a.ok ? 'ok' : 'warn'}">${esc(a.action)}</span> ${esc(a.target)}</p>`
+            + `<span class="moss-modal-row__meta fui-num">${esc(a.detail || '')} · ${esc(a.created_at || '')}</span></div>`,
+        )));
       }
     }
     if (mobileLinkEl && data.mobile_url && /^(\/|https?:\/\/)/i.test(String(data.mobile_url)) && !String(data.mobile_url).startsWith('//')) {
@@ -839,31 +557,15 @@ export function createBrainDeckController({
     try {
       const res = await apiJson('/api/ha/entities');
       const items = res.entities || [];
-      haDevicesEl.replaceChildren(...items.slice(0, 10).map(e => {
-        const li = document.createElement('li');
-        li.className = 'moss-modal-row';
+      haDevicesEl.replaceChildren(...items.slice(0, 10).map((e) => {
         const domain = e.entity_id.split('.')[0];
-        li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text">${esc(e.friendly_name)} <span class="fui-num">(${esc(e.entity_id)})</span></p>`
+        const html = `<div class="moss-modal-row__main"><p class="moss-modal-row__text">${esc(e.friendly_name)} <span class="fui-num">(${esc(e.entity_id)})</span></p>`
           + `<span class="moss-modal-row__meta fui-num">${esc(res.mode.toUpperCase())} · STATE: ${esc(e.state)}</span></div>`;
-        if (['light', 'switch', 'fan'].includes(domain)) {
-          const tgl = document.createElement('button');
-          tgl.type = 'button';
-          tgl.className = 'fui-btn';
-          tgl.textContent = t('brain.ha_toggle');
-          tgl.addEventListener('click', async () => {
-            try {
-              await apiJson('/api/ha/service', {
-                method: 'POST',
-                body: JSON.stringify({ entity_id: e.entity_id, service: 'toggle' }),
-              });
-              await refreshHaDevices();
-            } catch (err) {
-              if (haMsgEl) haMsgEl.textContent = err.message;
-            }
-          });
-          li.append(tgl);
-        }
-        return li;
+        if (!['light', 'switch', 'fan'].includes(domain)) return makeRow(html);
+        return makeRow(html, makeActionBtn(t('brain.ha_toggle'), async () => {
+          await apiJson('/api/ha/service', { method: 'POST', body: JSON.stringify({ entity_id: e.entity_id, service: 'toggle' }) });
+          await refreshHaDevices();
+        }, { onErr: (err) => { if (haMsgEl) haMsgEl.textContent = err.message; }, reenableOnSuccess: true }));
       }));
     } catch (err) {
       haDevicesEl.innerHTML = `<li class="moss-card__meta">${esc(err.message)}</li>`;
@@ -888,46 +590,24 @@ export function createBrainDeckController({
         return;
       }
       mcpListEl.replaceChildren(...items.map((srv) => {
-        const li = document.createElement('li');
-        li.className = 'moss-modal-row';
         const ep = srv.transport === 'streamable_http' ? (srv.url || '') : `${srv.command || ''} ${Array.isArray(srv.args) ? srv.args.join(' ') : ''}`.trim();
         const tCount = srv.tools && typeof srv.tools === 'object' ? Object.keys(srv.tools).length : 0;
-        li.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="info">${esc(String(srv.transport || 'stdio').toUpperCase())}</span> ${esc(srv.name || '')}</p>`
-          + `<span class="moss-modal-row__meta fui-num">${esc(ep)} · TOOLS ${tCount}</span></div>`;
-        const probeBtn = document.createElement('button');
-        probeBtn.type = 'button';
-        probeBtn.className = 'fui-btn';
-        probeBtn.textContent = t('brain.mcp_probe');
-        probeBtn.addEventListener('click', async () => {
-          probeBtn.disabled = true;
-          try {
+        const onErr = (err) => { if (mcpMsgEl) mcpMsgEl.textContent = err.message; };
+        return makeRow(
+          `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="info">${esc(String(srv.transport || 'stdio').toUpperCase())}</span> ${esc(srv.name || '')}</p>`
+            + `<span class="moss-modal-row__meta fui-num">${esc(ep)} · TOOLS ${tCount}</span></div>`,
+          makeActionBtn(t('brain.mcp_probe'), async () => {
             const pRes = await apiJson('/api/mcp/test', { method: 'POST', body: JSON.stringify({ name: srv.name }) });
             const cnt = Array.isArray(pRes.tools) ? pRes.tools.length : 0;
             const sLabel = pRes.server_name || pRes.name || 'MCP';
             if (mcpMsgEl) mcpMsgEl.textContent = pRes.ok ? `${srv.name}: ${sLabel} (${cnt} tools OK)` : (pRes.error || 'Probe failed');
-          } catch (err) {
-            if (mcpMsgEl) mcpMsgEl.textContent = err.message;
-          } finally {
-            probeBtn.disabled = false;
-          }
-        });
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'fui-btn';
-        delBtn.textContent = t('brain.mcp_delete');
-        delBtn.addEventListener('click', async () => {
-          delBtn.disabled = true;
-          try {
+          }, { onErr, reenableOnSuccess: true }),
+          makeActionBtn(t('brain.mcp_delete'), async () => {
             await apiJson(`/api/mcp/servers/${encodeURIComponent(srv.name)}`, { method: 'DELETE' });
             if (mcpMsgEl) mcpMsgEl.textContent = `已删除 MCP 服务 ${srv.name}`;
             await refreshMcpServers();
-          } catch (err) {
-            if (mcpMsgEl) mcpMsgEl.textContent = err.message;
-            delBtn.disabled = false;
-          }
-        });
-        li.append(probeBtn, delBtn);
-        return li;
+          }, { onErr }),
+        );
       }));
     } catch (err) {
       mcpListEl.innerHTML = `<li class="moss-card__meta">${esc(err.message)}</li>`;
@@ -1094,16 +774,13 @@ export function createBrainDeckController({
   pulseAutoQuietEl?.addEventListener('change', savePulseCfg);
   pulseQuietSaveBtn?.addEventListener('click', savePulseCfg);
 
-  sagInvalidateForm?.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  bindSubmit(sagInvalidateForm, async () => {
     const eid = Number.parseInt(sagInvalidateIdEl?.value || '0', 10);
     if (!eid || eid <= 0) {
       if (sagInvalidateMsgEl) sagInvalidateMsgEl.textContent = '请输入合法的事件 ID';
       return;
     }
     const byVal = Number.parseInt(sagInvalidateByEl?.value || '0', 10);
-    const submitBtn = sagInvalidateForm.querySelector('button[type="submit"]');
-    if (submitBtn) submitBtn.disabled = true;
     try {
       const payload = byVal > 0 ? { event_id: eid, invalidated_by_id: byVal } : { event_id: eid };
       await apiJson('/api/sag/invalidate', { method: 'POST', body: JSON.stringify(payload) });
@@ -1129,8 +806,6 @@ export function createBrainDeckController({
       await refresh();
     } catch (err) {
       if (sagInvalidateMsgEl) sagInvalidateMsgEl.textContent = err.message;
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
     }
   });
 
@@ -1163,13 +838,10 @@ export function createBrainDeckController({
     }
   });
 
-  jobForm?.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  bindSubmit(jobForm, async () => {
     const kind = jobKindEl?.value || 'web_research';
     const target = (jobTargetEl?.value || '').trim();
     if (!target) return;
-    const submitBtn = jobForm.querySelector('button[type="submit"]');
-    if (submitBtn) submitBtn.disabled = true;
     try {
       await apiJson('/api/jobs', {
         method: 'POST',
@@ -1184,18 +856,13 @@ export function createBrainDeckController({
       await refresh();
     } catch (err) {
       onAddLog?.({ time: Date.now(), source: 'JOB', text: err.message, level: 'warn' });
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
     }
   });
 
-  skillForm?.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  bindSubmit(skillForm, async () => {
     const name = (skillNameEl?.value || '').trim();
     const prompt = (skillPromptEl?.value || '').trim();
     if (!name || !prompt) return;
-    const submitBtn = skillForm.querySelector('button[type="submit"]');
-    if (submitBtn) submitBtn.disabled = true;
     try {
       await apiJson('/api/skills', { method: 'POST', body: JSON.stringify({ name, prompt }) });
       if (skillNameEl) skillNameEl.value = '';
@@ -1203,19 +870,14 @@ export function createBrainDeckController({
       await refresh();
     } catch (err) {
       onAddLog?.({ time: Date.now(), source: 'SKILL', text: err.message, level: 'warn' });
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
     }
   });
 
-  watcherForm?.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  bindSubmit(watcherForm, async () => {
     const name = (watcherNameEl?.value || '').trim();
     const file_path = (watcherPathEl?.value || '').trim();
     const pattern = (watcherPatternEl?.value || '').trim();
     if (!name || !file_path || !pattern) return;
-    const submitBtn = watcherForm.querySelector('button[type="submit"]');
-    if (submitBtn) submitBtn.disabled = true;
     try {
       await apiJson('/api/watchers', { method: 'POST', body: JSON.stringify({ name, file_path, pattern }) });
       if (watcherNameEl) watcherNameEl.value = '';
@@ -1224,20 +886,15 @@ export function createBrainDeckController({
       await refresh();
     } catch (err) {
       onAddLog?.({ time: Date.now(), source: 'WATCH', text: err.message, level: 'warn' });
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
     }
   });
 
-  routineForm?.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  bindSubmit(routineForm, async () => {
     const name = (routineNameEl?.value || '').trim();
     const schedule = (routineSchedEl?.value || '').trim();
     const action_kind = routineKindEl?.value || 'prompt';
     const payload = (routinePayloadEl?.value || '').trim();
     if (!name || !schedule) return;
-    const submitBtn = routineForm.querySelector('button[type="submit"]');
-    if (submitBtn) submitBtn.disabled = true;
     try {
       await apiJson('/api/routines', { method: 'POST', body: JSON.stringify({ name, schedule, action_kind, payload }) });
       if (routineNameEl) routineNameEl.value = '';
@@ -1246,8 +903,6 @@ export function createBrainDeckController({
       await refresh();
     } catch (err) {
       onAddLog?.({ time: Date.now(), source: 'ROUTINE', text: err.message, level: 'warn' });
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
     }
   });
 

@@ -5,6 +5,7 @@ import { renderSafeMarkdown } from '/js/dialogue.js';
 import { renderGenerativeWidget } from '/js/brain-deck.js';
 import { createWeatherSubmissions, delegatedKindMeta, getDelegatedJob } from '/js/weather-submission.js';
 import { createMobileVoiceBridge } from './mobile/voice-bridge.js';
+import { createMobileTacticalUi } from './mobile/tactical-ui.js';
 
 const feed = document.getElementById('m-feed');
 const form = document.getElementById('m-form');
@@ -347,6 +348,13 @@ const voiceBridge = createMobileVoiceBridge({
   audioEl,
   onSendText: (text) => sendText(text),
   onFlashError: flashLinkError,
+  onAuthRequired: (msg) => openAuthPrompt(msg),
+});
+
+const tacticalUi = createMobileTacticalUi({
+  skillsToggleBtn: document.getElementById('m-skills-toggle'),
+  skillsTray: document.getElementById('m-skills-tray'),
+  onSendText: (text) => sendText(text),
   onAuthRequired: (msg) => openAuthPrompt(msg),
 });
 
@@ -833,7 +841,7 @@ function render(state) {
       byKey.set(`${el.dataset.turnId}:${el.dataset.role}`, el);
     }
   }
-  for (const turn of turns) {
+  for (const [idx, turn] of turns.entries()) {
     const tid = String(turn.id || '');
     const job = getDelegatedJob(turn);
     const jobMeta = job ? delegatedKindMeta(job.kind) : null;
@@ -850,7 +858,7 @@ function render(state) {
       turn.receipt?.filename || '',
       turn.desktop_confirmation?.action || '',
     ].join('^');
-    const sig = `${opTag}|${turn.status || ''}|${jobSig}|${turn.user || ''}|${turn.reply || turn.partial_reply || turn.error || ''}|${turn.reply_ms || ''}|${widgetSig}|${extraSig}`;
+    const sig = `${opTag}|${turn.status || ''}|${jobSig}|${turn.user || ''}|${turn.reply || turn.partial_reply || turn.error || ''}|${turn.reply_ms || ''}|${widgetSig}|${extraSig}|${tacticalUi.buildTurnSig(turn)}`;
     let u = byKey.get(`${tid}:user`);
     let a = byKey.get(`${tid}:assistant`);
     if (!u) {
@@ -939,6 +947,7 @@ function render(state) {
       }
       const bodyEl = a.querySelector('.m-msg__body');
       bodyEl.replaceChildren();
+      tacticalUi.renderToolSteps(bodyEl, turn);
       if (job?.status === 'pending') {
         const p = document.createElement('p');
         p.className = 'm-msg__meta';
@@ -986,6 +995,7 @@ function render(state) {
         const wNode = renderGenerativeWidget(turn.fui_widget);
         if (wNode) bodyEl.append(wNode);
       }
+      tacticalUi.renderMiniTrace(bodyEl, turn);
       a.querySelector('.m-msg__actions')?.remove();
       const actions = document.createElement('div');
       actions.className = 'm-msg__actions';
@@ -1054,6 +1064,7 @@ function render(state) {
       }
       if (actions.children.length) a.append(actions);
     }
+    tacticalUi.syncSuggestions(a, turn, idx === turns.length - 1);
   }
   if (nearBottom) feed.scrollTop = feed.scrollHeight;
   const latest = allTurns.at(-1);
@@ -1242,6 +1253,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', () => {
   voiceBridge.teardown();
+  tacticalUi.teardown();
   clearInterval(mobileSleepTick);
   mobileSleepTick = 0;
   if (mobileLrcAbort) { mobileLrcAbort.abort(); mobileLrcAbort = null; }
@@ -1322,6 +1334,7 @@ function applyRole(info) {
     firstRenderDone = false;
     lastSpokenTurn = '';
     activeAlertId = null;
+    tacticalUi.reset();
     window.dispatchEvent(new CustomEvent('moss-auth-switched'));
     if (alertBanner) alertBanner.hidden = true;
     if (mcpRack) { mcpRack.replaceChildren(); mcpRack.hidden = true; }
@@ -1337,6 +1350,7 @@ function applyRole(info) {
   }
   modelSel.disabled = !isAdminRole;
   modelSel.title = isAdminRole ? '推理模型（管理级权限可切换）' : '仅系统管理员有权切换推理模型';
+  tacticalUi.setRole(isAdminRole);
 }
 
 authChip?.addEventListener('click', () => openAuthPrompt('', { switchMode: true }));

@@ -48,7 +48,10 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   const plateTitle = document.getElementById('plate-title');
   const plateMeta = document.getElementById('plate-meta');
   const plateDataTag = document.getElementById('plate-datatag');
+  const plateDataTextEl = plateDataTag?.querySelector('[data-i18n="plate.datatag"]') || plateDataTag?.firstElementChild || null;
   let plateFlipTimer = 0;
+  let currentLiveOps = null;
+  let lastLiveOpsSig = '';
 
   const orbitCanvas = document.getElementById('stage-orbit');
   const orbitStateEl = document.getElementById('stage-orbit-state');
@@ -336,6 +339,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
         if (plateDataTag) {
           plateDataTag.hidden = currentPhase !== 'thinking';
         }
+        syncThinkingPlateOps();
         if (prevPhase !== currentPhase && !frozen && !reduced.matches) {
           plateEl.removeAttribute('data-flip');
           void plateEl.offsetWidth;
@@ -352,6 +356,68 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     dispatchLensSignal(currentPhase, null);
   }
 
+  function computeOpsSignalLevel() {
+    const ops = currentLiveOps;
+    if (!ops || typeof ops !== 'object') return currentPhase === 'thinking' ? 0.24 : 0;
+    const tools = Array.isArray(ops.active_tools) ? ops.active_tools : [];
+    const delegations = Array.isArray(ops.active_delegations) ? ops.active_delegations : [];
+    const runningCount = tools.filter((item) => item?.status === 'running').length;
+    const hasFailover = Boolean(ops.failover && (ops.failover.to || ops.failover.from));
+    if (runningCount >= 2) return 0.78;
+    if (runningCount === 1) return 0.62;
+    if (hasFailover) return 0.72;
+    if (delegations.length > 0) return Math.min(0.68, 0.28 + delegations.length * 0.12);
+    if (tools.length > 0) return 0.36;
+    return currentPhase === 'thinking' ? 0.24 : 0;
+  }
+
+  function syncThinkingPlateOps() {
+    if (currentPhase !== 'thinking' || !plateEl || plateEl.hidden) return;
+    const ops = currentLiveOps && typeof currentLiveOps === 'object' ? currentLiveOps : null;
+    const tools = Array.isArray(ops?.active_tools) ? ops.active_tools : [];
+    const delegations = Array.isArray(ops?.active_delegations) ? ops.active_delegations : [];
+    const failover = ops?.failover && typeof ops.failover === 'object' && (ops.failover.to || ops.failover.from)
+      ? ops.failover
+      : null;
+    const runningTool = [...tools].reverse().find((item) => item?.status === 'running') || tools.at(-1) || null;
+    if (plateDataTextEl) {
+      if (runningTool && (runningTool.label || runningTool.name)) {
+        plateDataTextEl.textContent = t('stage_ops.plate_tool', { tool: runningTool.label || runningTool.name });
+      } else if (failover?.to) {
+        plateDataTextEl.textContent = t('stage_ops.plate_failover', { to: String(failover.to).toUpperCase() });
+      } else if (delegations.length > 0) {
+        const limit = Number.isFinite(Number(ops?.delegation_limit)) && Number(ops.delegation_limit) > 0
+          ? Math.round(Number(ops.delegation_limit))
+          : 4;
+        plateDataTextEl.textContent = t('stage_ops.plate_delegating', { n: delegations.length, limit });
+      } else {
+        plateDataTextEl.textContent = t('plate.datatag');
+      }
+    }
+    if (plateMeta) {
+      if (failover?.to) {
+        plateMeta.textContent = t('stage_ops.plate_failover_meta', {
+          from: String(failover.from || currentModelLabel).toUpperCase(),
+          to: String(failover.to).toUpperCase(),
+        });
+      } else {
+        plateMeta.textContent = t('plate.thinking_meta', { model: currentModelLabel.toUpperCase() });
+      }
+    }
+  }
+
+  function updateLiveOps(liveOps) {
+    const nextOps = liveOps && typeof liveOps === 'object' ? liveOps : null;
+    const sig = nextOps ? JSON.stringify(nextOps) : '';
+    if (sig === lastLiveOpsSig) return;
+    lastLiveOpsSig = sig;
+    currentLiveOps = nextOps;
+    syncThinkingPlateOps();
+    if (activeBands === silentBands) {
+      dispatchLensSignal(currentPhase, null);
+    }
+  }
+
   function dispatchLensSignal(phase, frame) {
     if (!canvas || canvas.dataset.ready !== 'true') return;
     const bins = frame?.freq || new Uint8Array(0);
@@ -361,15 +427,24 @@ export function createStageController({ onPose, onStatusChange } = {}) {
       for (let i = 0; i < frame.time.length; i++) acc += frame.time[i] * frame.time[i];
       rms = Math.sqrt(acc / frame.time.length);
     }
-    const mapPhase = { standby: 'standby', listening: 'listen', thinking: 'think', speaking: 'speak' }[phase] || 'standby';
+    const opsLevel = frame ? 0 : computeOpsSignalLevel();
+    const hasOpsPulse = !frame && opsLevel > 0;
+    const hasActiveTools = Array.isArray(currentLiveOps?.active_tools)
+      && currentLiveOps.active_tools.some((item) => item?.status === 'running');
+    const basePhase = { standby: 'standby', listening: 'listen', thinking: 'think', speaking: 'speak' }[phase] || 'standby';
+    const mapPhase = basePhase === 'standby' && (hasActiveTools || currentLiveOps?.failover) ? 'think' : basePhase;
+    const effectiveLevel = frame ? Math.min(1, rms * 4.5) : opsLevel;
+    const effectiveDbfs = frame
+      ? 20 * Math.log10(Math.max(0.00001, rms))
+      : (hasOpsPulse ? 20 * Math.log10(Math.max(0.00001, opsLevel * 0.22)) : -100);
     canvas.dispatchEvent(new CustomEvent('moss-signal', {
       detail: {
         phase: mapPhase,
-        source: frame ? (phase === 'listening' ? 'mic' : 'voice') : 'idle',
+        source: frame ? (phase === 'listening' ? 'mic' : 'voice') : (hasOpsPulse ? 'ops' : 'idle'),
         bins,
         sampleRate: frame?.sampleRate || 48000,
-        dbfs: 20 * Math.log10(Math.max(0.00001, rms)),
-        level: Math.min(1, rms * 4.5),
+        dbfs: effectiveDbfs,
+        level: effectiveLevel,
       },
     }));
   }
@@ -600,6 +675,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   return {
     selectCamera,
     updatePhase,
+    updateLiveOps,
     pushAudioFrame,
     attachMediaElement,
     stopMediaTap,

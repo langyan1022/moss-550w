@@ -1,0 +1,396 @@
+/* MOSS 550W v8.3 Neural Stage Telemetry, Live Tool Stepper & Smart Follow-up Chips.
+ *
+ * Strictly obeys Wandering Earth FUI visual discipline:
+ *  - Pure black & surface-step fills via vendor/fui.css tokens only
+ *  - 1px hairlines, 0–2px hard cut corners, zero blur, zero shadow
+ *  - Restrained motion using --fui-dur-* / --fui-ease and allowlisted fui-beat only
+ */
+
+/* ── 1. 3D Stage Live Neural Telemetry & Delegation Radar (#stage-ops-hud) ── */
+.moss-stage-ops {
+  position: absolute;
+  left: 50%;
+  bottom: 64px;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: max-content;
+  max-width: min(560px, calc(100% - 210px));
+  display: grid;
+  gap: var(--fui-space-1);
+  padding: 6px var(--fui-space-2);
+  border: 1px solid var(--fui-line-3);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-hud-plate);
+  pointer-events: auto;
+}
+.moss-stage-ops[hidden] {
+  display: none;
+}
+.moss-stage-ops[data-state="warn"] {
+  border-left-color: var(--fui-warn);
+}
+.moss-stage-ops[data-state="crit"] {
+  border-left-color: var(--fui-crit);
+}
+.moss-stage__canvas-wrap[data-hud-dock="left"] .moss-stage-ops {
+  left: auto;
+  right: 16px;
+  transform: none;
+  max-width: min(360px, 46%);
+}
+.moss-stage__canvas-wrap[data-hud-dock="right"] .moss-stage-ops {
+  left: 16px;
+  right: auto;
+  transform: none;
+  max-width: min(360px, 46%);
+}
+.moss-stage__canvas-wrap[data-hud-dock="expand"] .moss-stage-ops {
+  display: none;
+}
+
+.moss-ops-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--fui-space-2);
+  min-width: 0;
+}
+.moss-ops-row + .moss-ops-row {
+  padding-top: 5px;
+  border-top: 1px solid var(--fui-line-1);
+}
+.moss-ops-kicker {
+  flex: none;
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+}
+
+/* Failover Alert Strip */
+.moss-ops-failover {
+  padding: 2px 4px;
+  border-left: 2px solid var(--fui-warn);
+  background: var(--fui-surface-1);
+}
+.moss-ops-failover__route {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-warn);
+  white-space: nowrap;
+}
+.moss-ops-failover__detail {
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+/* Tool Execution Pipeline Capsules */
+.moss-ops-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fui-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.moss-ops-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--fui-line-2);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text-hi);
+  font-size: var(--fui-text-micro);
+  max-width: 220px;
+}
+.moss-ops-pill[data-state="warn"] {
+  border-color: var(--fui-warn);
+}
+.moss-ops-pill[data-state="ok"] {
+  border-color: var(--fui-ok);
+}
+.moss-ops-pill[data-state="crit"] {
+  border-color: var(--fui-crit);
+}
+.moss-ops-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  background: var(--fui-data);
+}
+.moss-ops-pill[data-state="warn"] .moss-ops-dot {
+  background: var(--fui-warn);
+  animation: fui-beat 1.5s linear infinite;
+}
+.moss-ops-pill[data-state="ok"] .moss-ops-dot {
+  background: var(--fui-ok);
+}
+.moss-ops-pill[data-state="crit"] .moss-ops-dot {
+  background: var(--fui-crit);
+}
+.moss-ops-pill__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-ops-pill__stat {
+  flex: none;
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+}
+.moss-ops-pill[data-state="warn"] .moss-ops-pill__stat {
+  color: var(--fui-warn);
+}
+.moss-ops-pill[data-state="ok"] .moss-ops-pill__stat {
+  color: var(--fui-ok);
+}
+.moss-ops-pill[data-state="crit"] .moss-ops-pill__stat {
+  color: var(--fui-crit);
+}
+
+/* Concurrent Async Delegation Radar */
+.moss-ops-radar {
+  display: grid;
+  gap: var(--fui-space-1);
+}
+.moss-ops-radar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fui-space-2);
+}
+.moss-ops-deleg-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fui-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.moss-ops-deleg {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 2px 5px;
+  border: 1px solid var(--fui-line-2);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  max-width: 250px;
+}
+.moss-ops-deleg[data-state="intel"] {
+  border-color: var(--fui-intel);
+}
+.moss-ops-deleg__label {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--fui-text);
+  font-size: var(--fui-text-micro);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 130px;
+  transition: color var(--fui-dur-fast) var(--fui-ease);
+}
+.moss-ops-deleg__label:hover {
+  color: var(--fui-text-hi);
+}
+.moss-ops-cancel {
+  min-height: 20px;
+  padding: 0 6px;
+  font-size: var(--fui-text-micro);
+  border-color: var(--fui-line-3);
+}
+.moss-ops-cancel:hover:not(:disabled) {
+  border-color: var(--fui-crit);
+  color: var(--fui-crit);
+}
+
+/* ── 2. Dialogue Live Tool Execution Stepper (Thinking State) ── */
+.moss-tool-steps {
+  display: grid;
+  gap: var(--fui-space-1);
+  margin: 4px 0 6px;
+  padding: 6px var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-warn);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-tool-steps__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fui-space-2);
+}
+.moss-tool-steps__title {
+  font-size: var(--fui-text-micro);
+  color: var(--fui-warn);
+  letter-spacing: var(--fui-track-label);
+}
+.moss-tool-steps__list {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.moss-tool-step {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px solid var(--fui-line-1);
+  background: var(--fui-surface-1);
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text);
+}
+.moss-tool-step[data-state="warn"] {
+  border-color: var(--fui-warn);
+  color: var(--fui-text-hi);
+}
+.moss-tool-step[data-state="ok"] {
+  border-color: var(--fui-line-2);
+}
+.moss-tool-step[data-state="crit"] {
+  border-color: var(--fui-crit);
+  color: var(--fui-crit);
+}
+.moss-tool-step__idx {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+}
+.moss-tool-step__dot {
+  width: 6px;
+  height: 6px;
+  background: var(--fui-data);
+}
+.moss-tool-step[data-state="warn"] .moss-tool-step__dot {
+  background: var(--fui-warn);
+  animation: fui-beat 1.5s linear infinite;
+}
+.moss-tool-step[data-state="ok"] .moss-tool-step__dot {
+  background: var(--fui-ok);
+}
+.moss-tool-step[data-state="crit"] .moss-tool-step__dot {
+  background: var(--fui-crit);
+}
+.moss-tool-step__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-tool-step__stat {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  white-space: nowrap;
+}
+.moss-tool-step[data-state="warn"] .moss-tool-step__stat {
+  color: var(--fui-warn);
+}
+.moss-tool-step[data-state="ok"] .moss-tool-step__stat {
+  color: var(--fui-ok);
+}
+.moss-tool-step[data-state="crit"] .moss-tool-step__stat {
+  color: var(--fui-crit);
+}
+
+/* ── 3. Smart Follow-up Suggestion Chips (Latest Completed MOSS Reply) ── */
+.moss-suggestions {
+  display: grid;
+  gap: 5px;
+  margin-top: var(--fui-space-2);
+  padding-top: 6px;
+  border-top: 1px solid var(--fui-line-1);
+}
+.moss-suggestions__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.moss-suggestions__kicker {
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+  letter-spacing: var(--fui-track-label);
+}
+.moss-suggestions__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.moss-suggestion-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 2px 9px;
+  border: 1px solid var(--fui-line-3);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text-hi);
+  font-size: var(--fui-text-micro);
+  line-height: 1.25;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color var(--fui-dur-fast) var(--fui-ease),
+              border-color var(--fui-dur-fast) var(--fui-ease),
+              color var(--fui-dur-fast) var(--fui-ease);
+}
+.moss-suggestion-chip[data-state="ok"] {
+  border-left-color: var(--fui-ok);
+}
+.moss-suggestion-chip[data-state="intel"] {
+  border-left-color: var(--fui-intel);
+}
+.moss-suggestion-chip[data-state="warn"] {
+  border-left-color: var(--fui-warn);
+}
+.moss-suggestion-chip[data-state="info"] {
+  border-left-color: var(--fui-line-hi);
+}
+.moss-suggestion-chip:hover:not(:disabled) {
+  background: var(--fui-surface-2);
+  border-color: var(--fui-act);
+  color: var(--fui-act);
+}
+.moss-suggestion-chip:active:not(:disabled) {
+  background: var(--fui-surface-3);
+}
+.moss-suggestion-chip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.moss-suggestion-chip__arrow {
+  flex: none;
+  color: var(--fui-act);
+  font-family: var(--fui-font-mono);
+}
+.moss-suggestion-chip__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 820px) {
+  .moss-stage-ops {
+    max-width: calc(100% - 28px);
+    bottom: 58px;
+  }
+}
+@media (pointer: coarse) {
+  .moss-ops-cancel,
+  .moss-suggestion-chip {
+    min-height: 38px;
+  }
+}

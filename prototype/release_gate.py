@@ -54,13 +54,15 @@ LEAF_NO_BRAIN_MODULES = (
     "rsi_engine.py",
     "online_music.py",
     "media_chat.py",
+    "turn_suggestions.py",
 )
 
 FILE_LINE_LIMITS = {
-    "core.py": 2300,
+    "core.py": 1900,
     "serve.py": 850,
     "brain/handlers.py": 500,
     "fui/public/js/app.js": 1250,
+    "fui/public/js/brain-deck.js": 1150,
     "fui/public/js/hud-popups.js": 1350,
     "fui/public/js/mobile.js": 1450,
 }
@@ -1101,6 +1103,9 @@ def run_stage_unit():
 
     results["v82b_cognition_and_pulse"] = run_cmd([sys.executable, "verify_v82b_cognition_and_pulse.py"], label="verify_v82b_cognition_and_pulse.py")
     print(f"  [PASS] verify_v82b_cognition_and_pulse ({results['v82b_cognition_and_pulse']['seconds']}s, {results['v82b_cognition_and_pulse']['tail']})")
+
+    results["v83_neural_ux_and_arch"] = run_cmd([sys.executable, "verify_v83_neural_ux_and_arch.py"], label="verify_v83_neural_ux_and_arch.py")
+    print(f"  [PASS] verify_v83_neural_ux_and_arch ({results['v83_neural_ux_and_arch']['seconds']}s, {results['v83_neural_ux_and_arch']['tail']})")
     return results
 
 
