@@ -1,11 +1,13 @@
 /**
  * Native <dialog class="fui-dialog"> Overlay Manager.
- * Handles History, Long-Term Memory, Notes CRUD, Local Status Overview,
- * 3-Day & Hourly Weather Forecast, Jev Native Draft Handoff, Tool Catalog, and Settings.
+ * Delegates History & Session Essence Digest to modals-history.js; handles Long-Term Memory,
+ * Notes CRUD, Local Status Overview, 3-Day & Hourly Weather Forecast, Jev Draft Handoff,
+ * Tool Catalog, and 7-Tab 550W System Settings Console.
  */
 import { escapeHtml } from './hud/utils.js';
 import { fixed, formatClock, getLocale, t, weatherCondition } from './i18n.js';
 import { rankMicDevices } from './mic-selector.js';
+import { createHistoryModalController } from './modals-history.js';
 import { safeCopyText, safeUuid } from './safe-web.js';
 
 const TOOL_PROMPTS = [
@@ -23,6 +25,29 @@ const TOOL_PROMPTS = [
   { key: '朗诵王之涣的《登鹳雀楼》', labelZh: '550W 原声朗诵诗词', labelEn: 'Recite classical poetry' },
 ];
 
+function mkBtn(text, className, onClick) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = className;
+  btn.textContent = text;
+  if (onClick) btn.addEventListener('click', onClick);
+  return btn;
+}
+
+function bindRadioGroup(container, attr, onSelect) {
+  if (!container) return;
+  for (const btn of container.querySelectorAll(`[data-${attr}]`)) {
+    btn.addEventListener('click', () => onSelect(btn.getAttribute(`data-${attr}`)));
+  }
+}
+
+function syncRadioGroup(container, attr, currentVal) {
+  if (!container) return;
+  for (const btn of container.querySelectorAll(`[data-${attr}]`)) {
+    btn.setAttribute('aria-checked', String(btn.getAttribute(`data-${attr}`) === currentVal));
+  }
+}
+
 export function createModalsController({
   api,
   voice,
@@ -34,7 +59,7 @@ export function createModalsController({
   onSelectModel,
   onSelectPersonality,
 }) {
-  const localized = (zh, en) => getLocale().startsWith('zh') ? zh : en;
+  const localized = (zh, en) => (getLocale().startsWith('zh') ? zh : en);
   const closeDialog = (dlg) => {
     if (!dlg || !dlg.open || dlg.dataset.leaving || dlg.dataset.required === 'true') return;
     dlg.dataset.leaving = 'true';
@@ -61,345 +86,20 @@ export function createModalsController({
     }
   }, true);
 
-  /* ── History Dialog (Session Switcher + Full-Text Search + 1-Click Markdown Export) ── */
-  const historyDlg = document.getElementById('dlg-history');
-  const historyList = document.getElementById('history-list');
-  const historySearchForm = document.getElementById('history-search-form');
-  const historySearchInput = document.getElementById('history-search-input');
-  const historySearchClear = document.getElementById('history-search-clear');
-  const historySearchStatus = document.getElementById('history-search-status');
-  let historySearchTimer = 0;
-  let historySearchSeq = 0;
-  let pinnedChatIds = new Set();
-  let pinnedChatsLoaded = false;
-  let pinnedFetchSeq = 0;
-  let renamingChatId = null;
-  const localChatTitles = new Map();
-
-  function setHistoryStatus(msg = '') {
-    if (!historySearchStatus) return;
-    historySearchStatus.hidden = !msg;
-    historySearchStatus.textContent = msg;
-  }
-
-  async function loadPinnedChats({ force = false } = {}) {
-    if (api.getMode() !== 'live') return;
-    if (!force && pinnedChatsLoaded) return;
-    const seq = ++pinnedFetchSeq;
-    try {
-      const resp = await fetch('/api/chats/pins', { cache: 'no-store' });
-      if (!resp.ok || seq !== pinnedFetchSeq) return;
-      const data = await resp.json().catch(() => ({}));
-      if (seq !== pinnedFetchSeq) return;
-      pinnedChatIds = new Set(Array.isArray(data?.pinned_ids) ? data.pinned_ids.map(String) : []);
-      pinnedChatsLoaded = true;
-      if (!historySearchInput?.value?.trim()) renderHistoryChats(api.getState());
-    } catch { /* ignore transient pin fetch errors */ }
-  }
-
-  async function togglePinChat(chatId, nextPinned) {
-    if (!chatId) return;
-    if (api.getMode() !== 'live') {
-      if (nextPinned) pinnedChatIds.add(chatId);
-      else pinnedChatIds.delete(chatId);
-      renderHistoryChats(api.getState());
-      return;
-    }
-    try {
-      const resp = await fetch(`/api/chats/${encodeURIComponent(chatId)}/pin`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pinned: Boolean(nextPinned) }),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-      if (Array.isArray(data.pinned_ids)) {
-        pinnedChatIds = new Set(data.pinned_ids.map(String));
-      } else if (data.pinned) {
-        pinnedChatIds.add(chatId);
-      } else {
-        pinnedChatIds.delete(chatId);
-      }
-      pinnedChatsLoaded = true;
-      setHistoryStatus('');
-      renderHistoryChats(api.getState());
-    } catch (err) {
-      setHistoryStatus(err?.message || t('modal.history_pin_err'));
-    }
-  }
-
-  async function submitChatRename(chatId, rawTitle) {
-    const clean = String(rawTitle || '').replace(/[\r\n]+/g, ' ').trim();
-    if (!clean || clean.length > 60) {
-      setHistoryStatus(t('modal.history_rename_err'));
-      return false;
-    }
-    if (api.getMode() !== 'live') {
-      localChatTitles.set(chatId, clean);
-      renamingChatId = null;
-      setHistoryStatus('');
-      renderHistoryChats(api.getState());
-      return true;
-    }
-    try {
-      const resp = await fetch(`/api/chats/${encodeURIComponent(chatId)}/rename`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: clean }),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-      const finalTitle = String(data.title || clean);
-      localChatTitles.set(chatId, finalTitle);
-      const curState = api.getState();
-      const target = (curState?.chats || []).find((c) => c.id === chatId);
-      if (target) target.title = finalTitle;
-      renamingChatId = null;
-      setHistoryStatus('');
-      renderHistoryChats(curState);
-      return true;
-    } catch (err) {
-      setHistoryStatus(err?.message || t('modal.history_rename_err'));
-      return false;
-    }
-  }
-
-  function renderHistoryChats(state) {
-    if (!historyList) return;
-    if (!renamingChatId) setHistoryStatus('');
-    const rawChats = [...(state?.chats || [])];
-    historyList.replaceChildren();
-    if (!rawChats.length) {
-      historyList.innerHTML = `<li class="moss-modal-row"><span class="moss-modal-row__meta">${escapeHtml(t('modal.history_empty'))}</span></li>`;
-      return;
-    }
-    const isPinned = (c) => pinnedChatIds.has(c.id) || Boolean(c.pinned);
-    const chats = rawChats
-      .map((chat, idx) => ({ chat, idx, pinned: isPinned(chat) }))
-      .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (a.idx - b.idx));
-    const isLive = api.getMode() === 'live';
-    for (const { chat, pinned } of chats) {
-      const li = document.createElement('li');
-      li.className = 'moss-modal-row moss-history-row';
-      li.dataset.chatId = chat.id;
-      li.dataset.pinned = String(pinned);
-      const isCurrent = chat.id === state.chat_id;
-      const displayTitle = localChatTitles.get(chat.id) || chat.title || chat.id;
-
-      if (renamingChatId === chat.id) {
-        const form = document.createElement('form');
-        form.className = 'moss-history-rename-form';
-        const inp = document.createElement('input');
-        inp.type = 'text';
-        inp.className = 'fui-dialog__input moss-history-rename-input';
-        inp.maxLength = 60;
-        inp.required = true;
-        inp.value = displayTitle;
-        inp.placeholder = t('modal.history_rename_ph');
-        inp.setAttribute('aria-label', t('modal.history_rename'));
-        const saveBtn = document.createElement('button');
-        saveBtn.type = 'submit';
-        saveBtn.className = 'fui-btn fui-btn--primary moss-history-row__op';
-        saveBtn.textContent = t('modal.save');
-        const cancelBtn = document.createElement('button');
-        cancelBtn.type = 'button';
-        cancelBtn.className = 'fui-btn moss-history-row__op';
-        cancelBtn.textContent = t('modal.cancel');
-        cancelBtn.addEventListener('click', () => {
-          renamingChatId = null;
-          setHistoryStatus('');
-          renderHistoryChats(api.getState());
-        });
-        inp.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Escape') {
-            ev.preventDefault();
-            ev.stopPropagation();
-            renamingChatId = null;
-            setHistoryStatus('');
-            renderHistoryChats(api.getState());
-          }
-        });
-        form.addEventListener('submit', async (ev) => {
-          ev.preventDefault();
-          saveBtn.disabled = true;
-          const ok = await submitChatRename(chat.id, inp.value);
-          if (!ok && saveBtn.isConnected) saveBtn.disabled = false;
-        });
-        form.append(inp, saveBtn, cancelBtn);
-        li.append(form);
-        historyList.append(li);
-        setTimeout(() => { if (inp.isConnected) { inp.focus(); inp.select(); } }, 0);
-        continue;
-      }
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'fui-btn moss-history-row__main';
-      btn.setAttribute('aria-pressed', String(isCurrent));
-      const pinStar = pinned
-        ? `<span class="moss-history-pin-mark" aria-label="${escapeHtml(t('modal.history_pinned'))}">★</span>`
-        : '';
-      btn.innerHTML = `<span class="moss-history-row__title">${pinStar}<span>${escapeHtml(displayTitle)}</span></span>`
-        + `${isCurrent ? `<span class="fui-badge" data-state="ok">${escapeHtml(t('modal.current'))}</span>` : ''}`;
-      btn.addEventListener('click', async () => {
-        if (!isCurrent) await api.postAction('switch-chat', { id: chat.id }).catch(() => {});
-        closeDialog(historyDlg);
-      });
-      li.append(btn);
-
-      const ops = document.createElement('div');
-      ops.className = 'moss-history-row__ops';
-
-      const pinBtn = document.createElement('button');
-      pinBtn.type = 'button';
-      pinBtn.className = 'fui-btn moss-history-row__op moss-history-pin-btn';
-      pinBtn.dataset.pinChat = chat.id;
-      pinBtn.setAttribute('aria-pressed', String(pinned));
-      if (pinned) pinBtn.dataset.state = 'warn';
-      const pinLabel = t(pinned ? 'modal.history_unpin' : 'modal.history_pin');
-      pinBtn.title = pinLabel;
-      pinBtn.setAttribute('aria-label', pinLabel);
-      pinBtn.textContent = pinned ? '★' : '☆';
-      pinBtn.addEventListener('click', async () => {
-        pinBtn.disabled = true;
-        await togglePinChat(chat.id, !pinned);
-        if (pinBtn.isConnected) pinBtn.disabled = false;
-      });
-      ops.append(pinBtn);
-
-      const renBtn = document.createElement('button');
-      renBtn.type = 'button';
-      renBtn.className = 'fui-btn moss-history-row__op';
-      renBtn.dataset.renameChat = chat.id;
-      renBtn.textContent = t('modal.history_rename');
-      renBtn.addEventListener('click', () => {
-        renamingChatId = chat.id;
-        renderHistoryChats(api.getState());
-      });
-      ops.append(renBtn);
-
-      if (isLive) {
-        const exp = document.createElement('a');
-        exp.className = 'fui-btn moss-history-row__exp';
-        exp.href = `/api/chats/${encodeURIComponent(chat.id)}/export`;
-        exp.download = `moss-chat-${chat.id.slice(0, 12)}.md`;
-        exp.textContent = t('modal.history_export');
-        exp.dataset.exportChat = chat.id;
-        ops.append(exp);
-      }
-      li.append(ops);
-      historyList.append(li);
-    }
-  }
-
-  async function runHistorySearch(rawQuery) {
-    const seq = ++historySearchSeq;
-    const q = String(rawQuery || '').trim();
-    if (historySearchClear) historySearchClear.hidden = !q;
-    if (!q) {
-      renderHistoryChats(api.getState());
-      return;
-    }
-    if (api.getMode() !== 'live') {
-      const state = api.getState();
-      const filtered = (state?.chats || []).filter((c) => `${c.title || ''} ${c.id}`.toLowerCase().includes(q.toLowerCase()));
-      renderHistoryChats({ ...state, chats: filtered });
-      return;
-    }
-    try {
-      const resp = await fetch(`/api/chats/search?q=${encodeURIComponent(q)}`, { cache: 'no-store' });
-      if (!resp.ok || seq !== historySearchSeq) return;
-      const data = await resp.json();
-      if (seq !== historySearchSeq) return;
-      if (Array.isArray(data.pinned_ids)) {
-        pinnedChatIds = new Set(data.pinned_ids.map(String));
-        pinnedChatsLoaded = true;
-      }
-      const hits = data.hits || [];
-      if (historySearchStatus) {
-        historySearchStatus.hidden = false;
-        historySearchStatus.textContent = hits.length
-          ? t('modal.history_hits', { n: hits.length })
-          : t('modal.history_no_match');
-      }
-      historyList.replaceChildren();
-      if (!hits.length) {
-        historyList.innerHTML = `<li class="moss-modal-row"><span class="moss-modal-row__meta">${escapeHtml(t('modal.history_no_match'))}</span></li>`;
-        return;
-      }
-      for (const hit of hits) {
-        const li = document.createElement('li');
-        li.className = 'moss-modal-row moss-history-row';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'fui-btn moss-history-hit';
-        const stamp = hit.created_at ? String(hit.created_at).slice(0, 16).replace('T', ' ') : '';
-        btn.innerHTML = `<div class="moss-modal-row__main"><p class="moss-modal-row__text"></p><span class="moss-modal-row__meta fui-num"></span></div>`;
-        btn.querySelector('.moss-modal-row__text').textContent = hit.snippet || hit.user || '';
-        btn.querySelector('.moss-modal-row__meta').textContent = `${hit.chat_title || hit.chat_id}${stamp ? ` · ${stamp}` : ''}`;
-        btn.addEventListener('click', async () => {
-          const curChat = api.getState()?.chat_id;
-          if (hit.chat_id && hit.chat_id !== curChat) {
-            await api.postAction('switch-chat', { id: hit.chat_id }).catch(() => {});
-          }
-          closeDialog(historyDlg);
-          if (hit.turn_id) setTimeout(() => dialogue.scrollToTurn?.(hit.turn_id), 180);
-        });
-        li.append(btn);
-        if (hit.chat_id) {
-          const exp = document.createElement('a');
-          exp.className = 'fui-btn moss-history-row__exp';
-          exp.href = `/api/chats/${encodeURIComponent(hit.chat_id)}/export`;
-          exp.download = `moss-chat-${hit.chat_id.slice(0, 12)}.md`;
-          exp.textContent = t('modal.history_export');
-          exp.dataset.exportChat = hit.chat_id;
-          li.append(exp);
-        }
-        historyList.append(li);
-      }
-    } catch { /* ignore transient search errors */ }
-  }
-
-  historySearchForm?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    clearTimeout(historySearchTimer);
-    void runHistorySearch(historySearchInput?.value);
-  });
-  historySearchInput?.addEventListener('input', () => {
-    clearTimeout(historySearchTimer);
-    const val = historySearchInput.value;
-    if (historySearchClear) historySearchClear.hidden = !val.trim();
-    historySearchTimer = setTimeout(() => void runHistorySearch(val), 220);
-  });
-  historySearchClear?.addEventListener('click', () => {
-    ++historySearchSeq;
-    clearTimeout(historySearchTimer);
-    if (historySearchInput) historySearchInput.value = '';
-    if (historySearchClear) historySearchClear.hidden = true;
-    renderHistoryChats(api.getState());
-  });
-
-  function renderHistory(state) {
-    if (historySearchInput?.value?.trim() || renamingChatId) return;
-    renderHistoryChats(state);
-  }
-
-  historyDlg?.addEventListener('close', () => {
-    renamingChatId = null;
-  });
-
-  window.addEventListener('moss-auth-switched', () => {
-    ++historySearchSeq;
-    ++pinnedFetchSeq;
-    clearTimeout(historySearchTimer);
-    pinnedChatIds.clear();
-    pinnedChatsLoaded = false;
-    renamingChatId = null;
-    localChatTitles.clear();
-    if (historySearchInput) historySearchInput.value = '';
-    if (historySearchClear) historySearchClear.hidden = true;
-    if (historySearchStatus) { historySearchStatus.hidden = true; historySearchStatus.textContent = ''; }
-    renderHistoryChats(api.getState());
+  /* ── History Dialog (Delegated to modals-history.js) ── */
+  const historyModal = createHistoryModalController({
+    els: {
+      historyDlg: document.getElementById('dlg-history'),
+      historyList: document.getElementById('history-list'),
+      historySearchForm: document.getElementById('history-search-form'),
+      historySearchInput: document.getElementById('history-search-input'),
+      historySearchClear: document.getElementById('history-search-clear'),
+      historySearchStatus: document.getElementById('history-search-status'),
+    },
+    api,
+    dialogue,
+    closeDialog,
+    isVisitor: () => document.body?.dataset?.authRole === 'C',
   });
 
   /* ── Memory Dialog ── */
@@ -409,11 +109,16 @@ export function createModalsController({
   const memoryInput = document.getElementById('memory-input');
   const memoryBackend = document.getElementById('memory-backend');
 
+  function reportInputError(input, msg) {
+    if (!input) return;
+    input.setCustomValidity(msg);
+    input.reportValidity();
+    input.setCustomValidity('');
+  }
+
   function renderMemories(state) {
     if (!memoryList) return;
-    if (memoryBackend) {
-      memoryBackend.textContent = `BACKEND · ${(state?.memory_backend || 'sqlite').toUpperCase()}`;
-    }
+    if (memoryBackend) memoryBackend.textContent = `BACKEND · ${(state?.memory_backend || 'sqlite').toUpperCase()}`;
     const items = state?.memories || [];
     memoryList.replaceChildren();
     if (!items.length) {
@@ -430,21 +135,13 @@ export function createModalsController({
       const date = parsedTs && !Number.isNaN(parsedTs.getTime()) ? parsedTs.toISOString().slice(0, 10) : '';
       main.innerHTML = `<p class="moss-modal-row__text"></p><span class="moss-modal-row__meta fui-num">${escapeHtml((m.source || 'memory').toUpperCase())}${date ? ` · ${date}` : ''}</span>`;
       main.querySelector('.moss-modal-row__text').textContent = m.text;
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'fui-btn fui-btn--danger';
-      del.textContent = t('modal.delete');
-      del.addEventListener('click', async () => {
+      const del = mkBtn(t('modal.delete'), 'fui-btn fui-btn--danger', async () => {
         del.disabled = true;
         try {
           await api.postAction('forget', { id: m.id });
         } catch (err) {
           del.disabled = false;
-          if (memoryInput) {
-            memoryInput.setCustomValidity(err.message);
-            memoryInput.reportValidity();
-            memoryInput.setCustomValidity('');
-          }
+          reportInputError(memoryInput, err.message);
         }
       });
       li.append(main, del);
@@ -458,11 +155,7 @@ export function createModalsController({
     try {
       await api.postAction('remember', { text: draft.trim() });
       if (memoryInput.value === draft) memoryInput.value = '';
-    } catch (error) {
-      memoryInput.setCustomValidity(error.message);
-      memoryInput.reportValidity();
-      memoryInput.setCustomValidity('');
-    }
+    } catch (error) { reportInputError(memoryInput, error.message); }
   });
 
   /* ── Notes Dialog ── */
@@ -484,6 +177,13 @@ export function createModalsController({
     if (notesBody) notesBody.value = note?.text || '';
     if (notesLabel) notesLabel.textContent = note ? t('modal.notes_edit', { id: note.id }) : t('modal.notes_new');
     if (notesCancelEdit) notesCancelEdit.hidden = !note;
+  }
+
+  async function mutateNote(note, action) {
+    try {
+      await api.saveNote({ note, action });
+      await loadNotes();
+    } catch (error) { if (notesStatus) notesStatus.textContent = error.message; }
   }
 
   async function loadNotes() {
@@ -510,34 +210,12 @@ export function createModalsController({
         const btns = document.createElement('div');
         btns.className = 'moss-row moss-row--tight';
         if (note.archived) {
-          const restore = document.createElement('button');
-          restore.type = 'button';
-          restore.className = 'fui-btn';
-          restore.textContent = t('modal.restore');
-          restore.addEventListener('click', async () => {
-            try {
-              await api.saveNote({ note, action: 'restore' });
-              await loadNotes();
-            } catch (error) { if (notesStatus) notesStatus.textContent = error.message; }
-          });
-          btns.append(restore);
+          btns.append(mkBtn(t('modal.restore'), 'fui-btn', () => void mutateNote(note, 'restore')));
         } else {
-          const edit = document.createElement('button');
-          edit.type = 'button';
-          edit.className = 'fui-btn';
-          edit.textContent = t('modal.edit');
-          edit.addEventListener('click', () => { setEditingNote(note); notesBody?.focus(); });
-          const arch = document.createElement('button');
-          arch.type = 'button';
-          arch.className = 'fui-btn';
-          arch.textContent = t('modal.archive');
-          arch.addEventListener('click', async () => {
-            try {
-              await api.saveNote({ note, action: 'archive' });
-              await loadNotes();
-            } catch (error) { if (notesStatus) notesStatus.textContent = error.message; }
-          });
-          btns.append(edit, arch);
+          btns.append(
+            mkBtn(t('modal.edit'), 'fui-btn', () => { setEditingNote(note); notesBody?.focus(); }),
+            mkBtn(t('modal.archive'), 'fui-btn', () => void mutateNote(note, 'archive')),
+          );
         }
         li.append(main, btns);
         notesList.append(li);
@@ -557,13 +235,11 @@ export function createModalsController({
       await api.saveNote({ note: editing, action: 'edit', text: draft.trim() });
       if (editingNote === editing && notesBody.value === draft) setEditingNote(null);
       await loadNotes();
-    } catch (err) {
-      if (notesStatus) notesStatus.textContent = err.message;
-    }
+    } catch (err) { if (notesStatus) notesStatus.textContent = err.message; }
   });
   notesCancelEdit?.addEventListener('click', () => setEditingNote(null));
-  notesFilterForm?.addEventListener('submit', (e) => { e.preventDefault(); loadNotes(); });
-  notesArchiveToggle?.addEventListener('change', () => loadNotes());
+  notesFilterForm?.addEventListener('submit', (e) => { e.preventDefault(); void loadNotes(); });
+  notesArchiveToggle?.addEventListener('change', () => void loadNotes());
 
   /* ── Local Status Overview Dialog ── */
   const statusDlg = document.getElementById('dlg-status');
@@ -579,13 +255,10 @@ export function createModalsController({
     } else {
       const dev = telemetry.getDevice();
       const GIB = 1024 ** 3;
-      const reading = (value, suffix, digits = 0) => Number.isFinite(value)
-        ? fixed(value, digits) + suffix
-        : '—';
-      const cpuTemperature = reading(dev?.cpu?.temperature_c, ' °C', 1);
+      const reading = (val, suffix, digits = 0) => (Number.isFinite(val) ? fixed(val, digits) + suffix : '—');
       const rows = [
         [t('hw.cpu'), reading(dev?.cpu_percent, ' %')],
-        [t('hw.cpu_temperature'), [cpuTemperature, dev?.cpu?.source].filter(Boolean).join(' · ')],
+        [t('hw.cpu_temperature'), [reading(dev?.cpu?.temperature_c, ' °C', 1), dev?.cpu?.source].filter(Boolean).join(' · ')],
         [t('hw.gpu'), [dev?.gpu?.name, reading(dev?.gpu?.percent, ' %')].filter(Boolean).join(' · ')],
         [t('hw.gpu_temperature'), reading(dev?.gpu?.temperature_c, ' °C', 1)],
         [t('hw.ram'), dev?.memory ? `${fixed(dev.memory.available / GIB, 1)} / ${fixed(dev.memory.total / GIB, 1)} GiB` : '—'],
@@ -606,6 +279,20 @@ export function createModalsController({
   const weatherDlg = document.getElementById('dlg-weather');
   const weatherTitle = document.getElementById('dlg-weather-title');
   const weatherBody = document.getElementById('dlg-weather-body');
+
+  function renderWeatherTable(titleKey, firstColKey, rows) {
+    return `<div class="fui-divider" role="separator"><span>${escapeHtml(t(titleKey))}</span></div>
+      <div class="fui-table-wrap"><table class="fui-table fui-table--compact">
+        <thead><tr><th>${escapeHtml(t(firstColKey))}</th><th>${escapeHtml(t('modal.weather_cond'))}</th><th>${escapeHtml(t('modal.weather_temp'))}</th><th>${escapeHtml(t('modal.weather_precip'))}</th></tr></thead>
+        <tbody>${rows.map(([c1, cond, temp, precip]) => `<tr>
+          <td class="fui-num">${escapeHtml(c1)}</td>
+          <td class="fui-table__text">${escapeHtml(cond)}</td>
+          <td class="fui-num">${escapeHtml(temp)}</td>
+          <td class="fui-num">${escapeHtml(precip)}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>`;
+  }
+
   function openForecast(data, label = '') {
     if (!weatherDlg || !weatherBody || !data) return;
     if (weatherTitle) weatherTitle.textContent = label ? `${label} · ${t('modal.weather_title')}` : t('modal.weather_title');
@@ -626,29 +313,20 @@ export function createModalsController({
       </dl>`;
 
     if (data.days?.length) {
-      html += `<div class="fui-divider" role="separator"><span>${escapeHtml(t('modal.weather_daily'))}</span></div>
-        <div class="fui-table-wrap"><table class="fui-table fui-table--compact">
-          <thead><tr><th>${escapeHtml(t('modal.weather_date'))}</th><th>${escapeHtml(t('modal.weather_cond'))}</th><th>${escapeHtml(t('modal.weather_temp'))}</th><th>${escapeHtml(t('modal.weather_precip'))}</th></tr></thead>
-          <tbody>${data.days.map((d) => `<tr>
-            <td class="fui-num">${escapeHtml(d.date)}</td>
-            <td class="fui-table__text">${escapeHtml(weatherCondition(d.code, d.condition))}</td>
-            <td class="fui-num">${fixed(d.temperature_min, 0)}–${fixed(d.temperature_max, 0)} °C</td>
-            <td class="fui-num">${Number.isFinite(d.precipitation_probability) ? `${fixed(d.precipitation_probability, 0)}%` : '—'}</td>
-          </tr>`).join('')}</tbody>
-        </table></div>`;
+      html += renderWeatherTable('modal.weather_daily', 'modal.weather_date', data.days.map((d) => [
+        d.date,
+        weatherCondition(d.code, d.condition),
+        `${fixed(d.temperature_min, 0)}–${fixed(d.temperature_max, 0)} °C`,
+        Number.isFinite(d.precipitation_probability) ? `${fixed(d.precipitation_probability, 0)}%` : '—',
+      ]));
     }
-
     if (data.hourly?.length) {
-      html += `<div class="fui-divider" role="separator"><span>${escapeHtml(t('modal.weather_hourly'))}</span></div>
-        <div class="fui-table-wrap"><table class="fui-table fui-table--compact">
-          <thead><tr><th>${escapeHtml(t('modal.weather_time'))}</th><th>${escapeHtml(t('modal.weather_cond'))}</th><th>${escapeHtml(t('modal.weather_temp'))}</th><th>${escapeHtml(t('modal.weather_precip'))}</th></tr></thead>
-          <tbody>${data.hourly.slice(0, 8).map((h) => `<tr>
-            <td class="fui-num">${escapeHtml((h.time || '').split('T').at(-1) || '—')}</td>
-            <td class="fui-table__text">${escapeHtml(weatherCondition(h.code, h.condition))}</td>
-            <td class="fui-num">${Number.isFinite(h.temperature) ? `${fixed(h.temperature, 1)} °C` : '—'}</td>
-            <td class="fui-num">${Number.isFinite(h.precipitation_probability) ? `${fixed(h.precipitation_probability, 0)}%` : '—'}</td>
-          </tr>`).join('')}</tbody>
-        </table></div>`;
+      html += renderWeatherTable('modal.weather_hourly', 'modal.weather_time', data.hourly.slice(0, 8).map((h) => [
+        (h.time || '').split('T').at(-1) || '—',
+        weatherCondition(h.code, h.condition),
+        Number.isFinite(h.temperature) ? `${fixed(h.temperature, 1)} °C` : '—',
+        Number.isFinite(h.precipitation_probability) ? `${fixed(h.precipitation_probability, 0)}%` : '—',
+      ]));
     }
     html += `<p class="moss-card__meta">${escapeHtml(t('modal.weather_source'))}</p>`;
     weatherBody.innerHTML = html;
@@ -698,21 +376,14 @@ export function createModalsController({
   function renderToolsGrid() {
     if (!toolsGrid) return;
     const isZh = document.documentElement.lang.startsWith('zh');
-    toolsGrid.replaceChildren();
-    for (const item of TOOL_PROMPTS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'fui-btn';
-      btn.textContent = isZh ? item.labelZh : item.labelEn;
-      btn.addEventListener('click', () => {
-        closeDialog(toolsDlg);
-        dialogue.fillComposer(item.key, { submit: false });
-      });
-      toolsGrid.append(btn);
-    }
+    toolsGrid.replaceChildren(...TOOL_PROMPTS.map((item) => mkBtn(
+      isZh ? item.labelZh : item.labelEn,
+      'fui-btn',
+      () => { closeDialog(toolsDlg); dialogue.fillComposer(item.key, { submit: false }); },
+    )));
   }
 
-  /* ── Settings Dialog (5-Tab 550W System Config Console + tactile matrices — zero clunky native <select>) ── */
+  /* ── Settings Dialog (7-Tab 550W System Config Console + tactile matrices) ── */
   const settingsDlg = document.getElementById('dlg-settings');
   const settingsTabs = [...(settingsDlg?.querySelectorAll('[data-set-tab]') || [])];
   const settingsPanes = [...(settingsDlg?.querySelectorAll('[data-set-pane]') || [])];
@@ -725,34 +396,22 @@ export function createModalsController({
     const targetId = blocked ? 'model' : tabId;
     const valid = settingsPanes.some((p) => p.dataset.setPane === targetId) ? targetId : 'model';
     activeSettingsTab = valid;
-    for (const btn of settingsTabs) {
-      btn.setAttribute('aria-selected', String(btn.dataset.setTab === valid));
-    }
-    for (const pane of settingsPanes) {
-      pane.hidden = pane.dataset.setPane !== valid;
-    }
+    for (const btn of settingsTabs) btn.setAttribute('aria-selected', String(btn.dataset.setTab === valid));
+    for (const pane of settingsPanes) pane.hidden = pane.dataset.setPane !== valid;
     window.dispatchEvent(new CustomEvent('moss-settings-tab', { detail: valid }));
   }
-  for (const btn of settingsTabs) {
-    btn.addEventListener('click', () => selectSettingsTab(btn.dataset.setTab));
-  }
+  for (const btn of settingsTabs) btn.addEventListener('click', () => selectSettingsTab(btn.dataset.setTab));
 
-  function syncOledPresetButtons(preset = telemetry.getOledPreset?.() || 'mono-white') {
-    if (!oledGrid) return;
-    for (const btn of oledGrid.querySelectorAll('[data-oled-preset]')) {
-      btn.setAttribute('aria-checked', String(btn.dataset.oledPreset === preset));
-    }
-  }
+  const syncOledPresetButtons = (preset = telemetry.getOledPreset?.() || 'mono-white') => syncRadioGroup(oledGrid, 'oled-preset', preset);
   if (oledGrid) {
-    for (const btn of oledGrid.querySelectorAll('[data-oled-preset]')) {
-      btn.addEventListener('click', () => {
-        telemetry.setOledPreset?.(btn.dataset.oledPreset);
-        syncOledPresetButtons(btn.dataset.oledPreset);
-      });
-    }
+    bindRadioGroup(oledGrid, 'oled-preset', (preset) => {
+      telemetry.setOledPreset?.(preset);
+      syncOledPresetButtons(preset);
+    });
     window.addEventListener('moss-oled-preset', (ev) => syncOledPresetButtons(ev.detail));
     syncOledPresetButtons();
   }
+
   const modelGrid = document.getElementById('set-model-grid');
   const cloudNote = document.getElementById('set-cloud-note');
   const cloudCountCheck = document.getElementById('set-cloud-count');
@@ -814,24 +473,29 @@ export function createModalsController({
     return data;
   }
 
+  async function runSoulAction(btn, task) {
+    if (api.getMode() !== 'live') { showSoulStatus(t('soul.sim_readonly'), true); return; }
+    if (btn) btn.disabled = true;
+    try { await task(); }
+    catch (err) { showSoulStatus(err.message, true); }
+    finally { if (btn) btn.disabled = false; }
+  }
+
   function renderSoulArchive(snap) {
     if (!snap) return;
     lastSoulSnap = snap;
     const st = snap.stats || {};
     if (soulStatsEl) {
       soulStatsEl.textContent = t('soul.stats_line', {
-        p: st.profile_count ?? 0,
-        b: st.active_beliefs ?? 0,
-        c: st.constitution_count ?? 0,
-        m: st.memory_count ?? 0,
+        p: st.profile_count ?? 0, b: st.active_beliefs ?? 0,
+        c: st.constitution_count ?? 0, m: st.memory_count ?? 0,
       });
     }
     if (soulPinnedTitle) {
       soulPinnedTitle.textContent = t('soul.pinned_title', { n: st.memory_count ?? (snap.memories?.length || 0) });
     }
     if (soulBeliefsList) {
-      const beliefs = snap.beliefs || [];
-      soulBeliefsList.replaceChildren(...beliefs.map((b) => {
+      soulBeliefsList.replaceChildren(...(snap.beliefs || []).map((b) => {
         const li = document.createElement('li');
         li.className = 'moss-modal-row';
         const isCore = Boolean(b.pinned) || b.scope === 'constitution';
@@ -842,30 +506,19 @@ export function createModalsController({
           + `<span class="moss-modal-row__meta fui-num">EVIDENCE x${b.evidence_count ?? 1} · CONF ${Number(b.confidence ?? 0.85).toFixed(2)} · ${escapeHtml(String(b.status || 'active').toUpperCase())}</span>`;
         li.append(main);
         if (!isCore) {
-          const toggleBtn = document.createElement('button');
-          toggleBtn.type = 'button';
-          toggleBtn.className = 'fui-btn';
           const nextStatus = b.status === 'active' ? 'retired' : 'active';
-          toggleBtn.textContent = nextStatus === 'retired' ? t('soul.belief_retire') : t('soul.belief_activate');
-          toggleBtn.addEventListener('click', async () => {
-            if (api.getMode() !== 'live') return;
-            try {
-              const res = await soulJson('/api/soul/beliefs', { method: 'POST', body: JSON.stringify({ id: b.id, status: nextStatus }) });
-              renderSoulArchive(res.soul);
-            } catch (err) { showSoulStatus(err.message, true); }
-          });
-          const delBtn = document.createElement('button');
-          delBtn.type = 'button';
-          delBtn.className = 'fui-btn fui-btn--danger';
-          delBtn.textContent = t('modal.delete');
-          delBtn.addEventListener('click', async () => {
-            if (api.getMode() !== 'live') return;
-            try {
-              const res = await soulJson(`/api/soul/beliefs/${b.id}`, { method: 'DELETE' });
-              renderSoulArchive(res.soul);
-            } catch (err) { showSoulStatus(err.message, true); }
-          });
-          li.append(toggleBtn, delBtn);
+          li.append(
+            mkBtn(nextStatus === 'retired' ? t('soul.belief_retire') : t('soul.belief_activate'), 'fui-btn', async () => {
+              if (api.getMode() !== 'live') return;
+              try { renderSoulArchive((await soulJson('/api/soul/beliefs', { method: 'POST', body: JSON.stringify({ id: b.id, status: nextStatus }) })).soul); }
+              catch (err) { showSoulStatus(err.message, true); }
+            }),
+            mkBtn(t('modal.delete'), 'fui-btn fui-btn--danger', async () => {
+              if (api.getMode() !== 'live') return;
+              try { renderSoulArchive((await soulJson(`/api/soul/beliefs/${b.id}`, { method: 'DELETE' })).soul); }
+              catch (err) { showSoulStatus(err.message, true); }
+            }),
+          );
         }
         return li;
       }));
@@ -882,30 +535,19 @@ export function createModalsController({
           main.className = 'moss-modal-row__main';
           main.innerHTML = `<p class="moss-modal-row__text"><span class="fui-badge" data-state="info">${escapeHtml(tr.category)}</span> <strong class="fui-num">${escapeHtml(tr.key)}</strong> · ${escapeHtml(tr.value)}</p>`
             + `<span class="moss-modal-row__meta fui-num">SRC ${escapeHtml(tr.source)} · SAL ${Number(tr.salience ?? 1).toFixed(2)} · HIT ${tr.access_count ?? 0}</span>`;
-          const editBtn = document.createElement('button');
-          editBtn.type = 'button';
-          editBtn.className = 'fui-btn';
-          editBtn.textContent = t('soul.edit');
-          editBtn.addEventListener('click', () => {
-            if (soulTraitCat) soulTraitCat.value = tr.category || 'preference';
-            if (soulTraitKey) soulTraitKey.value = tr.key || '';
-            if (soulTraitVal) {
-              soulTraitVal.value = tr.value || '';
-              soulTraitVal.focus();
-            }
-          });
-          const delBtn = document.createElement('button');
-          delBtn.type = 'button';
-          delBtn.className = 'fui-btn fui-btn--danger';
-          delBtn.textContent = t('modal.delete');
-          delBtn.addEventListener('click', async () => {
-            if (api.getMode() !== 'live') return;
-            try {
-              const res = await soulJson(`/api/soul/profile/${encodeURIComponent(tr.key)}`, { method: 'DELETE' });
-              renderSoulArchive(res.soul);
-            } catch (err) { showSoulStatus(err.message, true); }
-          });
-          li.append(main, editBtn, delBtn);
+          li.append(
+            main,
+            mkBtn(t('soul.edit'), 'fui-btn', () => {
+              if (soulTraitCat) soulTraitCat.value = tr.category || 'preference';
+              if (soulTraitKey) soulTraitKey.value = tr.key || '';
+              if (soulTraitVal) { soulTraitVal.value = tr.value || ''; soulTraitVal.focus(); }
+            }),
+            mkBtn(t('modal.delete'), 'fui-btn fui-btn--danger', async () => {
+              if (api.getMode() !== 'live') return;
+              try { renderSoulArchive((await soulJson(`/api/soul/profile/${encodeURIComponent(tr.key)}`, { method: 'DELETE' })).soul); }
+              catch (err) { showSoulStatus(err.message, true); }
+            }),
+          );
           return li;
         }));
       }
@@ -923,62 +565,42 @@ export function createModalsController({
       });
       return;
     }
-    try {
-      const snap = await soulJson('/api/soul');
-      renderSoulArchive(snap);
-    } catch (err) { showSoulStatus(err.message, true); }
+    try { renderSoulArchive(await soulJson('/api/soul')); }
+    catch (err) { showSoulStatus(err.message, true); }
   }
 
   window.addEventListener('moss-settings-tab', (ev) => {
     if (ev.detail === 'soul') void refreshSoulArchive();
   });
 
-  soulDistillBtn?.addEventListener('click', async () => {
-    if (api.getMode() !== 'live') { showSoulStatus(t('soul.sim_readonly'), true); return; }
-    soulDistillBtn.disabled = true;
-    try {
-      const res = await soulJson('/api/soul/distill', { method: 'POST', body: '{}' });
-      renderSoulArchive(res.soul);
-      const sm = res.consolidation?.world_model?.soul_maintenance || {};
-      showSoulStatus(t('soul.distill_done', {
-        t: sm.traits_updated ?? 0,
-        e: sm.episodes_indexed ?? 0,
-        g: sm.beliefs_graduated ?? 0,
-        o: sm.pruned_orphans ?? 0,
-      }));
-    } catch (err) { showSoulStatus(err.message, true); }
-    finally { soulDistillBtn.disabled = false; }
-  });
+  soulDistillBtn?.addEventListener('click', () => void runSoulAction(soulDistillBtn, async () => {
+    const res = await soulJson('/api/soul/distill', { method: 'POST', body: '{}' });
+    renderSoulArchive(res.soul);
+    const sm = res.consolidation?.world_model?.soul_maintenance || {};
+    showSoulStatus(t('soul.distill_done', {
+      t: sm.traits_updated ?? 0, e: sm.episodes_indexed ?? 0,
+      g: sm.beliefs_graduated ?? 0, o: sm.pruned_orphans ?? 0,
+    }));
+  }));
 
-  soulExportBtn?.addEventListener('click', async () => {
-    if (api.getMode() !== 'live') { showSoulStatus(t('soul.sim_readonly'), true); return; }
-    soulExportBtn.disabled = true;
-    try {
-      const res = await soulJson('/api/soul/export');
-      lastExportBundle = res.combined_markdown || '';
-      if (soulExportPreview) {
-        soulExportPreview.hidden = !lastExportBundle;
-        soulExportPreview.textContent = lastExportBundle;
-      }
-      if (soulCopyBtn) soulCopyBtn.hidden = !lastExportBundle;
-      if (soulDownloadBtn) soulDownloadBtn.hidden = !lastExportBundle;
-      showSoulStatus('');
-    } catch (err) { showSoulStatus(err.message, true); }
-    finally { soulExportBtn.disabled = false; }
-  });
+  soulExportBtn?.addEventListener('click', () => void runSoulAction(soulExportBtn, async () => {
+    const res = await soulJson('/api/soul/export');
+    lastExportBundle = res.combined_markdown || '';
+    if (soulExportPreview) { soulExportPreview.hidden = !lastExportBundle; soulExportPreview.textContent = lastExportBundle; }
+    if (soulCopyBtn) soulCopyBtn.hidden = !lastExportBundle;
+    if (soulDownloadBtn) soulDownloadBtn.hidden = !lastExportBundle;
+    showSoulStatus('');
+  }));
 
   soulCopyBtn?.addEventListener('click', async () => {
-    if (!lastExportBundle) return;
-    if (await safeCopyText(lastExportBundle)) {
-      soulCopyBtn.textContent = t('turn.copied');
-      setTimeout(() => { soulCopyBtn.textContent = t('soul.copy_md'); }, 1400);
-    }
+    if (!lastExportBundle || !(await safeCopyText(lastExportBundle))) return;
+    soulCopyBtn.textContent = t('turn.copied');
+    setTimeout(() => { soulCopyBtn.textContent = t('soul.copy_md'); }, 1400);
   });
 
   soulDownloadBtn?.addEventListener('click', () => {
     if (!lastExportBundle) return;
-    const blob = new Blob([lastExportBundle], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(new Blob([lastExportBundle], { type: 'text/markdown;charset=utf-8' }));
     const a = document.createElement('a');
     a.href = url;
     a.download = `moss-soul-archive-${new Date().toISOString().slice(0, 10)}.md`;
@@ -986,14 +608,11 @@ export function createModalsController({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
-  soulBeliefForm?.addEventListener('submit', async (ev) => {
+  soulBeliefForm?.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    if (api.getMode() !== 'live') { showSoulStatus(t('soul.sim_readonly'), true); return; }
     const stmt = soulBeliefInput?.value?.trim();
     if (!stmt) { showSoulStatus(t('soul.field_required'), true); return; }
-    const submitBtn = soulBeliefForm.querySelector('button[type="submit"]');
-    if (submitBtn) submitBtn.disabled = true;
-    try {
+    void runSoulAction(soulBeliefForm.querySelector('button[type="submit"]'), async () => {
       const res = await soulJson('/api/soul/beliefs', {
         method: 'POST',
         body: JSON.stringify({ scope: soulBeliefScope?.value || 'habit', statement: stmt }),
@@ -1001,19 +620,15 @@ export function createModalsController({
       if (soulBeliefInput) soulBeliefInput.value = '';
       renderSoulArchive(res.soul);
       showSoulStatus('');
-    } catch (err) { showSoulStatus(err.message, true); }
-    finally { if (submitBtn) submitBtn.disabled = false; }
+    });
   });
 
-  soulTraitForm?.addEventListener('submit', async (ev) => {
+  soulTraitForm?.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    if (api.getMode() !== 'live') { showSoulStatus(t('soul.sim_readonly'), true); return; }
     const key = soulTraitKey?.value?.trim();
     const value = soulTraitVal?.value?.trim();
     if (!key || !value) { showSoulStatus(t('soul.field_required'), true); return; }
-    const submitBtn = soulTraitForm.querySelector('button[type="submit"]');
-    if (submitBtn) submitBtn.disabled = true;
-    try {
+    void runSoulAction(soulTraitForm.querySelector('button[type="submit"]'), async () => {
       const res = await soulJson('/api/soul/profile', {
         method: 'POST',
         body: JSON.stringify({ category: soulTraitCat?.value || 'preference', key, value, salience: 1.25 }),
@@ -1022,8 +637,7 @@ export function createModalsController({
       if (soulTraitVal) soulTraitVal.value = '';
       renderSoulArchive(res.soul);
       showSoulStatus('');
-    } catch (err) { showSoulStatus(err.message, true); }
-    finally { if (submitBtn) submitBtn.disabled = false; }
+    });
   });
 
   soulOpenMemoryBtn?.addEventListener('click', () => {
@@ -1032,6 +646,7 @@ export function createModalsController({
     memoryDlg?.showModal();
   });
 
+  /* ── Models & Personalities Matrices ── */
   let lastModelsBody = null;
   let selectingModel = false;
   const modelStatus = document.createElement('p');
@@ -1055,9 +670,8 @@ export function createModalsController({
       btn.setAttribute('role', 'radio');
       btn.setAttribute('aria-checked', String(isSelected));
       btn.disabled = !m.available || selectingModel;
-      btn.innerHTML = `
-        <span class="moss-choice-key__name">${escapeHtml(m.label)}</span>
-        <span class="moss-choice-key__tag fui-num">${m.available ? (isCloud ? 'CLOUD' : 'LOCAL') : 'N/A'}</span>`;
+      btn.innerHTML = `<span class="moss-choice-key__name">${escapeHtml(m.label)}</span>`
+        + `<span class="moss-choice-key__tag fui-num">${m.available ? (isCloud ? 'CLOUD' : 'LOCAL') : 'N/A'}</span>`;
       btn.addEventListener('click', async () => {
         if (isSelected || selectingModel) return;
         selectingModel = true;
@@ -1085,10 +699,7 @@ export function createModalsController({
   let selectingPersonality = false;
   function renderPersonalities(state = null) {
     if (state?.personalities?.length) {
-      lastPersonalityState = {
-        personality_id: state.personality_id || 'partner',
-        personalities: state.personalities,
-      };
+      lastPersonalityState = { personality_id: state.personality_id || 'partner', personalities: state.personalities };
     } else if (state?.personality_id && lastPersonalityState) {
       lastPersonalityState = { ...lastPersonalityState, personality_id: state.personality_id };
     }
@@ -1109,13 +720,11 @@ export function createModalsController({
       const label = isZh ? item.label : (item.label_en || item.label);
       const desc = isZh ? (item.desc || item.description || '') : (item.desc_en || item.description_en || item.desc || item.description || '');
       const sample = isZh ? (item.sample || '') : (item.sample_en || item.sample || '');
-      btn.innerHTML = `
-        <span class="moss-personality-card__head">
-          <span class="moss-personality-card__code fui-num">${escapeHtml(item.code || item.id.toUpperCase())}</span>
-          <strong class="moss-personality-card__title">${escapeHtml(label)}</strong>
-        </span>
-        <span class="moss-personality-card__desc">${escapeHtml(desc)}</span>
-        ${sample ? `<span class="moss-personality-card__sample">${escapeHtml(sample)}</span>` : ''}`;
+      btn.innerHTML = `<span class="moss-personality-card__head">`
+        + `<span class="moss-personality-card__code fui-num">${escapeHtml(item.code || item.id.toUpperCase())}</span>`
+        + `<strong class="moss-personality-card__title">${escapeHtml(label)}</strong></span>`
+        + `<span class="moss-personality-card__desc">${escapeHtml(desc)}</span>`
+        + `${sample ? `<span class="moss-personality-card__sample">${escapeHtml(sample)}</span>` : ''}`;
       btn.addEventListener('click', async () => {
         if (isSelected || selectingPersonality) return;
         selectingPersonality = true;
@@ -1129,9 +738,7 @@ export function createModalsController({
             personality_id: confirmed,
             ...(next?.personalities?.length ? { personalities: next.personalities } : {}),
           };
-          if (personalityStatus) {
-            personalityStatus.textContent = t('set.personality_switched', { label });
-          }
+          if (personalityStatus) personalityStatus.textContent = t('set.personality_switched', { label });
         } catch (error) {
           if (personalityStatus) personalityStatus.textContent = error.message;
         } finally {
@@ -1144,8 +751,8 @@ export function createModalsController({
     }
   }
 
+  /* ── Audio Devices, Voice Toggles & Stage Preferences ── */
   let micPopulateSeq = 0;
-
   async function populateMics() {
     if (!micList) return;
     const seq = ++micPopulateSeq;
@@ -1163,12 +770,7 @@ export function createModalsController({
         if (d.tier === 'dedicated') badges.push(t('set.mic_badge_ext'));
         else if (d.virtual) badges.push(t('set.mic_badge_virtual'));
         if (liveInfo?.deviceId && liveInfo.deviceId === d.deviceId) badges.push(t('set.mic_badge_active'));
-        return {
-          id: d.deviceId,
-          label: d.label || `Mic ${d.deviceId.slice(0, 6)}`,
-          code: `IN-${String(idx + 1).padStart(2, '0')}`,
-          badges,
-        };
+        return { id: d.deviceId, label: d.label || `Mic ${d.deviceId.slice(0, 6)}`, code: `IN-${String(idx + 1).padStart(2, '0')}`, badges };
       }),
     ];
     micList.replaceChildren();
@@ -1183,9 +785,7 @@ export function createModalsController({
         + `<span class="moss-choice-row__label">${escapeHtml(item.label)} ${tagHtml}</span>`;
       btn.addEventListener('click', () => {
         voice.setMicDevice(item.id);
-        for (const sib of micList.querySelectorAll('[role="radio"]')) {
-          sib.setAttribute('aria-checked', String(sib === btn));
-        }
+        for (const sib of micList.querySelectorAll('[role="radio"]')) sib.setAttribute('aria-checked', String(sib === btn));
         void populateMics();
       });
       micList.append(btn);
@@ -1197,17 +797,12 @@ export function createModalsController({
       } else {
         const chosen = devices.find((d) => d.deviceId === activeId);
         const liveMatch = liveInfo?.deviceId === activeId ? liveInfo.label : '';
-        const chosenLabel = chosen?.label || liveMatch || activeId.slice(0, 8);
-        micStatus.textContent = t('set.mic_status_pinned', { label: chosenLabel });
+        micStatus.textContent = t('set.mic_status_pinned', { label: chosen?.label || liveMatch || activeId.slice(0, 8) });
       }
     }
   }
-  navigator.mediaDevices?.addEventListener?.('devicechange', () => {
-    if (settingsDlg?.open) void populateMics();
-  });
-  window.addEventListener('moss-mic-changed', () => {
-    if (settingsDlg?.open) void populateMics();
-  });
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (settingsDlg?.open) void populateMics(); });
+  window.addEventListener('moss-mic-changed', () => { if (settingsDlg?.open) void populateMics(); });
 
   if (cloudCountCheck) {
     cloudCountCheck.checked = dialogue.getShowCloudCounts();
@@ -1219,23 +814,16 @@ export function createModalsController({
       residentCheck.disabled = !voice.getTtsEnabled();
     }
     if (residentStatus && voice.getSessionWarmStatus) {
-      const status = voice.getSessionWarmStatus();
-      residentStatus.value = t(`set.voice_resident_${status}`);
+      residentStatus.value = t(`set.voice_resident_${voice.getSessionWarmStatus()}`);
     }
   }
   if (ttsCheck) {
     ttsCheck.checked = voice.getTtsEnabled();
-    ttsCheck.addEventListener('change', () => {
-      voice.setTtsEnabled(ttsCheck.checked);
-      syncResidentStatus();
-    });
+    ttsCheck.addEventListener('change', () => { voice.setTtsEnabled(ttsCheck.checked); syncResidentStatus(); });
   }
   if (residentCheck && voice.setVoiceResident) {
     residentCheck.checked = voice.getVoiceResident();
-    residentCheck.addEventListener('change', () => {
-      voice.setVoiceResident(residentCheck.checked);
-      syncResidentStatus();
-    });
+    residentCheck.addEventListener('change', () => { voice.setVoiceResident(residentCheck.checked); syncResidentStatus(); });
   }
   window.addEventListener('moss-speech-warm-state', syncResidentStatus);
   syncResidentStatus();
@@ -1243,65 +831,32 @@ export function createModalsController({
   bargeCheck?.addEventListener('change', () => voice.setBargeInEnabled(bargeCheck.checked));
 
   function syncAudioWaveButtons() {
-    const curStage = stage.getAudioStyle?.() || 'spectrum';
-    if (stageAudioGroup) {
-      for (const b of stageAudioGroup.querySelectorAll('[data-stage-audio]')) {
-        b.setAttribute('aria-checked', String(b.dataset.stageAudio === curStage));
-      }
-    }
-    const curCh = telemetry.getChannelAudioStyle?.() || 'bars';
-    if (channelAudioGroup) {
-      for (const b of channelAudioGroup.querySelectorAll('[data-channel-audio]')) {
-        b.setAttribute('aria-checked', String(b.dataset.channelAudio === curCh));
-      }
-    }
+    syncRadioGroup(stageAudioGroup, 'stage-audio', stage.getAudioStyle?.() || 'spectrum');
+    syncRadioGroup(channelAudioGroup, 'channel-audio', telemetry.getChannelAudioStyle?.() || 'bars');
   }
-  if (stageAudioGroup) {
-    for (const btn of stageAudioGroup.querySelectorAll('[data-stage-audio]')) {
-      btn.addEventListener('click', () => {
-        stage.setAudioStyle(btn.dataset.stageAudio);
-        syncAudioWaveButtons();
-      });
-    }
-  }
-  if (channelAudioGroup) {
-    for (const btn of channelAudioGroup.querySelectorAll('[data-channel-audio]')) {
-      btn.addEventListener('click', () => {
-        const next = btn.dataset.channelAudio;
-        telemetry.setChannelAudioStyle?.(next);
-        hudPopups?.setChannelAudioStyle?.(next);
-        syncAudioWaveButtons();
-      });
-    }
-  }
+  bindRadioGroup(stageAudioGroup, 'stage-audio', (next) => { stage.setAudioStyle(next); syncAudioWaveButtons(); });
+  bindRadioGroup(channelAudioGroup, 'channel-audio', (next) => {
+    telemetry.setChannelAudioStyle?.(next);
+    hudPopups?.setChannelAudioStyle?.(next);
+    syncAudioWaveButtons();
+  });
   syncAudioWaveButtons();
   scene3dCheck?.addEventListener('change', () => stage.setSceneEnabled(scene3dCheck.checked));
   simModeCheck?.addEventListener('change', () => api.forceSimulated(simModeCheck.checked));
-  replayBtn?.addEventListener('click', () => {
-    closeDialog(settingsDlg);
-    opening.start(true);
-  });
-  popoutBtn?.addEventListener('click', () => {
-    closeDialog(settingsDlg);
-    telemetry.openStatusPopout();
-  });
+  replayBtn?.addEventListener('click', () => { closeDialog(settingsDlg); opening.start(true); });
+  popoutBtn?.addEventListener('click', () => { closeDialog(settingsDlg); telemetry.openStatusPopout(); });
 
   function open(name, opts = {}) {
-    if (name === 'history') {
-      renamingChatId = null;
-      renderHistory(api.getState());
-      void loadPinnedChats({ force: true });
-      historyDlg?.showModal();
-    }
+    if (name === 'history') { historyModal.open(); }
     else if (name === 'memory') { renderMemories(api.getState()); memoryDlg?.showModal(); }
-    else if (name === 'notes') { if (document.body.dataset.authRole === 'C') return; loadNotes(); notesDlg?.showModal(); }
+    else if (name === 'notes') { if (document.body.dataset.authRole === 'C') return; void loadNotes(); notesDlg?.showModal(); }
     else if (name === 'tools') { renderToolsGrid(); toolsDlg?.showModal(); }
     else if (name === 'settings') {
       const reqTab = opts?.tab || activeSettingsTab;
       const blockedForC = document.body?.dataset?.authRole === 'C' && (reqTab === 'auth' || reqTab === 'soul');
       selectSettingsTab(blockedForC ? 'model' : reqTab);
       syncOledPresetButtons();
-      populateMics();
+      void populateMics();
       syncResidentStatus();
       if (scene3dCheck) scene3dCheck.checked = Boolean(stage.getStatus?.()?.sceneActive);
       if (simModeCheck) simModeCheck.checked = api.getMode() === 'simulated';
@@ -1314,18 +869,16 @@ export function createModalsController({
     lastExportBundle = '';
     soulBeliefsList?.replaceChildren();
     soulProfileList?.replaceChildren();
-    if (soulExportPreview) {
-      soulExportPreview.hidden = true;
-      soulExportPreview.textContent = '';
-    }
+    if (soulExportPreview) { soulExportPreview.hidden = true; soulExportPreview.textContent = ''; }
     notesList?.replaceChildren();
+    historyModal.resetAuthCaches();
   }
 
   return {
     open,
     selectSettingsTab,
     clearAdminCaches,
-    renderHistory,
+    renderHistory: (state) => historyModal.renderHistory(state),
     renderMemories,
     renderModels,
     renderPersonalities,
@@ -1336,7 +889,7 @@ export function createModalsController({
     openForecast,
     openJevHandoff,
     refreshI18n() {
-      renderHistory(api.getState());
+      historyModal.renderHistory(api.getState());
       renderMemories(api.getState());
       renderPersonalities(api.getState());
       renderSoulArchive(lastSoulSnap);

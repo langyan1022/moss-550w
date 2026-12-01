@@ -1,3 +1,517 @@
+/* ── v8.2-A Generic Async Turn Delegation (Desktop + Mobile) ── */
+.moss-comms-panel .fui-chat__item[data-delegated-status="pending"],
+.m-msg[data-delegated-status="pending"] {
+  border-left-color: var(--fui-data);
+}
+.moss-comms-panel .fui-chat__item[data-delegated-late="true"],
+.m-msg[data-delegated-late="true"] {
+  border-left-color: var(--fui-ok);
+}
+.moss-comms-panel .fui-chat__item[data-delegated-status="failed"],
+.m-msg[data-delegated-status="failed"] {
+  border-left-color: var(--fui-crit);
+}
+.m-msg__role {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.m-msg__meta {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--fui-text-dim);
+  line-height: 1.45;
+}
+
+/* ── v8.2-B Acoustic Lexicon & Phonetic Alignment Track (550W FUI) ── */
+.moss-lexicon-head {
+  justify-content: space-between;
+  align-items: center;
+}
+.moss-lex-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  border: 1px solid var(--fui-line-2);
+  background: var(--fui-line-2);
+}
+.moss-lex-stat {
+  display: grid;
+  gap: 2px;
+  padding: var(--fui-space-2);
+  background: var(--fui-void);
+  border-top: 2px solid var(--fui-line-3);
+}
+.moss-lex-stat[data-state="warn"] {
+  border-top-color: var(--fui-warn);
+}
+.moss-lex-stat__lbl {
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+  letter-spacing: var(--fui-track-label);
+  text-transform: uppercase;
+}
+.moss-lex-stat__val {
+  font-size: var(--fui-text-sm);
+  color: var(--fui-text-hi);
+}
+.moss-lex-input {
+  flex: 1 1 200px;
+}
+.moss-lex-samples {
+  flex-wrap: wrap;
+}
+.moss-lex-sample-btn {
+  min-height: 24px;
+  padding: 0 var(--fui-space-2);
+  font-size: var(--fui-text-micro);
+}
+.moss-lex-track {
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  background: var(--fui-void);
+  min-height: 54px;
+}
+.moss-lex-rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fui-space-1);
+  align-items: stretch;
+}
+.moss-lex-cell {
+  display: grid;
+  grid-template-rows: auto auto 1px auto;
+  gap: 2px;
+  min-width: 34px;
+  padding: 4px 6px;
+  border: 1px solid var(--fui-line-1);
+  border-top: 2px solid var(--fui-line-2);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text);
+  text-align: center;
+  transition: border-color var(--fui-dur-fast) var(--fui-ease),
+              background-color var(--fui-dur-fast) var(--fui-ease);
+}
+button.moss-lex-cell {
+  cursor: pointer;
+}
+button.moss-lex-cell:hover {
+  background: var(--fui-surface-2);
+  border-color: var(--fui-line-hi);
+}
+.moss-lex-cell--hit {
+  background: var(--fui-surface-1);
+}
+.moss-lex-cell[data-lex-source="user"] {
+  border-color: var(--fui-warn);
+  border-top-color: var(--fui-warn);
+}
+.moss-lex-cell[data-lex-source="context"] {
+  border-color: var(--fui-data);
+  border-top-color: var(--fui-data);
+}
+.moss-lex-cell[data-lex-source="dictionary"] {
+  border-color: var(--fui-ok);
+  border-top-color: var(--fui-ok);
+}
+.moss-lex-cell__tag {
+  font-family: var(--fui-font-mono);
+  font-size: var(--fui-num-sm);
+  letter-spacing: 0.06em;
+  color: var(--fui-text-faint);
+}
+.moss-lex-cell__tag[data-state="warn"] { color: var(--fui-warn); }
+.moss-lex-cell__tag[data-state="data"] { color: var(--fui-data); }
+.moss-lex-cell__tag[data-state="ok"] { color: var(--fui-ok); }
+.moss-lex-cell__orig {
+  font-size: var(--fui-text-sm);
+  font-weight: 600;
+  color: var(--fui-text-hi);
+  line-height: 1.25;
+}
+.moss-lex-cell__divider {
+  display: block;
+  width: 100%;
+  height: 1px;
+  background: var(--fui-line-2);
+}
+.moss-lex-cell__spoken {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  line-height: 1.25;
+}
+.moss-lex-cell[data-lex-source="user"] .moss-lex-cell__spoken { color: var(--fui-warn); }
+.moss-lex-cell[data-lex-source="context"] .moss-lex-cell__spoken { color: var(--fui-data); }
+.moss-lex-cell[data-lex-source="dictionary"] .moss-lex-cell__spoken { color: var(--fui-ok); }
+.moss-lex-tts-out {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fui-space-2);
+  padding: 6px var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-line-3);
+  background: var(--fui-void);
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text);
+  overflow-wrap: anywhere;
+}
+.moss-lex-tts-out[data-state="data"] {
+  border-left-color: var(--fui-data);
+  color: var(--fui-text-hi);
+}
+.moss-lex-overrides {
+  display: grid;
+  gap: var(--fui-space-2);
+  padding-top: var(--fui-space-2);
+  border-top: 1px solid var(--fui-line-2);
+}
+.moss-lex-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto auto auto;
+  gap: var(--fui-space-1);
+  align-items: center;
+}
+.moss-lex-list {
+  max-height: 220px;
+  overflow-y: auto;
+}
+.moss-lex-arrow {
+  margin-inline: 6px;
+  color: var(--fui-act);
+}
+.moss-lex-spoken-val {
+  color: var(--fui-data);
+}
+
+/* ── v8.2-B Dialogue Turn Neural Trace Pill & Expandable Decision Matrix ── */
+.moss-turn-trace {
+  display: grid;
+  gap: var(--fui-space-1);
+  margin-top: var(--fui-space-1);
+}
+.moss-trace-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text-dim);
+  font-size: var(--fui-num-sm);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--fui-dur-fast) var(--fui-ease),
+              background-color var(--fui-dur-fast) var(--fui-ease),
+              color var(--fui-dur-fast) var(--fui-ease);
+}
+.moss-turn-trace[data-state="ok"] .moss-trace-pill { border-left-color: var(--fui-ok); }
+.moss-turn-trace[data-state="warn"] .moss-trace-pill { border-left-color: var(--fui-warn); }
+.moss-trace-pill:hover,
+.moss-trace-pill[aria-expanded="true"] {
+  border-color: var(--fui-line-hi);
+  background: var(--fui-surface-2);
+  color: var(--fui-text-hi);
+}
+.moss-trace-pill__bar {
+  width: 4px;
+  height: 4px;
+  flex: none;
+  background: var(--fui-data);
+}
+.moss-turn-trace[data-state="ok"] .moss-trace-pill__bar { background: var(--fui-ok); }
+.moss-turn-trace[data-state="warn"] .moss-trace-pill__bar { background: var(--fui-warn); }
+.moss-trace-pill__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-trace-pill__chev {
+  flex: none;
+  color: var(--fui-act);
+}
+.moss-trace-matrix {
+  display: grid;
+  gap: var(--fui-space-2);
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-turn-trace[data-state="ok"] .moss-trace-matrix { border-left-color: var(--fui-ok); }
+.moss-turn-trace[data-state="warn"] .moss-trace-matrix { border-left-color: var(--fui-warn); }
+.moss-trace-matrix__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fui-space-2);
+}
+.moss-trace-brain-btn {
+  min-height: 22px;
+  padding: 0 var(--fui-space-2);
+  font-size: var(--fui-text-micro);
+}
+.moss-trace-kv {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  border: 1px solid var(--fui-line-1);
+  background: var(--fui-line-1);
+}
+.moss-trace-kv > div {
+  display: grid;
+  gap: 2px;
+  padding: 4px 6px;
+  background: var(--fui-surface-1);
+  min-width: 0;
+}
+.moss-trace-kv__val {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-hi);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-trace-tools-row {
+  display: grid;
+  gap: 4px;
+}
+.moss-trace-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.moss-trace-chip {
+  padding: 1px 6px;
+  border: 1px solid var(--fui-line-2);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-surface-1);
+  color: var(--fui-text);
+  font-size: var(--fui-num-sm);
+}
+.moss-trace-chip[data-state="ok"] {
+  border-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+.moss-trace-empty {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-faint);
+}
+.moss-trace-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--fui-space-1);
+}
+.moss-trace-cell {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  padding: 5px 6px;
+  border: 1px solid var(--fui-line-1);
+  border-left: 2px solid var(--fui-line-2);
+  background: var(--fui-surface-1);
+  min-width: 0;
+}
+.moss-trace-cell[data-state="data"] { border-left-color: var(--fui-data); }
+.moss-trace-cell[data-state="ok"] { border-left-color: var(--fui-ok); }
+.moss-trace-cell[data-state="warn"] { border-left-color: var(--fui-warn); }
+.moss-trace-cell__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.moss-trace-cell__list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text);
+  overflow-wrap: anywhere;
+}
+
+/* ── v8.2-B Brain Deck Trace Pipeline & 10-Seg Bandit / Quiet Digest Controls ── */
+.moss-brain-subblock {
+  display: grid;
+  gap: var(--fui-space-2);
+  padding-top: var(--fui-space-2);
+  border-top: 1px solid var(--fui-line-2);
+}
+.moss-brain-subhead {
+  justify-content: space-between;
+  align-items: center;
+}
+.moss-soul-audit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fui-space-2);
+  padding: 6px var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  background: var(--fui-void);
+}
+.moss-soul-audit__text {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text);
+}
+.moss-trace-pipeline-list {
+  display: grid;
+  gap: var(--fui-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.moss-trace-pipe {
+  display: grid;
+  gap: 4px;
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  background: var(--fui-void);
+}
+.moss-trace-pipe[data-state="ok"] { border-left-color: var(--fui-ok); }
+.moss-trace-pipe[data-state="warn"] { border-left-color: var(--fui-warn); }
+.moss-trace-pipe__chain {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.15fr) auto minmax(0, 1.1fr) auto minmax(0, 1fr);
+  gap: var(--fui-space-1);
+  align-items: center;
+}
+.moss-trace-node {
+  display: grid;
+  gap: 2px;
+  padding: 4px 6px;
+  border: 1px solid var(--fui-line-1);
+  background: var(--fui-surface-1);
+  min-width: 0;
+}
+.moss-trace-node__k {
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+  letter-spacing: 0.08em;
+}
+.moss-trace-node__v {
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-hi);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-trace-node__sub {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-trace-arrow {
+  color: var(--fui-line-3);
+  font-family: var(--fui-font-mono);
+  font-size: var(--fui-num-sm);
+}
+.moss-trace-pipe__note {
+  margin: 0;
+  font-size: var(--fui-num-sm);
+  color: var(--fui-warn);
+  overflow-wrap: anywhere;
+}
+.moss-muted-kinds-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+  gap: var(--fui-space-1);
+}
+.moss-muted-kind {
+  padding: 4px var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+}
+.moss-bandit-matrix {
+  display: grid;
+  gap: var(--fui-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.moss-bandit-row {
+  display: grid;
+  grid-template-columns: minmax(118px, 1.1fr) minmax(110px, 1.2fr) auto auto;
+  gap: var(--fui-space-2);
+  align-items: center;
+  padding: 6px var(--fui-space-2);
+  border: 1px solid var(--fui-line-1);
+  background: var(--fui-void);
+}
+.moss-bandit-row__label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.moss-bandit-row__ctx {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-seg-bar {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--fui-line-2);
+  background: var(--fui-surface-1);
+}
+.moss-seg-bar__cell {
+  display: block;
+  height: 10px;
+  background: var(--fui-line-1);
+}
+.moss-seg-bar[data-state="ok"] .moss-seg-bar__cell[data-lit="true"] {
+  background: var(--fui-ok);
+}
+.moss-seg-bar[data-state="warn"] .moss-seg-bar__cell[data-lit="true"] {
+  background: var(--fui-warn);
+}
+.moss-seg-bar[data-state="crit"] .moss-seg-bar__cell[data-lit="true"] {
+  background: var(--fui-crit);
+}
+.moss-bandit-row__metrics {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-hi);
+  white-space: nowrap;
+}
+.moss-bandit-row__btn {
+  min-height: 24px;
+  padding: 0 var(--fui-space-2);
+  font-size: var(--fui-text-micro);
+}
+
+@media (max-width: 720px) {
+  .moss-lex-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .moss-lex-form { grid-template-columns: minmax(0, 1fr); }
+  .moss-trace-kv,
+  .moss-trace-grid { grid-template-columns: minmax(0, 1fr); }
+  .moss-trace-pipe__chain { grid-template-columns: minmax(0, 1fr); }
+  .moss-trace-arrow { display: none; }
+  .moss-bandit-row { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* MOSS 550W v8.3 Neural Stage Telemetry, Live Tool Stepper & Smart Follow-up Chips.
  *
  * Strictly obeys Wandering Earth FUI visual discipline:
@@ -841,4 +1355,66 @@ body[data-zen="true"] .moss-tagstrip-bottom {
   .moss-history-row__op {
     min-height: 38px;
   }
+}
+/* ── 7. v9.0 History Session Essence Digest Bar & Controls ── */
+.moss-history-row {
+  flex-wrap: wrap;
+}
+.moss-history-row__main {
+  flex: 1 1 200px;
+}
+.moss-history-row__ops {
+  flex-wrap: wrap;
+}
+.moss-history-current-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--fui-space-2);
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-surface-1);
+}
+.moss-history-current-bar[hidden] {
+  display: none;
+}
+.moss-history-current-bar__info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.moss-history-current-bar__title {
+  font-size: var(--fui-text-sm);
+  color: var(--fui-text-hi);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-history-current-bar__meta {
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+}
+.moss-history-current-bar__ops {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--fui-space-1);
+  flex: none;
+}
+.moss-history-digest-btn[data-state="ok"] {
+  border-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+.moss-history-digest-btn[data-state="warn"] {
+  border-color: var(--fui-warn);
+  color: var(--fui-warn);
+}
+.moss-history-digest-btn[data-state="crit"] {
+  border-color: var(--fui-crit);
+  color: var(--fui-crit);
 }

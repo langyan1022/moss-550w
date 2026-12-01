@@ -1,10 +1,10 @@
-import { escapeHtml } from '/js/hud/utils.js';
 import { t } from '/js/i18n.js';
 import { renderSafeMarkdown } from '/js/dialogue.js';
 import { renderGenerativeWidget } from '/js/brain-deck.js';
 import { createWeatherSubmissions, delegatedKindMeta, getDelegatedJob } from '/js/weather-submission.js';
 import { createMobileVoiceBridge } from './mobile/voice-bridge.js';
 import { createMobileTacticalUi } from './mobile/tactical-ui.js';
+import { createMobileMediaBar } from './mobile/media-bar.js';
 
 const feed = document.getElementById('m-feed');
 const form = document.getElementById('m-form');
@@ -22,22 +22,7 @@ const alertTitle = document.getElementById('m-alert-title');
 const alertBody = document.getElementById('m-alert-body');
 const alertDismiss = document.getElementById('m-alert-dismiss');
 const mcpRack = document.getElementById('m-mcp-rack');
-const mediaBar = document.getElementById('m-media-bar');
-const mediaCover = document.getElementById('m-media-cover');
-const mediaBadge = document.getElementById('m-media-badge');
-const mediaTitle = document.getElementById('m-media-title');
-const mediaArtist = document.getElementById('m-media-artist');
-const mediaPrev = document.getElementById('m-media-prev');
-const mediaToggle = document.getElementById('m-media-toggle');
-const mediaNext = document.getElementById('m-media-next');
-const mediaSleep = document.getElementById('m-media-sleep');
-const mediaSpeed = document.getElementById('m-media-speed');
-const mediaSeek = document.getElementById('m-media-seek');
-const mediaTime = document.getElementById('m-media-time');
-const mediaLrc = document.getElementById('m-media-lrc');
-const mediaQueue = document.getElementById('m-media-queue');
 const audioEl = document.getElementById('m-audio');
-const vizCanvas = document.getElementById('m-viz');
 const authOverlay = document.getElementById('m-auth');
 const authForm = document.getElementById('m-auth-form');
 const authInput = document.getElementById('m-auth-input');
@@ -46,105 +31,21 @@ const authChip = document.getElementById('m-auth-chip');
 const pushBtn = document.getElementById('m-push');
 const shellEl = document.querySelector('.m-shell');
 
-let vizCtx = null;
-let vizAnalyser = null;
-let vizSource = null;
-let vizFreq = null;
-let vizRaf = 0;
-const vizPeaks = new Float32Array(28);
-
-function formatSec(sec) {
-  const s = Math.max(0, Math.floor(Number(sec) || 0));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+function mkBadge(state, text) {
+  const el = document.createElement('span');
+  el.className = 'fui-badge';
+  el.dataset.state = state;
+  el.textContent = text;
+  return el;
 }
 
-function drawMobileViz(playing) {
-  if (!vizCanvas) return;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const cw = Math.max(180, vizCanvas.clientWidth || 320);
-  const ch = 26;
-  if (vizCanvas.width !== Math.round(cw * dpr) || vizCanvas.height !== Math.round(ch * dpr)) {
-    vizCanvas.width = Math.round(cw * dpr);
-    vizCanvas.height = Math.round(ch * dpr);
-  }
-  const ctx = vizCanvas.getContext('2d');
-  if (!ctx) return;
-  ctx.save();
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, cw, ch);
-  const styles = getComputedStyle(document.documentElement);
-  const cOk = styles.getPropertyValue('--fui-ok').trim() || '#34d399';
-  const cInfo = styles.getPropertyValue('--fui-info').trim() || '#38bdf8';
-  const cAct = styles.getPropertyValue('--fui-act').trim() || '#f97316';
-  const cLine = styles.getPropertyValue('--fui-line-2').trim() || '#334155';
-
-  const bars = 28;
-  const gap = 3;
-  const bw = Math.max(3, (cw - gap * (bars - 1)) / bars);
-  if (playing && vizAnalyser && vizFreq) {
-    vizAnalyser.getByteFrequencyData(vizFreq);
-  }
-  for (let i = 0; i < bars; i++) {
-    let v = 0.08;
-    if (playing && vizFreq) {
-      const bin = Math.min(vizFreq.length - 1, Math.floor((i / bars) * (vizFreq.length * 0.68)));
-      v = Math.max(0.08, (vizFreq[bin] || 0) / 255);
-    }
-    vizPeaks[i] = v > vizPeaks[i] ? v : Math.max(0.08, vizPeaks[i] - 0.025);
-    const h = Math.max(2, Math.round(v * (ch - 4)));
-    const x = i * (bw + gap);
-    ctx.fillStyle = playing ? (v > 0.72 ? cAct : i % 3 === 0 ? cInfo : cOk) : cLine;
-    ctx.fillRect(x, ch - h, bw, h);
-    if (playing) {
-      const py = Math.max(0, ch - Math.round(vizPeaks[i] * (ch - 2)) - 2);
-      ctx.fillStyle = cAct;
-      ctx.fillRect(x, py, bw, 2);
-    }
-  }
-  ctx.restore();
-}
-
-function ensureAudioTap() {
-  if (vizAnalyser) {
-    if (vizCtx?.state === 'suspended') vizCtx.resume().catch(() => {});
-    return;
-  }
-  try {
-    const src = audioEl.currentSrc || audioEl.getAttribute('src') || '';
-    if (src && !src.startsWith('blob:') && !src.startsWith('data:')) {
-      const parsed = new URL(src, location.href);
-      if (parsed.origin !== location.origin) return;
-    }
-    vizCtx = new (window.AudioContext || window.webkitAudioContext)();
-    vizSource = vizCtx.createMediaElementSource(audioEl);
-    vizAnalyser = vizCtx.createAnalyser();
-    vizAnalyser.fftSize = 128;
-    vizAnalyser.smoothingTimeConstant = 0.78;
-    vizSource.connect(vizAnalyser);
-    vizAnalyser.connect(vizCtx.destination);
-    vizFreq = new Uint8Array(vizAnalyser.frequencyBinCount);
-  } catch { /* ignore */ }
-}
-
-function stopVizLoop() {
-  if (vizRaf) { cancelAnimationFrame(vizRaf); vizRaf = 0; }
-  drawMobileViz(false);
-}
-
-function startVizLoop() {
-  if (vizRaf) return;
-  const tick = () => {
-    if (audioEl.paused || audioEl.ended || document.hidden) {
-      vizRaf = 0;
-      drawMobileViz(false);
-      return;
-    }
-    drawMobileViz(true);
-    vizRaf = requestAnimationFrame(tick); // fui-lint-ignore: R15 bounded media playback spectrum loop
-  };
-  vizRaf = requestAnimationFrame(tick); // fui-lint-ignore: R15 bounded media playback spectrum loop
+function mkBtn(text, onClick, cls = 'fui-btn') {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = cls;
+  btn.textContent = text;
+  btn.addEventListener('click', onClick);
+  return btn;
 }
 
 let chatId = '';
@@ -156,21 +57,9 @@ let visibleLimit = 20;
 let firstRenderDone = false;
 let lastSpokenTurn = '';
 let activeAlertId = null;
-let activeMediaId = '';
-let activeMediaProvider = '';
-let mobileMediaItems = [];
-let mobileMediaTurnId = '';
-let mobileLrcLines = [];
-let mobileLrcAbort = null;
-let mobileSleepEnd = 0;
-let mobileSleepTick = 0;
-let mobileScrobbledStart = false;
-let mobileScrobbledDone = false;
-let seekingMedia = false;
 let isAdminRole = true;
 let activeOwnerCode = 'MOSS';
 let authRequiredMode = true;
-let modeArmedSleep = false;
 let es = null;
 
 function openAuthPrompt(msg, { switchMode = false } = {}) {
@@ -376,170 +265,32 @@ const tacticalUi = createMobileTacticalUi({
     const pers = data?.applied?.personality;
     if (pers && [...persSel.options].some((o) => o.value === pers)) persSel.value = pers;
     if (latestMobileState && pers) latestMobileState.personality_id = pers;
-    const sleepMin = Number(data?.applied?.sleep_timer_min || 0);
-    if (sleepMin > 0) { modeArmedSleep = true; armMobileSleep(sleepMin); }
-    else if (modeArmedSleep) { modeArmedSleep = false; armMobileSleep(0); }
+    mediaBarCtrl.applyModeSleep(data?.applied?.sleep_timer_min);
   },
 });
 
-function syncMobileSleepBtn() {
-  const rem = mobileSleepEnd ? Math.max(0, Math.ceil((mobileSleepEnd - Date.now()) / 60000)) : 0;
-  mediaSleep.textContent = rem > 0 ? `⏱ ${rem}m` : '⏱';
-  if (rem > 0) mediaSleep.dataset.active = 'true';
-  else delete mediaSleep.dataset.active;
-}
-
-function armMobileSleep(minutes) {
-  clearInterval(mobileSleepTick);
-  mobileSleepTick = 0;
-  if (!minutes) {
-    mobileSleepEnd = 0;
-    syncMobileSleepBtn();
-    return;
-  }
-  mobileSleepEnd = Date.now() + minutes * 60000;
-  syncMobileSleepBtn();
-  mobileSleepTick = setInterval(() => { // fui-lint-ignore: R15 bounded sleep countdown while armed
-    if (mobileSleepEnd - Date.now() <= 0) {
-      clearInterval(mobileSleepTick);
-      mobileSleepTick = 0;
-      mobileSleepEnd = 0;
-      if (!audioEl.paused) audioEl.pause();
-    }
-    syncMobileSleepBtn();
-  }, 5000);
-}
-
-function syncMobileLrc(sec) {
-  if (!mediaLrc || !mobileLrcLines.length) return;
-  let idx = 0;
-  for (let i = 0; i < mobileLrcLines.length; i++) {
-    if (mobileLrcLines[i].time <= sec + 0.15) idx = i;
-    else break;
-  }
-  mediaLrc.textContent = mobileLrcLines[idx]?.text || '';
-}
-
-function loadMobileLyrics(sel) {
-  if (mobileLrcAbort) { mobileLrcAbort.abort(); mobileLrcAbort = null; }
-  mobileLrcLines = [];
-  mediaLrc.hidden = true;
-  mediaLrc.textContent = '';
-  if (!sel?.media_id || sel.live) return;
-  mobileLrcAbort = new AbortController();
-  const qs = new URLSearchParams();
-  if (sel.title) qs.set('title', sel.title);
-  if (sel.artist) qs.set('artist', sel.artist);
-  fetch(`/api/media/${encodeURIComponent(sel.media_id)}/lyrics?${qs}`, { cache: 'no-store', signal: mobileLrcAbort.signal })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((d) => {
-      if (d?.lines?.length && sel.media_id === activeMediaId) {
-        mobileLrcLines = d.lines;
-        mediaLrc.hidden = false;
-        mediaLrc.textContent = d.lines[0]?.text || '';
-        if (d.synced !== false) syncMobileLrc(audioEl.currentTime || 0);
-      }
-    }).catch(() => {});
-}
-
-async function selectMobileTrack(item, index) {
-  if (!item?.media_id) return;
-  if (mobileMediaTurnId && chatId) {
-    const res = await postJson('/api/media-select', { chat_id: chatId, turn_id: mobileMediaTurnId, media_id: item.media_id, index });
-    if (res && Array.isArray(res.turns)) render(res);
-  }
-  ensureAudioTap();
-  audioEl.play().catch(() => {});
-}
-
-function renderMobileQueue(sel) {
-  const audioItems = mobileMediaItems.filter((it) => it && it.kind !== 'video');
-  if (audioItems.length <= 1) {
-    mediaQueue.hidden = true;
-    mediaQueue.replaceChildren();
-    mediaPrev.disabled = true;
-    mediaNext.disabled = true;
-    return;
-  }
-  const curIdx = audioItems.findIndex((it) => it.media_id === sel.media_id);
-  mediaPrev.disabled = curIdx <= 0;
-  mediaNext.disabled = curIdx < 0 || curIdx >= audioItems.length - 1;
-  mediaQueue.hidden = false;
-  mediaQueue.replaceChildren();
-  audioItems.forEach((item, i) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'm-media__qbtn';
-    btn.setAttribute('aria-current', String(item.media_id === sel.media_id));
-    const nameSpan = document.createElement('span');
-    nameSpan.className = 'm-media__qname';
-    nameSpan.textContent = `${String(i + 1).padStart(2, '0')} · ${item.title || item.media_id}${item.artist ? ` - ${item.artist}` : ''}`;
-    const tagSpan = document.createElement('span');
-    tagSpan.className = 'fui-num';
-    tagSpan.textContent = item.live ? 'LIVE' : String(item.provider || 'LOC').toUpperCase();
-    btn.append(nameSpan, tagSpan);
-    const rawIdx = mobileMediaItems.indexOf(item);
-    btn.addEventListener('click', () => { void selectMobileTrack(item, rawIdx >= 0 ? rawIdx + 1 : i + 1); });
-    mediaQueue.append(btn);
-  });
-}
-
-function syncMedia(turns) {
-  const mTurn = [...turns].reverse().find((t) => t.media?.selected?.media_id);
-  const sel = mTurn?.media?.selected;
-  if (!sel || sel.kind !== 'audio') {
-    if (!mediaBar.hidden || activeMediaId) {
-      audioEl.pause();
-      audioEl.removeAttribute('src');
-      try { audioEl.load(); } catch { /* ignore */ }
-      activeMediaId = '';
-      activeMediaProvider = '';
-      mobileMediaItems = [];
-      mobileMediaTurnId = '';
-      mobileLrcLines = [];
-      mediaLrc.hidden = true;
-      mediaCover.hidden = true;
-      mediaQueue.hidden = true;
-      if (mediaSeek) { mediaSeek.value = '0'; mediaSeek.disabled = true; }
-      if (mediaTime) mediaTime.textContent = '00:00 / 00:00';
-      mediaToggle.textContent = '播放';
-      stopVizLoop();
-    }
-    mediaBar.hidden = true;
-    return;
-  }
-  mediaBar.hidden = false;
-  mobileMediaTurnId = mTurn.id || '';
-  mobileMediaItems = Array.isArray(mTurn.media?.items) ? mTurn.media.items : [sel];
-  mediaBadge.textContent = sel.live ? 'LIVE' : sel.source_kind === 'online' ? String(sel.provider || 'ONL').slice(0, 4).toUpperCase() : 'AUD';
-  mediaTitle.textContent = sel.title || sel.media_id;
-  mediaArtist.textContent = sel.source_label ? `${sel.artist ? `${sel.artist} · ` : ''}${sel.source_label}` : (sel.artist || '550W MEDIA');
-  if (sel.cover_url && String(sel.cover_url).startsWith('/')) {
-    if (mediaCover.getAttribute('src') !== sel.cover_url) {
-      mediaCover.src = sel.cover_url;
-      mediaCover.hidden = false;
-    }
-  } else {
-    mediaCover.hidden = true;
-  }
-  if (mediaSeek) mediaSeek.disabled = Boolean(sel.live);
-  renderMobileQueue(sel);
-  const src = sel.url || `/media/${encodeURIComponent(sel.media_id)}`;
-  if (activeMediaId !== sel.media_id) {
-    activeMediaId = sel.media_id;
-    activeMediaProvider = sel.provider || '';
-    mobileScrobbledStart = false;
-    mobileScrobbledDone = false;
-    audioEl.src = src;
-    if (mediaSeek) mediaSeek.value = '0';
-    if (mediaTime) mediaTime.textContent = sel.live ? 'LIVE STREAM' : '00:00 / --:--';
-    mediaToggle.textContent = '播放';
-    stopVizLoop();
-    loadMobileLyrics(sel);
-  } else if (audioEl.paused) {
-    drawMobileViz(false);
-  }
-}
+const mediaBarCtrl = createMobileMediaBar({
+  mediaBar: document.getElementById('m-media-bar'),
+  mediaCover: document.getElementById('m-media-cover'),
+  mediaBadge: document.getElementById('m-media-badge'),
+  mediaTitle: document.getElementById('m-media-title'),
+  mediaArtist: document.getElementById('m-media-artist'),
+  mediaPrev: document.getElementById('m-media-prev'),
+  mediaToggle: document.getElementById('m-media-toggle'),
+  mediaNext: document.getElementById('m-media-next'),
+  mediaSleep: document.getElementById('m-media-sleep'),
+  mediaSpeed: document.getElementById('m-media-speed'),
+  mediaSeek: document.getElementById('m-media-seek'),
+  mediaTime: document.getElementById('m-media-time'),
+  mediaLrc: document.getElementById('m-media-lrc'),
+  mediaQueue: document.getElementById('m-media-queue'),
+  audioEl,
+  vizCanvas: document.getElementById('m-viz'),
+  getChatId: () => chatId,
+  getIsAdmin: () => isAdminRole,
+  postJson,
+  onRenderState: (res) => render(res),
+});
 
 function syncChatSwitcher(state) {
   tacticalUi.syncRenameTarget(state?.chat_id || '');
@@ -835,7 +586,7 @@ function render(state) {
   const startIdx = Math.max(0, allTurns.length - visibleLimit);
   const turns = startIdx > 0 ? allTurns.slice(startIdx) : allTurns;
   const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 64;
-  syncMedia(allTurns);
+  mediaBarCtrl.sync(allTurns);
   const opTag = activeOwnerCode === 'MOSS' ? 'OP-01' : `OP-${activeOwnerCode}`;
   const keepIds = new Set(turns.map((tr) => String(tr.id || '')));
   for (const node of [...feed.children]) {
@@ -939,38 +690,11 @@ function render(state) {
       const roleTxt = document.createElement('span');
       roleTxt.textContent = `MOSS · ${String(turn.status || '').toUpperCase()}${msPart}`;
       roleEl.append(roleTxt);
-      if (jobMeta) {
-        const kBadge = document.createElement('span');
-        kBadge.className = 'fui-badge';
-        kBadge.dataset.state = jobMeta.state;
-        kBadge.textContent = jobMeta.code;
-        roleEl.append(kBadge);
-      }
-      if (job?.status === 'pending') {
-        const stBadge = document.createElement('span');
-        stBadge.className = 'fui-badge';
-        stBadge.dataset.state = 'data';
-        stBadge.textContent = t('turn.delegated_running');
-        roleEl.append(stBadge);
-      } else if (job?.late && job.status === 'completed') {
-        const lateBadge = document.createElement('span');
-        lateBadge.className = 'fui-badge';
-        lateBadge.dataset.state = 'ok';
-        lateBadge.textContent = t('turn.delegated_late');
-        roleEl.append(lateBadge);
-      } else if (job?.status === 'cancelled') {
-        const cBadge = document.createElement('span');
-        cBadge.className = 'fui-badge';
-        cBadge.dataset.state = 'idle';
-        cBadge.textContent = t('turn.delegated_badge_cancelled');
-        roleEl.append(cBadge);
-      } else if (job?.status === 'failed') {
-        const fBadge = document.createElement('span');
-        fBadge.className = 'fui-badge';
-        fBadge.dataset.state = 'crit';
-        fBadge.textContent = t('turn.failed');
-        roleEl.append(fBadge);
-      }
+      if (jobMeta) roleEl.append(mkBadge(jobMeta.state, jobMeta.code));
+      if (job?.status === 'pending') roleEl.append(mkBadge('data', t('turn.delegated_running')));
+      else if (job?.late && job.status === 'completed') roleEl.append(mkBadge('ok', t('turn.delegated_late')));
+      else if (job?.status === 'cancelled') roleEl.append(mkBadge('idle', t('turn.delegated_badge_cancelled')));
+      else if (job?.status === 'failed') roleEl.append(mkBadge('crit', t('turn.failed')));
       const bodyEl = a.querySelector('.m-msg__body');
       bodyEl.replaceChildren();
       tacticalUi.renderToolSteps(bodyEl, turn);
@@ -1009,13 +733,7 @@ function render(state) {
       if (extras.length) {
         const exRow = document.createElement('div');
         exRow.className = 'm-msg__extras';
-        for (const tag of extras) {
-          const sp = document.createElement('span');
-          sp.className = 'fui-badge';
-          sp.dataset.state = 'info';
-          sp.textContent = tag;
-          exRow.append(sp);
-        }
+        for (const tag of extras) exRow.append(mkBadge('info', tag));
         bodyEl.append(exRow);
       }
       if (turn.fui_widget) {
@@ -1027,61 +745,35 @@ function render(state) {
       const actions = document.createElement('div');
       actions.className = 'm-msg__actions';
       if (job?.status === 'pending') {
-        const cancelBtn = document.createElement('button');
-        cancelBtn.type = 'button';
-        cancelBtn.className = 'fui-btn';
-        cancelBtn.dataset.cancelDelegated = turn.id;
-        if (job.kind === 'weather' || turn.weather_job) cancelBtn.dataset.cancelWeather = turn.id;
-        cancelBtn.textContent = t(jobMeta.cancelKey);
-        cancelBtn.addEventListener('click', async () => {
+        const cancelBtn = mkBtn(t(jobMeta.cancelKey), async () => {
           cancelBtn.disabled = true;
           const r = await postJson('/api/cancel-delegated', { chat_id: turn.chat_id || chatId, turn_id: turn.id });
           if (r && Array.isArray(r.turns)) acceptMobileState(r);
           else if (cancelBtn.isConnected) cancelBtn.disabled = false;
         });
+        cancelBtn.dataset.cancelDelegated = turn.id;
+        if (job.kind === 'weather' || turn.weather_job) cancelBtn.dataset.cancelWeather = turn.id;
         actions.append(cancelBtn);
       } else if (turn.status === 'pending') {
         if (isAdminRole) {
-          const okBtn = document.createElement('button');
-          okBtn.type = 'button';
-          okBtn.className = 'fui-btn fui-btn--primary';
-          okBtn.textContent = '确认执行';
-          okBtn.addEventListener('click', () => {
+          actions.append(mkBtn('确认执行', () => {
             void postJson('/api/approve', { turn_id: turn.id }).then((r) => { if (r && Array.isArray(r.turns)) acceptMobileState(r); });
-          });
-          actions.append(okBtn);
+          }, 'fui-btn fui-btn--primary'));
         }
-        const cancelBtn = document.createElement('button');
-        cancelBtn.type = 'button';
-        cancelBtn.className = 'fui-btn';
-        cancelBtn.textContent = '取消';
-        cancelBtn.addEventListener('click', () => {
+        actions.append(mkBtn('取消', () => {
           void postJson('/api/cancel', { turn_id: turn.id }).then((r) => { if (r && Array.isArray(r.turns)) acceptMobileState(r); });
-        });
-        actions.append(cancelBtn);
+        }));
       } else if (turn.status === 'replied' && turn.reply) {
         const cp = tacticalUi.createCopyButton(turn);
         const sagBtn = tacticalUi.createSaveSagButton(turn);
-        const spk = document.createElement('button');
-        spk.type = 'button';
-        spk.className = 'fui-btn';
-        spk.textContent = '朗读';
-        spk.addEventListener('click', () => void voiceBridge.speakReply(turn.reply, { force: true }));
-        const rty = document.createElement('button');
-        rty.type = 'button';
-        rty.className = 'fui-btn';
-        rty.textContent = '重答';
-        rty.addEventListener('click', () => void sendText(turn.user));
         if (cp) actions.append(cp);
         if (sagBtn) actions.append(sagBtn);
-        actions.append(spk, rty);
+        actions.append(
+          mkBtn('朗读', () => void voiceBridge.speakReply(turn.reply, { force: true })),
+          mkBtn('重答', () => void sendText(turn.user)),
+        );
       } else if ((turn.status === 'error' || turn.status === 'cancelled' || job?.status === 'failed' || job?.status === 'cancelled') && turn.user) {
-        const rty = document.createElement('button');
-        rty.type = 'button';
-        rty.className = 'fui-btn';
-        rty.textContent = '重答';
-        rty.addEventListener('click', () => void sendText(turn.user));
-        actions.append(rty);
+        actions.append(mkBtn('重答', () => void sendText(turn.user)));
       }
       if (actions.children.length) a.append(actions);
     }
@@ -1167,97 +859,6 @@ modelSel.addEventListener('change', async () => {
   const r = await postJson('/api/select-model', { id: modelSel.value });
   if (!r && prev) modelSel.value = prev;
 });
-mediaToggle.addEventListener('click', () => {
-  if (audioEl.paused) {
-    ensureAudioTap();
-    audioEl.play().then(() => { mediaToggle.textContent = '暂停'; startVizLoop(); }).catch(() => {});
-  } else {
-    audioEl.pause();
-    mediaToggle.textContent = '播放';
-    stopVizLoop();
-  }
-});
-mediaCover.addEventListener('error', () => { mediaCover.hidden = true; });
-mediaPrev.addEventListener('click', () => {
-  const audioItems = mobileMediaItems.filter((it) => it && it.kind !== 'video');
-  const cur = audioItems.findIndex((it) => it.media_id === activeMediaId);
-  if (cur > 0) {
-    const prevItem = audioItems[cur - 1];
-    const rawIdx = mobileMediaItems.indexOf(prevItem);
-    void selectMobileTrack(prevItem, rawIdx >= 0 ? rawIdx + 1 : cur);
-  }
-});
-mediaNext.addEventListener('click', () => {
-  const audioItems = mobileMediaItems.filter((it) => it && it.kind !== 'video');
-  const cur = audioItems.findIndex((it) => it.media_id === activeMediaId);
-  if (cur >= 0 && cur + 1 < audioItems.length) {
-    const nextItem = audioItems[cur + 1];
-    const rawIdx = mobileMediaItems.indexOf(nextItem);
-    void selectMobileTrack(nextItem, rawIdx >= 0 ? rawIdx + 1 : cur + 2);
-  }
-});
-const MOBILE_SLEEP_STEPS = [0, 15, 30, 60];
-mediaSleep.addEventListener('click', () => {
-  const curRem = mobileSleepEnd ? Math.ceil((mobileSleepEnd - Date.now()) / 60000) : 0;
-  const nextIdx = MOBILE_SLEEP_STEPS.findIndex((m) => m > curRem);
-  armMobileSleep(nextIdx >= 0 ? MOBILE_SLEEP_STEPS[nextIdx] : 0);
-});
-const MOBILE_SPEEDS = [1, 1.25, 1.5, 2];
-mediaSpeed?.addEventListener('click', () => {
-  const cur = audioEl.playbackRate || 1;
-  const idx = MOBILE_SPEEDS.findIndex((s) => Math.abs(s - cur) < 0.05);
-  const next = MOBILE_SPEEDS[(idx + 1) % MOBILE_SPEEDS.length];
-  audioEl.playbackRate = next;
-  mediaSpeed.textContent = `${next}x`;
-});
-mediaSeek?.addEventListener('pointerdown', () => { seekingMedia = true; });
-mediaSeek?.addEventListener('input', () => {
-  if (!Number.isFinite(audioEl.duration) || audioEl.duration <= 0) return;
-  const target = (Number(mediaSeek.value) / 1000) * audioEl.duration;
-  if (mediaTime) mediaTime.textContent = `${formatSec(target)} / ${formatSec(audioEl.duration)}`;
-});
-mediaSeek?.addEventListener('change', () => {
-  seekingMedia = false;
-  if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
-    audioEl.currentTime = (Number(mediaSeek.value) / 1000) * audioEl.duration;
-  }
-});
-audioEl.addEventListener('timeupdate', () => {
-  if (mobileLrcLines.length) syncMobileLrc(audioEl.currentTime);
-  if (!seekingMedia) {
-    const cur = audioEl.currentTime || 0;
-    const dur = audioEl.duration;
-    if (Number.isFinite(dur) && dur > 0) {
-      if (mediaSeek) mediaSeek.value = String(Math.round((cur / dur) * 1000));
-      if (mediaTime) mediaTime.textContent = `${formatSec(cur)} / ${formatSec(dur)}`;
-    } else if (mediaTime) {
-      mediaTime.textContent = activeMediaId ? `${formatSec(cur)} / LIVE` : '00:00 / 00:00';
-    }
-  }
-});
-audioEl.addEventListener('play', () => {
-  mediaToggle.textContent = '暂停';
-  startVizLoop();
-  if (isAdminRole && activeMediaProvider === 'navidrome' && activeMediaId && !mobileScrobbledStart) {
-    mobileScrobbledStart = true;
-    fetch('/api/online-music/scrobble', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ media_id: activeMediaId, submission: false }),
-    }).catch(() => {});
-  }
-});
-audioEl.addEventListener('pause', () => { mediaToggle.textContent = '播放'; stopVizLoop(); });
-audioEl.addEventListener('ended', () => {
-  mediaToggle.textContent = '播放';
-  stopVizLoop();
-  if (isAdminRole && activeMediaProvider === 'navidrome' && activeMediaId && !mobileScrobbledDone) {
-    mobileScrobbledDone = true;
-    fetch('/api/online-music/scrobble', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ media_id: activeMediaId, submission: true }),
-    }).catch(() => {});
-  }
-});
 newChatBtn.addEventListener('click', () => {
   if (pendingNewChat) return;
   newChatBtn.disabled = true;
@@ -1269,15 +870,11 @@ newChatBtn.addEventListener('click', () => {
     });
 });
 
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !audioEl.paused && !audioEl.ended) startVizLoop();
-});
+document.addEventListener('visibilitychange', () => mediaBarCtrl.onVisibilityChange());
 window.addEventListener('pagehide', () => {
   voiceBridge.teardown();
   tacticalUi.teardown();
-  clearInterval(mobileSleepTick);
-  mobileSleepTick = 0;
-  if (mobileLrcAbort) { mobileLrcAbort.abort(); mobileLrcAbort = null; }
+  mediaBarCtrl.teardown();
   if (es) { es.close(); es = null; }
 });
 
@@ -1361,7 +958,7 @@ function applyRole(info) {
     if (alertBanner) alertBanner.hidden = true;
     if (mcpRack) { mcpRack.replaceChildren(); mcpRack.hidden = true; }
     feed.replaceChildren();
-    syncMedia([]);
+    mediaBarCtrl.sync([]);
   } else if (!isAdminRole && mcpRack) {
     mcpRack.replaceChildren();
     mcpRack.hidden = true;

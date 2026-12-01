@@ -115,7 +115,7 @@ def test_architecture_and_gate_wiring() -> None:
 
     assert release_gate.FILE_LINE_LIMITS.get("serve.py") == 850
     assert release_gate.FILE_LINE_LIMITS.get("brain/handlers.py") == 500
-    assert release_gate.FILE_LINE_LIMITS.get("fui/public/js/app.js") == 1250
+    assert 0 < (release_gate.FILE_LINE_LIMITS.get("fui/public/js/app.js") or 0) <= 1250
 
     gate_src = (ROOT / "release_gate.py").read_text(encoding="utf-8")
     for required_script in (

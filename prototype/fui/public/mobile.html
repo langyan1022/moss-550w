@@ -430,7 +430,11 @@
       contain-intrinsic-size: 80px;
     }
     .m-msg--user { border-left-color: var(--fui-act); }
-    .m-msg__role { font-size: 0.72rem; color: var(--fui-text-dim); margin-bottom: 4px; }
+    .m-msg[data-delegated-status="pending"] { border-left-color: var(--fui-data); }
+    .m-msg[data-delegated-late="true"] { border-left-color: var(--fui-ok); }
+    .m-msg[data-delegated-status="failed"] { border-left-color: var(--fui-crit); }
+    .m-msg__role { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 0.72rem; color: var(--fui-text-dim); margin-bottom: 4px; }
+    .m-msg__meta { margin: 0; font-size: 0.8rem; color: var(--fui-text-dim); line-height: 1.45; }
     .m-msg__text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 0.92rem; color: var(--fui-text-hi); }
     .m-msg__body { min-width: 0; overflow-wrap: anywhere; font-size: 0.92rem; line-height: 1.5; color: var(--fui-text-hi); }
     .m-msg__extras { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }

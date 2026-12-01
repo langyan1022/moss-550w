@@ -60,7 +60,7 @@ def test_python_architecture_rules() -> None:
         _write(r, "fui/public/js/mobile.js", "// ok\n" * 10)
 
         res = release_gate.audit_python_architecture(root=r, check_line_limits=True)
-        assert res["violations"] == 0 and res["leaf_modules_checked"] == 2 and res["line_limits_checked"] == 4
+        assert res["violations"] == 0 and res["leaf_modules_checked"] == 2 and res["line_limits_checked"] >= 4
 
     # 2. Bare except: rejected with file:line
     with tempfile.TemporaryDirectory(prefix="v81-py-bare-") as td:
@@ -111,7 +111,7 @@ def test_python_architecture_rules() -> None:
     for rel, limit in release_gate.FILE_LINE_LIMITS.items():
         with tempfile.TemporaryDirectory(prefix="v81-py-lines-") as td:
             r = Path(td)
-            comment = "// line\n" if rel.endswith(".js") else "# line\n"
+            comment = "/* line */\n" if rel.endswith(".css") else ("// line\n" if rel.endswith(".js") else "# line\n")
             _write(r, rel, comment * (limit + 1))
             _expect_failure(
                 lambda r=r: release_gate.audit_python_architecture(root=r, check_line_limits=True),

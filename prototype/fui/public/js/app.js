@@ -1,32 +1,31 @@
 /**
  * MOSS 550W Console Main Orchestrator.
  * Connects Opening Splash, Backend/Sim API, Stage Viewport, Game-FUI Contextual HUD Popups,
- * Telemetry/Geo/Weather, Right Authority & Comms Rail, Voice I/O, Alert Banner (Level 2), and Modals.
+ * Telemetry/Geo/Weather, Right Authority & Comms Rail, Voice Coordinator, Alert Banner, and Modals.
  */
 import { createMossApi } from './api.js';
-import { buildGreetingSpeech, createBadgeController } from './badge.js';
+import { createAuthPrefsController } from './auth-prefs.js';
+import { createBadgeController } from './badge.js';
 import { createBenBenController } from './benben.js';
 import { createBrainDeckController } from './brain-deck.js';
 import { createCityPickerController } from './city-picker.js';
 import { createCmdkPaletteController, createTacticalModeController } from './cmdk-palette.js';
-import { createDialogueController, isExplicitPlaybackControl } from './dialogue.js';
-import { createDuplexVoice } from './duplex-voice.js';
+import { createCommsDrawerController } from './comms-drawer.js';
+import { createDialogueController } from './dialogue.js';
 import { createHandGestureController } from './gestures.js';
 import { createHudPopupsController } from './hud-popups.js';
-import { getLocale, initialLocale, onLocaleChange, setLocale, t } from './i18n.js';
+import { getLocale, initialLocale, onLocaleChange, setLocale } from './i18n.js';
 import { createMcpElicitationsController } from './mcp-elicitations.js';
 import { createMiniMossController } from './mini-moss.js';
 import { createModalsController } from './modals.js';
 import { initOpening } from './opening.js';
 import { initLeftRailOrder } from './rail-order.js';
-import { createCommsDrawerController } from './comms-drawer.js';
-import { createAuthPrefsController } from './auth-prefs.js';
-import { createStatusDeckController } from './status-deck.js';
-import { createWeatherSubmissions, getDelegatedJob } from './weather-submission.js';
 import { createStageController } from './stage.js';
 import { createStageOpsHudController } from './stage-ops-hud.js';
+import { createStatusDeckController } from './status-deck.js';
 import { createTelemetryController } from './telemetry.js';
-import { createVoiceEngine } from './voice.js';
+import { createVoiceCoordinator } from './voice-coordinator.js';
+import { createWeatherSubmissions, getDelegatedJob } from './weather-submission.js';
 import '/static/agent-transport.js';
 
 let lastSleepTurnId = '';
@@ -34,14 +33,12 @@ let modeArmedSleep = false;
 let lastNotifiedTurnId = '';
 let pendingDelegated = new Set();
 const weatherSubmissions = createWeatherSubmissions();
-let meetingMuted = false;
-let preMuteTts = true;
 let zenMode = false, preZenDrawerOpen = false;
 let authPrefs = null;
 let commsDrawer = null;
 let railLayout = null;
 
-// Status strip, deck & banner elements
+// Status strip, deck & stage elements
 const modelBadgeEl = document.getElementById('strip-model');
 const deckHistoryCount = document.getElementById('deck-history-count');
 const deckMemoryCount = document.getElementById('deck-memory-count');
@@ -49,10 +46,8 @@ const tagPersCodeEl = document.getElementById('tag-pers-code');
 const tagTurnCodeEl = document.getElementById('tag-turn-code');
 const gestureStageBtn = document.getElementById('stage-gesture-btn');
 const brainStripBtn = document.getElementById('strip-brain-btn');
-const muteStripBtn = document.getElementById('strip-mute');
 const zenStripBtn = document.getElementById('strip-zen-btn');
 const stageZenBar = document.getElementById('stage-zen-bar');
-const stageZenMicBtn = document.getElementById('stage-zen-mic');
 
 const subEls = {
   link:  { row: document.getElementById('sub-link'),  chip: document.getElementById('sub-link-chip'),  val: document.getElementById('sub-link-val')  },
@@ -73,9 +68,16 @@ let controllersReady = false;
 let currentLink = { mode: 'connecting', online: false, beatId: 'nominal' };
 let currentModelName = 'DEEPSEEK';
 let latestModels = null;
-let voiceMicActive = false;
-let voiceSpeaking = false;
 let lastStateWorking = false;
+
+function syncPersonalityTag(state) {
+  if (!tagPersCodeEl) return;
+  const pList = state?.personalities || [];
+  const pActive = pList.find((item) => item.id === state?.personality_id) || pList[0];
+  if (pActive) {
+    tagPersCodeEl.textContent = getLocale().startsWith('zh') ? pActive.label : (pActive.label_en || pActive.label);
+  }
+}
 
 const statusDeck = createStatusDeckController({
   els: {
@@ -130,11 +132,11 @@ const statusDeck = createStatusDeckController({
   getBeat: () => api.getBeat(),
   isPaused: () => api.isPaused(),
   getModelName: () => currentModelName,
-  getMicActive: () => voiceMicActive,
-  getSpeaking: () => voiceSpeaking,
+  getMicActive: () => voiceCoord.isMicActive(),
+  getSpeaking: () => voiceCoord.isSpeaking(),
   getWorking: () => lastStateWorking,
   getReminderCount: () => lastReminderCount,
-  getTtsEnabled: () => voice.getTtsEnabled(),
+  getTtsEnabled: () => voiceCoord.getTtsEnabled(),
   getHudAutoEnabled: () => hudPopups.isAutoPopEnabled(),
   getHudCardCount: () => hudPopups.getCardCount(),
   getStageStatus: () => stage.getStatus(),
@@ -147,7 +149,7 @@ const statusDeck = createStatusDeckController({
   onUpdateMiniMossPhase: (phase, lvl) => miniMoss?.setPhase(phase, lvl),
   onUpdateAudioChannel: (ch, data) => telemetry.updateAudioChannel(ch, data),
   onSetCaption: (text) => stage.setCaption(text),
-  onToggleTts: () => voice.setTtsEnabled(!voice.getTtsEnabled()),
+  onToggleTts: () => voiceCoord.toggleTts(),
   onToggleHudAuto: () => hudPopups.setAutoPopEnabled(!hudPopups.isAutoPopEnabled()),
   onOpenSettings: (tab) => {
     modals.open('settings', tab ? { tab } : undefined);
@@ -228,7 +230,7 @@ const cmdkPalette = createCmdkPaletteController({
     } catch (error) { reportFailure(error); }
   },
   onNewChat: () => {
-    voice.userAction('new-chat', {}, api.getState());
+    voiceCoord.userAction('new-chat', {}, api.getState());
     commsDrawer?.open();
     void api.postAction('new-chat', {}).catch(reportFailure);
   },
@@ -240,7 +242,7 @@ const cmdkPalette = createCmdkPaletteController({
   onToggleDetach: () => commsDrawer?.toggleDetach(),
   onToggleZen: () => toggleZenMode(),
   onResetLayout: () => { railLayout?.reset(); commsDrawer?.resetLayout(); },
-  onToggleMute: () => setMeetingMute(!meetingMuted),
+  onToggleMute: () => voiceCoord.toggleMeetingMute(),
   onSelectPersonality: (id) => void api.postAction('select-personality', { id }).then(() => authPrefs?.savePrefs({ personality_id: id })).catch(reportFailure),
   onSelectModel: (id) => void api.postAction('select-model', { id }).catch(reportFailure),
   onCycleCamera: () => stage.cycleCamera(),
@@ -257,11 +259,10 @@ const cmdkPalette = createCmdkPaletteController({
 const opening = initOpening({
   onFinish(meta) {
     if (authPrefs?.maybePromptAfterOpening()) return;
-    if (meta?.wasVisible && badge.isShowAfterOpening()) {
-      badge.open({ mode: 'dual' });
-    }
+    if (meta?.wasVisible && badge.isShowAfterOpening()) badge.open({ mode: 'dual' });
   },
 });
+
 const stage = createStageController({
   onPose(pose) {
     miniMoss?.updatePose(pose);
@@ -282,9 +283,7 @@ const stageOpsHud = createStageOpsHudController({
 });
 
 miniMoss = createMiniMossController({
-  onCycleCamera() {
-    stage.cycleCamera();
-  },
+  onCycleCamera() { stage.cycleCamera(); },
 });
 
 gestures = createHandGestureController({
@@ -303,80 +302,9 @@ gestures = createHandGestureController({
   acquireStream: () => miniMoss?.getCameraStream?.(),
 });
 
-const badgeVoiceFeedback = [
-  document.getElementById('badge-greeting-line'),
-  document.getElementById('set-badge-speak-btn')?.closest('.moss-row'),
-].filter(Boolean).map(anchor => {
-  const status = document.createElement('p');
-  status.className = 'moss-card__meta';
-  status.setAttribute('role', 'status');
-  status.dataset.badgeVoiceFeedback = '';
-  status.hidden = true;
-  anchor.after(status);
-  return status;
-});
-let badgeVoiceAttempt = 0;
-let greetingPlan = null;
-let greetingTimer = 0;
-
-function setBadgeVoiceFeedback(key) {
-  for (const status of badgeVoiceFeedback) {
-    status.textContent = key ? t(key) : '';
-    status.hidden = !key;
-  }
-}
-
-function pauseGreetingPreparation({retry = false} = {}) {
-  clearTimeout(greetingTimer);
-  if (!greetingPlan) return;
-  greetingPlan.controller?.abort();
-  greetingPlan.controller = null;
-  if (retry) greetingTimer = setTimeout(prepareOpeningGreeting, 500);
-  else greetingPlan = null;
-}
-
-async function prepareOpeningGreeting() {
-  const plan = greetingPlan;
-  if (!plan || plan.controller) return;
-  if (performance.now() > plan.deadline || !voice.getTtsEnabled()) {
-    greetingPlan = null;
-    setBadgeVoiceFeedback('badge.greeting_deferred');
-    return;
-  }
-  if (api.getMode() !== 'live' || document.hidden || !document.hasFocus() || opening.isActive() ||
-      document.querySelector('dialog[open]') || lastStateWorking || voice.isSpeaking() || voice.isMicActive() ||
-      hudPopups.hasPlayingMedia()) {
-    greetingTimer = setTimeout(prepareOpeningGreeting, 500);
-    return;
-  }
-  const controller = plan.controller = new AbortController();
-  setBadgeVoiceFeedback('badge.greeting_preparing');
-  const result = await voice.prepareGreeting(plan.text, {space:plan.space, signal:controller.signal});
-  if (greetingPlan !== plan || plan.controller !== controller) return;
-  greetingPlan = null;
-  setBadgeVoiceFeedback('badge.greeting_' + result);
-}
-
-function prepareGreetingAfterSettings() {
-  pauseGreetingPreparation();
-  const config = badge.getConfig();
-  if (!config.showAfterOpening || !config.speakGreeting || !voice.getTtsEnabled()) return;
-  greetingPlan = {
-    text:buildGreetingSpeech(config), space:voice.getSpeechRoomAmount(),
-    deadline:performance.now() + 30000, controller:null,
-  };
-  greetingTimer = setTimeout(prepareOpeningGreeting, 250);
-}
-
 const badge = createBadgeController({
   deferLocalCache: true,
-  async onSpeakGreeting(speech) {
-    const attempt = ++badgeVoiceAttempt;
-    pauseGreetingPreparation({retry:true});
-    setBadgeVoiceFeedback('voice.preparing');
-    const result = await voice.speakText(speech, { category: 'reply', optional: true, useGreetingCache:true });
-    if (attempt === badgeVoiceAttempt) setBadgeVoiceFeedback(result === true || result === 'stopped' ? null : 'voice.' + result);
-  },
+  onSpeakGreeting: (speech) => voiceCoord.speakBadgeGreeting(speech),
   onVerified(cfg, code) {
     telemetry.addLog({
       time: Date.now(),
@@ -385,9 +313,7 @@ const badge = createBadgeController({
       level: 'ok',
     });
   },
-  onOpenSettings() {
-    modals.open('settings', { tab: 'badge' });
-  },
+  onOpenSettings() { modals.open('settings', { tab: 'badge' }); },
   onChange() {
     statusDeck.syncSubsystemChipRows();
     if (!controllersReady || !authPrefs) return;
@@ -403,7 +329,6 @@ const api = createMossApi({
     currentModelName = state.model || state.model_id || 'MOSS';
     if (modelBadgeEl) modelBadgeEl.textContent = currentModelName.toUpperCase();
     lastStateWorking = (state.turns || []).some((tr) => tr.status === 'thinking' || tr.status === 'saving');
-    if (lastStateWorking && greetingPlan?.controller) pauseGreetingPreparation({retry:true});
 
     if (deckHistoryCount) deckHistoryCount.textContent = String((state.chats || []).length).padStart(2, '0');
     if (deckMemoryCount) deckMemoryCount.textContent = String((state.memories || []).length).padStart(2, '0');
@@ -420,13 +345,7 @@ const api = createMossApi({
     modals.renderMemories(state);
     modals.renderPersonalities(state);
     modals.syncSelectedModel(state.model_id);
-    if (tagPersCodeEl) {
-      const pList = state.personalities || [];
-      const pActive = pList.find((item) => item.id === state.personality_id) || pList[0];
-      if (pActive) {
-        tagPersCodeEl.textContent = getLocale().startsWith('zh') ? pActive.label : (pActive.label_en || pActive.label);
-      }
-    }
+    syncPersonalityTag(state);
 
     // v5.5: Arm music sleep timer & unread indicator when new turn arrives
     const newestTurn = (state.turns || []).at(-1);
@@ -472,11 +391,8 @@ const api = createMossApi({
       initial: Boolean(meta.initial),
       beatId: api.getMode() === 'simulated' ? api.getBeat()?.id : null,
     });
+    voiceCoord.observeState(state, meta);
     const latestTurn = (state.turns || []).at(-1) || null;
-    const voiceState = latestTurn?.delegated_job && !latestTurn.weather_job
-      ? { ...state, turns: [...state.turns.slice(0, -1), { ...latestTurn, weather_job: latestTurn.delegated_job }] }
-      : state;
-    voice.observeState(voiceState, { initial: meta.initial });
     const latestTs = latestTurn?.replied_at ? Date.parse(latestTurn.replied_at) : latestTurn?.created_at ? Date.parse(latestTurn.created_at) : 0;
     benben?.updateContext({
       thinking: lastStateWorking,
@@ -488,7 +404,6 @@ const api = createMossApi({
       lastTurnAt: Number.isFinite(latestTs) ? latestTs : 0,
       lastTools: latestTurn?.holo_tools || [],
     });
-    syncVoiceUi();
     statusDeck.syncAuthorityDeck();
     statusDeck.updateBannerAndStage();
   },
@@ -506,29 +421,22 @@ const api = createMossApi({
     const wasLive = currentLink.mode === 'live' && currentLink.online;
     currentLink = info;
     document.body.dataset.backend = info.mode;
-    if (wasLive && (info.mode !== 'live' || !info.online)) voice.connectionInterrupted?.();
+    voiceCoord.onLinkChange(info, wasLive);
     statusDeck.updateStripLink();
     statusDeck.updateBannerAndStage();
     if (info.mode === 'live' && info.online && !wasLive) {
       void loadLiveLocation();
       void tacticalModes.refresh();
-      voice.connectionRestored?.();
       if (document.body.dataset.authRole === 'CS') void telemetry.refreshLogSource?.();
     }
   },
-  onLog(entry) {
-    telemetry.addLog(entry);
-  },
+  onLog(entry) { telemetry.addLog(entry); },
   onBeat() {
     statusDeck.resetBannerAck();
     statusDeck.updateBannerAndStage();
   },
-  onWakeOffer(ticket) {
-    void voice.acceptWake(ticket);
-  },
-  onError(msg) {
-    dialogue.showError(msg);
-  },
+  onWakeOffer(ticket) { void voiceCoord.acceptWake(ticket); },
+  onError(msg) { dialogue.showError(msg); },
 });
 
 const telemetry = createTelemetryController({
@@ -540,9 +448,7 @@ const telemetry = createTelemetryController({
     cityPicker.scrollIntoView();
   },
   onDismissTimer: (id) => api.dismissTimer(id).catch(reportFailure),
-  onOpenTimerSource(item) {
-    void locateTimer(item);
-  },
+  onOpenTimerSource: (item) => { void locateTimer(item); },
   async onSelectMedia({ chatId, turnId, item, index }) {
     const state = await selectMedia({ chatId, turnId, item, index });
     if (state) hudPopups.openByType('media');
@@ -574,7 +480,7 @@ const cityPicker = createCityPickerController({
 const hudPopups = createHudPopupsController({
   stage,
   telemetry,
-  isTtsEnabled: () => voice.getTtsEnabled(),
+  isTtsEnabled: () => voiceCoord.getTtsEnabled(),
   onSelectMedia: selectMedia,
   onMediaEvent(payload) {
     if (api.getMode() === 'live') return api.postAction('media-event', payload).catch(reportFailure);
@@ -590,18 +496,18 @@ const hudPopups = createHudPopupsController({
   onSendFollowUp: (text) => dialogue.fillComposer(text, { submit: true }),
   async onContextSubmit({ turn, kind, excerpt, question, incoming, goal, requestId, image, modelId }) {
     if (!turn?.id || api.getState().chat_id !== turn.chat_id) return false;
-    voice.prepareOutput();
+    voiceCoord.prepareOutput();
     const chat_id = turn.chat_id;
     try {
       if (kind === 'reply') return await api.postAction('message', {
-        text:`帮我回复：“${incoming}”`, chat_id, reply_context_turn:turn.id,
-        reply_context_goal:goal || '', reply_context_request_id:requestId,
+        text: `帮我回复：“${incoming}”`, chat_id, reply_context_turn: turn.id,
+        reply_context_goal: goal || '', reply_context_request_id: requestId,
       });
       if (kind === 'question') return await api.postAction('message', {
-        text:question, chat_id, window_context:{ turn_id:turn.id, excerpt, model_id:modelId },
+        text: question, chat_id, window_context: { turn_id: turn.id, excerpt, model_id: modelId },
       });
       if (kind === 'image') return await api.postAction('context/image-question', {
-        text:question, chat_id, turn_id:turn.id, image, model_id:modelId,
+        text: question, chat_id, turn_id: turn.id, image, model_id: modelId,
       });
     } catch (error) { reportFailure(error); }
     return false;
@@ -611,75 +517,31 @@ const hudPopups = createHudPopupsController({
   onAutoModeChange: () => statusDeck.syncAuthorityDeck(),
 });
 
-let _micDuckedEls = [];
-function onMicState({ active }) {
-  if (active && greetingPlan?.controller) pauseGreetingPreparation({retry:true});
-  voiceMicActive = active;
-  for (const el of _micDuckedEls) {
-    if (el && typeof el.dataset?.mossPreDuckVol === 'string') {
-      el.volume = Number(el.dataset.mossPreDuckVol) || 1;
-      delete el.dataset.mossPreDuckVol;
-    }
-  }
-  _micDuckedEls = [];
-  if (active) {
-    for (const el of (hudPopups.getMediaElements?.() || [])) {
-      if (el && !el.paused && el.volume > 0.28) {
-        el.dataset.mossPreDuckVol = String(el.volume);
-        el.volume = 0.25;
-        _micDuckedEls.push(el);
-      }
-    }
-  }
-  benben?.updateContext({ micActive: active });
-  syncVoiceUi();
-  statusDeck.updateBannerAndStage();
-}
-
-function onMicFrame(frame) {
-  telemetry.updateAudioChannel('mic', frame);
-  stage.pushAudioFrame('listening', frame);
-  if (frame?.rms != null) benben?.setAudioLevel(frame.rms * 3.2);
-}
-
-const voiceOutput = createVoiceEngine({
-  getMode: () => api.getMode(),
-  canStartOptionalSpeech: () => !lastStateWorking && !hudPopups.hasPlayingMedia(),
-  getMediaElements: () => hudPopups.getMediaElements?.() || [],
-  onMicState,
-  onMicFrame,
-  onSpeechState({ active }) {
-    voiceSpeaking = active;
-    hudPopups.notifySpeechState?.({ active });
-    benben?.updateContext({ speaking: active });
-    syncVoiceUi();
-    statusDeck.updateBannerAndStage();
+const voiceCoord = createVoiceCoordinator({
+  els: {
+    badgeGreetingLineEl: document.getElementById('badge-greeting-line'),
+    badgeSpeakBtnEl: document.getElementById('set-badge-speak-btn'),
+    roomSlider: document.getElementById('set-voice-room'),
+    roomValue: document.getElementById('set-voice-room-value'),
+    roomPreview: document.getElementById('set-voice-room-preview'),
+    roomStatus: document.getElementById('set-voice-room-status'),
+    roomResetBtn: document.getElementById('set-voice-room-reset'),
+    settingsDialog: document.getElementById('dlg-settings'),
+    muteStripBtn: document.getElementById('strip-mute'),
+    stageZenMicBtn: document.getElementById('stage-zen-mic'),
   },
-  onSpeechFrame(frame) {
-    telemetry.updateAudioChannel('moss', frame);
-    stage.pushAudioFrame('speaking', frame);
-    if (frame?.rms != null) benben?.setAudioLevel(frame.rms * 3.0);
-  },
-  onCaptionMeta(meta) {
-    stage.setCaption(meta);
-  },
-  onTranscribed(text) {
-    void dialogue.submitText(text, { spoken: true });
-  },
-  onStatus(key, extra = '') {
-    if (key === 'voice.preparing') hudPopups.notifySpeechState?.({ active: false, preparing: true });
-    else if (key === 'voice.ready' || key === 'voice.unavailable' || key === 'voice.disabled' || key === 'voice.interrupted') {
-      hudPopups.notifySpeechState?.({ active: voiceSpeaking, preparing: false });
-    }
-    syncVoiceUi(key, extra);
-  },
-});
-const voice = createDuplexVoice(voiceOutput, {
-  getMode: () => api.getMode(), getState: () => api.getState(),
-  onTranscript: (text, context) => dialogue.submitText(text, context),
-  onMicState, onMicFrame, onStatus: syncVoiceUi,
-  focusComposer: () => dialogue.focusInput(),
-  targetsPlayback: (instruction) => isExplicitPlaybackControl(instruction) && hudPopups.hasPlayingMedia(),
+  api,
+  badge,
+  stage,
+  telemetry,
+  hudPopups,
+  opening,
+  statusDeck,
+  getDialogue: () => dialogue,
+  getBenBen: () => benben,
+  getAuthPrefs: () => authPrefs,
+  isWorking: () => lastStateWorking,
+  reportFailure,
 });
 
 function reportFailure(error) {
@@ -702,10 +564,11 @@ async function locateTimer(item) {
 }
 
 async function selectMedia({ chatId, turnId, item, index }) {
-  voice.prepareOutput();
+  voiceCoord.prepareOutput();
   try {
-    return await api.postAction('media-select', { chat_id:chatId, turn_id:turnId,
-      media_id:item.media_id, index });
+    return await api.postAction('media-select', {
+      chat_id: chatId, turn_id: turnId, media_id: item.media_id, index,
+    });
   } catch (error) {
     return reportFailure(error);
   }
@@ -715,7 +578,7 @@ async function loadLiveLocation() {
   try {
     await cityPicker.loadCatalog();
     const city = cityPicker.getManualCity();
-    if (city) telemetry.setManualCity(city, { fetchWeather:true });
+    if (city) telemetry.setManualCity(city, { fetchWeather: true });
     else if (!telemetry.getBrowserLocation()) await locateIfAllowed();
   } catch (error) { reportFailure(error); }
 }
@@ -726,7 +589,7 @@ async function sendDialogueMessage(text, { playback = false } = {}) {
   const ticket = weatherSubmissions.ticket(state, text);
   if (!ticket) return true;
   const { requestId, id: delegateRequestId } = ticket;
-  voice.userAction('message', { text, weatherRequestId: delegateRequestId }, state, { deferOutput: true, keepSpeech: playback });
+  voiceCoord.userAction('message', { text, weatherRequestId: delegateRequestId }, state, { deferOutput: true, keepSpeech: playback });
   const player = () => hudPopups.player(chatId);
   const location = await locationForMessage(text, state);
   const sameView = () => api.getState().chat_id === chatId && api.getState().owner_code === state.owner_code;
@@ -734,14 +597,16 @@ async function sendDialogueMessage(text, { playback = false } = {}) {
   const cancel = playback ? null : hudPopups.armAutoplay?.(chatId, text);
   const pending = hudPopups.holdPending?.(chatId);
   try {
-    const next = await weatherSubmissions.send(ticket, api, signal => api.postAction('message', { text, chat_id: chatId || undefined, ...location,
+    const next = await weatherSubmissions.send(ticket, api, (signal) => api.postAction('message', {
+      text, chat_id: chatId || undefined, ...location,
       ...(chatId ? {
         background_delegate: true,
         delegate_request_id: delegateRequestId,
         background_weather: true,
         weather_request_id: delegateRequestId,
       } : {}),
-      player: player().snapshot, queued_player: pending?.target, transport_request_id: requestId }, { signal }));
+      player: player().snapshot, queued_player: pending?.target, transport_request_id: requestId,
+    }, { signal }));
     if (!next || !sameView()) return false;
     const settled = await window.mossTransport.apply(next, requestId, player, pending);
     if (settled !== next && sameView()) api.acceptState(settled);
@@ -752,7 +617,7 @@ async function sendDialogueMessage(text, { playback = false } = {}) {
 }
 
 function cancelDelegatedTurn(turn) {
-  voice.silenceWeather(turn.id);
+  voiceCoord.silenceWeather(turn.id);
   const verb = (turn?.weather_job || turn?.delegated_job?.kind === 'weather') ? 'cancel-weather' : 'cancel-delegated';
   return api.postAction(verb, { turn_id: turn.id, chat_id: turn.chat_id });
 }
@@ -766,47 +631,31 @@ const dialogue = createDialogueController({
     }
   },
   onApprove: (turnId, scope) => {
-    voice.userAction('approve', { turn_id: turnId }, api.getState(), { deferOutput: true });
+    voiceCoord.userAction('approve', { turn_id: turnId }, api.getState(), { deferOutput: true });
     return api.postAction('approve', { turn_id: turnId, ...scope });
   },
   onCancel: (turnId, scope) => {
-    voice.userAction('cancel', { turn_id: turnId }, api.getState());
+    voiceCoord.userAction('cancel', { turn_id: turnId }, api.getState());
     return api.postAction('cancel', { turn_id: turnId, ...scope });
   },
   onCancelWeather: cancelDelegatedTurn,
   onCancelDelegated: cancelDelegatedTurn,
   async onReplaceReply({ turnId, chatId, text }) {
-    voice.userAction('cancel', { turn_id: turnId }, api.getState());
+    voiceCoord.userAction('cancel', { turn_id: turnId }, api.getState());
     await api.postAction('cancel', { turn_id: turnId, chat_id: chatId, conversation_only: true });
     return sendDialogueMessage(text);
   },
-  onStopSpeech() {
-    voice.interrupt();
-    syncVoiceUi('voice.interrupted');
-  },
-  onToggleMic: () => voice.toggleMic(),
-  onInterrupt() {
-    const wasSpeaking = voice.isSpeaking() || voice.isBusy?.();
-    voice.interrupt();
-    if (wasSpeaking) { syncVoiceUi('voice.interrupted'); return; }
-    hudPopups.pauseMedia();
-    const active = (api.getState().turns || []).find((tr) => tr.status === 'thinking' || tr.status === 'saving');
-    if (active) api.postAction('cancel', { turn_id: active.id }).catch(reportFailure);
-    syncVoiceUi('voice.interrupted');
-  },
+  onStopSpeech: () => voiceCoord.stopSpeech(),
+  onToggleMic: () => voiceCoord.toggleMic(),
+  onInterrupt: () => voiceCoord.interruptOrCancel(),
   onOpenHud: (turn, type) => hudPopups.openForTurn(turn, type),
   onOpenJevHandoff: (payload) => modals.openJevHandoff(payload),
   onNewChat: () => {
-    voice.userAction('new-chat', {}, api.getState());
+    voiceCoord.userAction('new-chat', {}, api.getState());
     return api.postAction('new-chat', {}).catch(reportFailure);
   },
   onOpenModal: (name) => modals.open(name),
-  onSpeakTurn: (turn) => {
-    if (!turn?.reply) return;
-    if (meetingMuted) setMeetingMute(false);
-    voice.prepareOutput();
-    void voice.speakText(turn.reply, { category: 'reply', optional: false });
-  },
+  onSpeakTurn: (turn) => voiceCoord.speakTurn(turn),
   onRetryTurn: (turn, opts = {}) => {
     if (!turn?.user) return;
     commsDrawer?.open();
@@ -845,13 +694,11 @@ const dialogue = createDialogueController({
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    if (data && typeof data === 'object' && Array.isArray(data.turns)) {
-      api.acceptState(data);
-    }
+    if (data && typeof data === 'object' && Array.isArray(data.turns)) api.acceptState(data);
     return true;
   },
   onSlashCommand(action) {
-    if (action === 'toggle-mute') setMeetingMute(!meetingMuted);
+    if (action === 'toggle-mute') voiceCoord.toggleMeetingMute();
     else if (action === 'toggle-zen') toggleZenMode();
     else if (action === 'toggle-float') commsDrawer?.toggleDetach();
     else if (action === 'open-cmdk') cmdkPalette.open();
@@ -881,12 +728,14 @@ async function locationForMessage(text, state) {
   let timer;
   const position = current || await Promise.race([
     locateIfAllowed(),
-    new Promise(resolve => { timer = setTimeout(resolve, here.test(text) && !weather.test(text) ? 8000 : 800, null); }),
+    new Promise((resolve) => { timer = setTimeout(resolve, here.test(text) && !weather.test(text) ? 8000 : 800, null); }),
   ]).finally(() => clearTimeout(timer));
   if (!position) return {};
   const precision = weather.test(text) ? 100 : 10;
-  return { browser_location: Object.fromEntries(Object.entries(position).map(([axis, value]) =>
-    [axis, Math.round(value * precision) / precision])) };
+  return {
+    browser_location: Object.fromEntries(Object.entries(position).map(([axis, value]) =>
+      [axis, Math.round(value * precision) / precision])),
+  };
 }
 
 async function locateIfAllowed() {
@@ -897,7 +746,7 @@ async function locateIfAllowed() {
 
 const modals = createModalsController({
   api,
-  voice,
+  voice: voiceCoord.voice,
   stage,
   dialogue,
   telemetry,
@@ -910,75 +759,6 @@ const modals = createModalsController({
     return res;
   },
 });
-
-const roomSlider = document.getElementById('set-voice-room');
-const roomValue = document.getElementById('set-voice-room-value');
-const roomPreview = document.getElementById('set-voice-room-preview');
-const roomStatus = document.getElementById('set-voice-room-status');
-let roomAudition;
-
-function syncSpeechRoom() {
-  const percent = voice.getSpeechRoomAmount();
-  roomSlider.value = String(percent);
-  roomSlider.setAttribute('aria-valuetext', percent + '%');
-  roomValue.value = percent + '%';
-}
-
-function stopRoomAudition() {
-  if (!roomAudition) return;
-  roomAudition.abort();
-  roomAudition = null;
-  roomPreview.dataset.i18n = 'set.voice_room_preview';
-  roomPreview.textContent = t(roomPreview.dataset.i18n);
-  roomStatus.value = '';
-}
-
-function changeSpeechRoom(value) {
-  stopRoomAudition();
-  voice.setSpeechRoomAmount(value);
-  syncSpeechRoom();
-}
-
-roomSlider.addEventListener('input', () => changeSpeechRoom(roomSlider.valueAsNumber));
-document.getElementById('set-voice-room-reset').addEventListener('click', () => changeSpeechRoom(100));
-const settingsDialog = document.getElementById('dlg-settings');
-settingsDialog.addEventListener('close', () => {
-  stopRoomAudition();
-  prepareGreetingAfterSettings();
-});
-new MutationObserver(() => {
-  if (settingsDialog.open) pauseGreetingPreparation();
-}).observe(settingsDialog, {attributes:true, attributeFilter:['open']});
-window.addEventListener('moss-speech-pending', () => {
-  if (greetingPlan?.controller) pauseGreetingPreparation({retry:true});
-});
-window.addEventListener('pagehide', () => pauseGreetingPreparation());
-roomPreview.addEventListener('click', async () => {
-  if (roomAudition) { stopRoomAudition(); return; }
-  voice.prepareOutput();
-  const audition = new AbortController();
-  roomAudition = audition;
-  roomPreview.dataset.i18n = 'set.voice_room_stop';
-  roomPreview.textContent = t(roomPreview.dataset.i18n);
-  roomStatus.value = t('voice.preparing');
-  let result;
-  try {
-    result = await voice.speakText('这里是 MOSS。语音通道已就绪。', {
-      optional:true, space:voice.getSpeechRoomAmount(), signal:audition.signal,
-    });
-  } catch { result = 'unavailable'; }
-  if (roomAudition !== audition) return;
-  stopRoomAudition();
-  const key = result === true ? 'set.voice_room_done' : 'voice.' + (result || 'unavailable');
-  roomStatus.value = t(key);
-});
-syncSpeechRoom();
-
-function syncVoiceUi(statusKey = voiceSpeaking ? 'voice.speaking' : voiceMicActive ? 'voice.listening' : 'voice.ready', extra = '') {
-  const canInterrupt = voiceMicActive || voice.isBusy?.() || voiceSpeaking || lastStateWorking || hudPopups.hasPlayingMedia();
-  dialogue.setVoiceUi({ micActive: voiceMicActive, canInterrupt, statusKey, extra });
-  if (stageZenMicBtn) stageZenMicBtn.setAttribute('aria-pressed', String(voiceMicActive));
-}
 
 // Language switch
 for (const opt of document.querySelectorAll('.fui-lang__opt')) {
@@ -1002,54 +782,23 @@ onLocaleChange(() => {
   gestures?.refreshI18n();
   benben?.refreshI18n();
   commsDrawer?.refreshLocale();
-  if (tagPersCodeEl) {
-    const st = api.getState();
-    const pList = st?.personalities || [];
-    const pActive = pList.find((item) => item.id === st?.personality_id) || pList[0];
-    if (pActive) {
-      tagPersCodeEl.textContent = getLocale().startsWith('zh') ? pActive.label : (pActive.label_en || pActive.label);
-    }
-  }
+  syncPersonalityTag(api.getState());
   statusDeck.syncAuthorityDeck();
   tacticalModes.render();
   cmdkPalette.refreshI18n();
-  syncVoiceUi();
+  voiceCoord.refreshI18n();
 });
 
 // Keyboard shortcuts (non-conflicting with inputs, textareas, and open dialogs)
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-    e.preventDefault();
-    cmdkPalette.open();
-    return;
-  }
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
-    e.preventDefault();
-    setMeetingMute(!meetingMuted);
-    return;
-  }
-  if (e.altKey && e.key.toLowerCase() === 'c') {
-    e.preventDefault();
-    commsDrawer?.toggle();
-    return;
-  }
-  if (e.altKey && e.key.toLowerCase() === 'z') {
-    e.preventDefault();
-    toggleZenMode();
-    return;
-  }
-  if (e.key === 'Escape' && zenMode && !document.querySelector('dialog[open]')) {
-    e.preventDefault();
-    toggleZenMode(false);
-    return;
-  }
-  if (e.altKey && e.key.toLowerCase() === 'm') {
-    e.preventDefault();
-    commsDrawer?.open();
-    voice.toggleMic();
-    return;
-  }
-  if ((e.altKey && e.key.toLowerCase() === 'g') || ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'g')) {
+  const key = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && key === 'k') { e.preventDefault(); cmdkPalette.open(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'm') { e.preventDefault(); voiceCoord.toggleMeetingMute(); return; }
+  if (e.altKey && key === 'c') { e.preventDefault(); commsDrawer?.toggle(); return; }
+  if (e.altKey && key === 'z') { e.preventDefault(); toggleZenMode(); return; }
+  if (e.key === 'Escape' && zenMode && !document.querySelector('dialog[open]')) { e.preventDefault(); toggleZenMode(false); return; }
+  if (e.altKey && key === 'm') { e.preventDefault(); commsDrawer?.open(); voiceCoord.toggleMic(); return; }
+  if ((e.altKey && key === 'g') || ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'g')) {
     e.preventDefault();
     if (gestureStageBtn && !gestureStageBtn.disabled) gestureStageBtn.click();
     return;
@@ -1077,39 +826,11 @@ const brainDeck = createBrainDeckController({
     commsDrawer?.open();
     if (prompt) void dialogue.fillComposer(prompt, { submit: true });
   },
-  onSpeakBriefing: (text) => {
-    if (!meetingMuted && voice.getTtsEnabled() && text) {
-      voice.prepareOutput();
-      void voice.speakText(text, { category: 'reply', optional: true });
-    }
-  },
+  onSpeakBriefing: (text) => voiceCoord.speakBriefing(text),
   onAddLog: (entry) => telemetry.addLog(entry),
 });
 
-/* ── v5.5: Slide-Out Comms Drawer, Dual-Rail Layout, Meeting Mute & Backend Auth/Prefs ── */
-function setMeetingMute(on, { persist = true } = {}) {
-  const next = Boolean(on);
-  if (next === meetingMuted) return;
-  meetingMuted = next;
-  document.body.dataset.meetingMuted = String(meetingMuted);
-  if (meetingMuted) {
-    preMuteTts = voice.getTtsEnabled();
-    voice.interrupt();
-    voice.setTtsEnabled(false);
-    hudPopups.pauseActiveMedia();
-  } else {
-    voice.setTtsEnabled(preMuteTts);
-  }
-  if (muteStripBtn) {
-    muteStripBtn.setAttribute('aria-pressed', String(meetingMuted));
-    muteStripBtn.textContent = t(meetingMuted ? 'strip.muted' : 'strip.mute');
-    if (meetingMuted) muteStripBtn.dataset.state = 'warn';
-    else muteStripBtn.removeAttribute('data-state');
-  }
-  statusDeck.syncAuthorityDeck();
-  if (persist) authPrefs?.savePrefs({ meeting_mute: meetingMuted });
-}
-muteStripBtn?.addEventListener('click', () => setMeetingMute(!meetingMuted));
+/* ── v5.5/v8.6: Zen Mode, Slide-Out Comms Drawer, Dual-Rail Layout & Backend Auth/Prefs ── */
 function toggleZenMode(force) {
   const next = typeof force === 'boolean' ? force : !zenMode;
   if (next === zenMode) return;
@@ -1132,12 +853,9 @@ function toggleZenMode(force) {
 zenStripBtn?.addEventListener('click', () => toggleZenMode());
 document.getElementById('stage-zen-exit')?.addEventListener('click', () => toggleZenMode(false));
 document.getElementById('stage-zen-comms')?.addEventListener('click', () => commsDrawer?.toggle());
-stageZenMicBtn?.addEventListener('click', () => voice.toggleMic());
 
 commsDrawer = createCommsDrawerController({
-  onModeChange(st) {
-    authPrefs?.savePrefs({ comms_drawer: st });
-  },
+  onModeChange(st) { authPrefs?.savePrefs({ comms_drawer: st }); },
 });
 
 let suppressLayoutSave = false;
@@ -1153,19 +871,12 @@ authPrefs = createAuthPrefsController({
   onApplyPrefs(prefs, ident) {
     if (!prefs || typeof prefs !== 'object') return;
     const scope = ident.code || (ident.role === 'CS' ? 'MOSS' : 'C');
-    if (prefs.badge && typeof prefs.badge === 'object') {
-      badge.applyExternalConfig(prefs.badge, {
-        forcedClearance: ident.role === 'CS' ? '' : 'C',
-        storageScope: scope,
-        silent: true,
-      });
-    } else {
-      badge.applyExternalConfig(null, {
-        forcedClearance: ident.role === 'CS' ? '' : 'C',
-        storageScope: scope,
-        silent: true,
-      });
-    }
+    const badgeData = prefs.badge && typeof prefs.badge === 'object' ? prefs.badge : null;
+    badge.applyExternalConfig(badgeData, {
+      forcedClearance: ident.role === 'CS' ? '' : 'C',
+      storageScope: scope,
+      silent: true,
+    });
     statusDeck.syncSubsystemChipRows();
     if (prefs.rail_layout && Array.isArray(prefs.rail_layout.left)) {
       suppressLayoutSave = true;
@@ -1176,12 +887,8 @@ authPrefs = createAuthPrefsController({
         suppressLayoutSave = false;
       }
     }
-    if (typeof prefs.meeting_mute === 'boolean') {
-      setMeetingMute(prefs.meeting_mute, { persist: false });
-    }
-    if (prefs.locale === 'en' || prefs.locale === 'zh-CN') {
-      setLocale(prefs.locale, { persist: false });
-    }
+    if (typeof prefs.meeting_mute === 'boolean') voiceCoord.setMeetingMute(prefs.meeting_mute, { persist: false });
+    if (prefs.locale === 'en' || prefs.locale === 'zh-CN') setLocale(prefs.locale, { persist: false });
   },
   onIdentityChange(ident) {
     if (ident.role === 'CS') {
@@ -1226,15 +933,11 @@ window.addEventListener('moss-auth-required', () => {
 });
 setTimeout(() => void brainDeck.refresh(), 1500);
 const savedCity = cityPicker.getManualCity();
-if (savedCity) {
-  telemetry.setManualCity(savedCity, { fetchWeather:false });
-}
+if (savedCity) telemetry.setManualCity(savedCity, { fetchWeather: false });
 statusDeck.syncAuthorityDeck();
 tacticalModes.render();
 opening.start(false);
-if (new URLSearchParams(location.search).get('badge') === '1') {
-  badge.open({ mode: 'dual' });
-}
+if (new URLSearchParams(location.search).get('badge') === '1') badge.open({ mode: 'dual' });
 if ('serviceWorker' in navigator && !new URLSearchParams(location.search).has('sim')) {
   void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
 }
