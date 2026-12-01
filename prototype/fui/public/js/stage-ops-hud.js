@@ -60,24 +60,111 @@ function toolStatusReadout(tool) {
   return tool.ms !== null ? `${t('stage_ops.tool_ok')} ${tool.ms}ms` : t('stage_ops.tool_ok');
 }
 
+const VOX_ROUTE_TAGS = {
+  auto: 'VOX:AUTO',
+  omnivoice: 'VOX:OMNI',
+  streaming_local: 'VOX:STRM',
+  cloud_tts: 'VOX:CLD',
+};
+
+function normalizeVoiceTelemetry(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      active: false,
+      speaking: false,
+      listening: false,
+      live: false,
+      backchannel: false,
+      bargeIn: false,
+      phase: 'idle',
+      epoch: 0,
+      queueCount: 0,
+      backend: 'omnivoice',
+      smartTurnReady: false,
+      realtimeAvailable: false,
+      realtimeModel: '',
+    };
+  }
+  const speaking = Boolean(raw.speaking);
+  const listening = Boolean(raw.listening);
+  const live = Boolean(raw.live);
+  const backchannel = Boolean(raw.backchannel || raw.phase === 'backchannel');
+  const bargeIn = Boolean(raw.bargeIn || raw.phase === 'barge_in');
+  const queueCount = Number.isFinite(Number(raw.queueCount)) ? Math.max(0, Math.round(Number(raw.queueCount))) : 0;
+  const epoch = Number.isFinite(Number(raw.epoch)) ? Math.max(0, Math.round(Number(raw.epoch))) : 0;
+  const backend = String(raw.backend || 'omnivoice').trim().toLowerCase() || 'omnivoice';
+  const active = Boolean(speaking || listening || live || backchannel || bargeIn || queueCount > 0);
+  let phase = 'idle';
+  if (active) {
+    if (live) phase = speaking ? 'speaking' : 'live';
+    else if (backchannel) phase = 'backchannel';
+    else if (bargeIn) phase = 'barge_in';
+    else if (speaking) phase = 'speaking';
+    else if (listening) phase = 'listening';
+    else phase = 'queued';
+  }
+  return {
+    active,
+    speaking,
+    listening,
+    live,
+    backchannel,
+    bargeIn,
+    phase,
+    epoch,
+    queueCount,
+    backend,
+    smartTurnReady: Boolean(raw.smartTurnReady),
+    realtimeAvailable: Boolean(raw.realtimeAvailable),
+    realtimeModel: String(raw.realtimeModel || '').trim(),
+  };
+}
+
+function formatVoiceRouteTag(vox) {
+  if (vox.live) {
+    const model = vox.realtimeModel;
+    if (/qwen[-_a-z]*3\.0/i.test(model)) return 'LIVE · QWEN-3.0';
+    return model ? `LIVE · ${model.toUpperCase().slice(0, 12)}` : 'LIVE · DUPLEX';
+  }
+  return VOX_ROUTE_TAGS[vox.backend] || `VOX:${vox.backend.toUpperCase().slice(0, 4)}`;
+}
+
+function voxPhaseText(vox) {
+  const keyMap = {
+    speaking: 'stage_ops.vox_phase_speaking',
+    listening: 'stage_ops.vox_phase_listening',
+    live: 'stage_ops.vox_phase_live',
+    backchannel: 'stage_ops.vox_phase_backchannel',
+    barge_in: 'stage_ops.vox_phase_barge_in',
+    queued: 'stage_ops.vox_phase_queued',
+  };
+  const label = t(keyMap[vox.phase] || 'stage_ops.vox_phase_speaking');
+  return vox.epoch > 0 ? `${label} · EP#${vox.epoch}` : label;
+}
+
 export function createStageOpsHudController({
   containerEl,
   onCancelDelegated,
   onLocateTurn,
+  onStopVoice,
+  onToggleLive,
 } = {}) {
   let latestOps = null;
+  let latestVox = null;
   let lastSig = '';
   const cancellingIds = new Set();
 
   function render(force = false) {
     if (!containerEl) return;
     const ops = normalizeLiveOps(latestOps);
+    const vox = normalizeVoiceTelemetry(latestVox);
     const hasTools = ops.active_tools.length > 0;
     const hasDelegations = ops.active_delegations.length > 0;
     const hasFailover = Boolean(ops.failover);
-    const active = hasTools || hasDelegations || hasFailover;
+    const hasVox = Boolean(vox.active);
+    const active = hasTools || hasDelegations || hasFailover || hasVox;
 
-    const sig = active ? `${getLocale()}|${JSON.stringify(ops)}` : 'idle';
+    const sig = active ? `${getLocale()}|${JSON.stringify(ops)}|${JSON.stringify(vox)}` : 'idle';
     if (!force && sig === lastSig) return;
     lastSig = sig;
 
@@ -96,7 +183,9 @@ export function createStageOpsHudController({
 
     const hasError = ops.active_tools.some((item) => item.status === 'error');
     const hasRunning = ops.active_tools.some((item) => item.status === 'running');
-    containerEl.dataset.state = hasError ? 'crit' : (hasFailover || hasRunning ? 'warn' : 'data');
+    containerEl.dataset.state = hasError
+      ? 'crit'
+      : (hasFailover || hasRunning || vox.bargeIn ? 'warn' : (hasVox && (vox.live || vox.speaking) ? 'ok' : 'data'));
 
     const frag = document.createDocumentFragment();
 
@@ -114,6 +203,82 @@ export function createStageOpsHudController({
         + `<span class="moss-ops-failover__route fui-num">${escapeHtml(routeText)}</span>`
         + (detail ? `<span class="moss-ops-failover__detail" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>` : '');
       frag.append(bar);
+    }
+
+    // 1.5 Live VOX / Full-Duplex Telemetry Strip
+    if (hasVox) {
+      const voxRow = document.createElement('div');
+      voxRow.className = 'moss-ops-row moss-ops-vox';
+      voxRow.dataset.voxPhase = vox.phase;
+
+      const kicker = document.createElement('span');
+      kicker.className = 'fui-label moss-ops-kicker';
+      kicker.textContent = t('stage_ops.vox_kicker');
+
+      const routeState = vox.live
+        ? 'ok'
+        : (vox.backend === 'auto' ? 'data' : (vox.backend === 'cloud_tts' ? 'intel' : 'ok'));
+      const routeBadge = document.createElement('span');
+      routeBadge.className = 'fui-badge fui-num moss-ops-vox__route';
+      routeBadge.dataset.state = routeState;
+      routeBadge.textContent = formatVoiceRouteTag(vox);
+
+      const phaseState = vox.bargeIn
+        ? 'warn'
+        : (vox.backchannel ? 'data' : (vox.speaking || vox.live ? 'ok' : 'data'));
+      const phaseEl = document.createElement('span');
+      phaseEl.className = 'moss-ops-vox__phase fui-num';
+      phaseEl.dataset.state = phaseState;
+      phaseEl.textContent = voxPhaseText(vox);
+
+      voxRow.append(kicker, routeBadge, phaseEl);
+
+      if (vox.queueCount > 0) {
+        const qBadge = document.createElement('span');
+        qBadge.className = 'fui-badge fui-num moss-ops-vox__queue';
+        qBadge.dataset.state = 'data';
+        qBadge.textContent = t('stage_ops.vox_queue', { n: vox.queueCount });
+        voxRow.append(qBadge);
+      }
+
+      if (vox.smartTurnReady) {
+        const stBadge = document.createElement('span');
+        stBadge.className = 'fui-badge fui-num moss-ops-vox__st';
+        stBadge.dataset.state = 'ok';
+        stBadge.title = t('stage_ops.vox_smartturn_title');
+        stBadge.textContent = t('stage_ops.vox_smartturn');
+        voxRow.append(stBadge);
+      }
+
+      if (vox.speaking || vox.realtimeAvailable || vox.live) {
+        const actions = document.createElement('span');
+        actions.className = 'moss-ops-vox__actions';
+        if (vox.speaking) {
+          const stopBtn = document.createElement('button');
+          stopBtn.type = 'button';
+          stopBtn.className = 'fui-btn moss-ops-vox-btn moss-ops-vox-stop';
+          stopBtn.dataset.state = 'crit';
+          stopBtn.dataset.stageVoxStop = 'true';
+          stopBtn.textContent = t('stage_ops.vox_stop');
+          stopBtn.title = t('stage_ops.vox_stop_title');
+          stopBtn.addEventListener('click', () => onStopVoice?.());
+          actions.append(stopBtn);
+        }
+        if (vox.realtimeAvailable || vox.live) {
+          const liveBtn = document.createElement('button');
+          liveBtn.type = 'button';
+          liveBtn.className = 'fui-btn moss-ops-vox-btn moss-ops-vox-live';
+          liveBtn.dataset.stageVoxLive = 'true';
+          liveBtn.dataset.state = vox.live ? 'ok' : 'data';
+          liveBtn.setAttribute('aria-pressed', String(vox.live));
+          liveBtn.textContent = t(vox.live ? 'voice.live_on' : 'voice.live_btn');
+          liveBtn.addEventListener('click', () => onToggleLive?.());
+          actions.append(liveBtn);
+        }
+        voxRow.append(actions);
+      }
+
+      frag.append(voxRow);
     }
 
     // 2. Live Tool Pipeline Capsules
@@ -216,12 +381,18 @@ export function createStageOpsHudController({
     render(false);
   }
 
+  function setVoiceTelemetry(vox) {
+    latestVox = vox && typeof vox === 'object' ? vox : null;
+    render(false);
+  }
+
   function refreshI18n() {
     render(true);
   }
 
   return {
     update,
+    setVoiceTelemetry,
     refreshI18n,
   };
 }

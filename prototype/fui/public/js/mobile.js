@@ -590,6 +590,7 @@ function render(state) {
     persSel.value = state.personality_id;
   }
   if (state.tactical_mode) tacticalUi.syncMode(state.tactical_mode);
+  voiceBridge.syncVoiceBackendFromState(state?.voice_backend);
   if (state.model_id && [...modelSel.options].some((o) => o.value === state.model_id)) {
     modelSel.value = state.model_id;
   }

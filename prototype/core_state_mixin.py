@@ -454,6 +454,28 @@ class _MossStateMixin:
                 turn["suggestions"] = suggestions
         return turn
 
+    def _voice_backend_summary(self) -> dict:
+        """Compact read-only voice backend status for cross-device SSE sync (zero secrets/blocking)."""
+        speech = getattr(self, "speech", None)
+        reg = getattr(speech, "backends", None) or getattr(speech, "backend_registry", None)
+        raw_active = getattr(reg, "active", None) if reg is not None else None
+        raw_res = getattr(reg, "resident_gpu_backend", None) if reg is not None else None
+        active = redact_secrets(raw_active).strip().lower()[:32] if isinstance(raw_active, str) and raw_active.strip() else "omnivoice"
+        resident = redact_secrets(raw_res).strip().lower()[:32] if isinstance(raw_res, str) and raw_res.strip() else None
+        raw_st = getattr(reg, "smart_turn_ready", None) if reg is not None else None
+        if isinstance(raw_st, bool):
+            st_ready = raw_st
+        else:
+            st_ready = getattr(self, "_cached_smart_turn_ready", None)
+            if not isinstance(st_ready, bool):
+                try:
+                    from voice_backends import get_smart_turn_status
+                    st_ready = bool((get_smart_turn_status() or {}).get("ready"))
+                except Exception:
+                    st_ready = False
+                self._cached_smart_turn_ready = st_ready
+        return {"active": active, "resident_gpu_backend": resident, "smart_turn_ready": st_ready}
+
     def _state_metadata(self, owner_code=None):
         owner = self.normalize_owner(owner_code)
         with self._db_lock:
@@ -491,6 +513,7 @@ class _MossStateMixin:
             "memory_backend": "mem0" if self.index else "sqlite",
             "memory_index_error": self.index.error if self.index else None,
             "live_ops": live_ops,
+            "voice_backend": self._voice_backend_summary(),
         }
 
     def state(self, *, transport_owner=None, owner_code=None):

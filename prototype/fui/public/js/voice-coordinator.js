@@ -25,6 +25,7 @@ export function createVoiceCoordinator({
   getBenBen,
   getAuthPrefs,
   isWorking,
+  onVoiceTelemetry,
   reportFailure,
 }) {
   const {
@@ -49,6 +50,12 @@ export function createVoiceCoordinator({
   let realtimeInfo = { available: false, model: '', host: '', reason: '' };
   let backendsProbed = false;
   let backendsFetching = false;
+  let voiceBackend = 'omnivoice';
+  let residentGpuBackend = null;
+  let smartTurnReady = false;
+  let realtimeEpoch = 0;
+  let lastDuplexStatus = '';
+  let lastTelemetrySig = '';
 
   let voiceMicActive = false;
   let voiceSpeaking = false;
@@ -136,6 +143,52 @@ export function createVoiceCoordinator({
   }
 
   /* ── Mic Ducking, Audio Frames & Duplex Voice Engine ── */
+  function buildVoiceTelemetry() {
+    const queueCount = deferredQueue.size();
+    const paused = Boolean(voice?.isPaused?.());
+    const live = Boolean(realtimeActive);
+    const speaking = Boolean(voiceSpeaking);
+    const listening = Boolean(voiceMicActive);
+    const backchannel = paused || lastDuplexStatus === 'voice.resumed';
+    const bargeIn = lastDuplexStatus === 'voice.interrupted' && (speaking || listening || live);
+    const localEpoch = Number(voice?.getOutputEpoch?.() || 0);
+    const epoch = live ? Math.max(realtimeEpoch, localEpoch) : localEpoch;
+    let phase = 'idle';
+    if (live) phase = speaking ? 'speaking' : 'live';
+    else if (backchannel) phase = 'backchannel';
+    else if (bargeIn) phase = 'barge_in';
+    else if (speaking) phase = 'speaking';
+    else if (listening) phase = 'listening';
+    else if (queueCount > 0) phase = 'queued';
+    const active = speaking || listening || live || backchannel || bargeIn || queueCount > 0;
+    return {
+      active,
+      speaking,
+      listening,
+      live,
+      paused,
+      backchannel,
+      bargeIn,
+      phase,
+      epoch,
+      queueCount,
+      backend: voiceBackend || 'omnivoice',
+      residentGpuBackend,
+      smartTurnReady,
+      realtimeAvailable: Boolean(realtimeInfo.available),
+      realtimeModel: realtimeInfo.model || '',
+    };
+  }
+
+  function emitVoiceTelemetry() {
+    if (typeof onVoiceTelemetry !== 'function') return;
+    const snap = buildVoiceTelemetry();
+    const sig = JSON.stringify(snap);
+    if (sig === lastTelemetrySig) return;
+    lastTelemetrySig = sig;
+    onVoiceTelemetry(snap);
+  }
+
   function syncVoiceUi(statusKey = voiceSpeaking ? 'voice.speaking' : realtimeActive ? 'voice.live_active' : voiceMicActive ? 'voice.listening' : 'voice.ready', extra = '') {
     const canInterrupt = voiceMicActive || realtimeActive || voice.isBusy?.() || voiceSpeaking || Boolean(isWorking?.()) || hudPopups.hasPlayingMedia();
     getDialogue()?.setVoiceUi({ micActive: voiceMicActive, canInterrupt, statusKey, extra });
@@ -164,6 +217,7 @@ export function createVoiceCoordinator({
     getBenBen()?.updateContext({ micActive: active });
     syncVoiceUi();
     statusDeck.updateBannerAndStage();
+    emitVoiceTelemetry();
   }
 
   function onMicFrame(frame) {
@@ -180,10 +234,13 @@ export function createVoiceCoordinator({
     onMicFrame,
     onSpeechState({ active }) {
       voiceSpeaking = active;
+      if (!active && lastDuplexStatus === 'voice.resumed') lastDuplexStatus = '';
+      if (active && lastDuplexStatus === 'voice.interrupted') lastDuplexStatus = '';
       hudPopups.notifySpeechState?.({ active });
       getBenBen()?.updateContext({ speaking: active });
       syncVoiceUi();
       statusDeck.updateBannerAndStage();
+      emitVoiceTelemetry();
     },
     onSpeechFrame(frame) {
       telemetry.updateAudioChannel('moss', frame);
@@ -201,7 +258,10 @@ export function createVoiceCoordinator({
       else if (key === 'voice.ready' || key === 'voice.unavailable' || key === 'voice.disabled' || key === 'voice.interrupted') {
         hudPopups.notifySpeechState?.({ active: voiceSpeaking, preparing: false });
       }
+      if (key === 'voice.resumed' || key === 'voice.interrupted') lastDuplexStatus = key;
+      else if (key === 'voice.ready') lastDuplexStatus = '';
       syncVoiceUi(key, extra);
+      emitVoiceTelemetry();
     },
   });
 
@@ -211,7 +271,12 @@ export function createVoiceCoordinator({
     onTranscript: (text, context) => getDialogue()?.submitText(text, context),
     onMicState,
     onMicFrame,
-    onStatus: syncVoiceUi,
+    onStatus: (key, extra = '') => {
+      if (key === 'voice.resumed' || key === 'voice.interrupted') lastDuplexStatus = key;
+      else if (key === 'voice.ready') lastDuplexStatus = '';
+      syncVoiceUi(key, extra);
+      emitVoiceTelemetry();
+    },
     focusComposer: () => getDialogue()?.focusInput(),
     targetsPlayback: (instruction) => isExplicitPlaybackControl(instruction) && hudPopups.hasPlayingMedia(),
   });
@@ -238,6 +303,7 @@ export function createVoiceCoordinator({
       realtimeActive = Boolean(info.active);
       voiceSpeaking = Boolean(info.speaking);
       voiceMicActive = Boolean(info.active);
+      if (Number.isFinite(info.epoch)) realtimeEpoch = Math.max(0, Math.round(info.epoch));
       hudPopups.notifySpeechState?.({ active: voiceSpeaking });
       getBenBen()?.updateContext({ speaking: voiceSpeaking, micActive: voiceMicActive });
       syncLiveBtn();
@@ -247,6 +313,7 @@ export function createVoiceCoordinator({
       else if (info.state === 'error') syncVoiceUi('voice.live_error', info.error || '');
       else syncVoiceUi('voice.ready');
       statusDeck.updateBannerAndStage();
+      emitVoiceTelemetry();
     },
   });
 
@@ -286,6 +353,15 @@ export function createVoiceCoordinator({
       const resp = await fetch('/api/voice/backends', { cache: 'no-store' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
+      if (typeof data?.active === 'string' && data.active.trim()) {
+        voiceBackend = data.active.trim().toLowerCase();
+      }
+      if (data && 'resident_gpu_backend' in data) {
+        residentGpuBackend = data.resident_gpu_backend ? String(data.resident_gpu_backend).trim().toLowerCase() : null;
+      }
+      if (data?.smart_turn && typeof data.smart_turn.ready === 'boolean') {
+        smartTurnReady = data.smart_turn.ready;
+      }
       const rt = data?.realtime_live || {};
       realtimeInfo = {
         available: Boolean(rt.available),
@@ -299,6 +375,7 @@ export function createVoiceCoordinator({
     } finally {
       backendsFetching = false;
       syncLiveBtn();
+      emitVoiceTelemetry();
     }
     return realtimeInfo;
   }
@@ -353,6 +430,15 @@ export function createVoiceCoordinator({
         reportFailure?.(new Error(errMsg));
         return { ok: false, error: errMsg };
       }
+      if (typeof data?.active === 'string' && data.active.trim()) {
+        voiceBackend = data.active.trim().toLowerCase();
+      }
+      if (data && 'resident_gpu_backend' in data) {
+        residentGpuBackend = data.resident_gpu_backend ? String(data.resident_gpu_backend).trim().toLowerCase() : null;
+      }
+      if (data?.smart_turn && typeof data.smart_turn.ready === 'boolean') {
+        smartTurnReady = data.smart_turn.ready;
+      }
       const rt = data?.realtime_live;
       if (rt && typeof rt === 'object') {
         realtimeInfo = {
@@ -364,6 +450,7 @@ export function createVoiceCoordinator({
         backendsProbed = true;
         syncLiveBtn();
       }
+      emitVoiceTelemetry();
       window.dispatchEvent(new CustomEvent('moss-voice-backend-changed', { detail: data }));
       telemetry.addLog({
         time: Date.now(),
@@ -379,9 +466,52 @@ export function createVoiceCoordinator({
       return { ok: false, error: errMsg };
     }
   }
+
+  function syncBackendFromState(vb) {
+    if (!vb || typeof vb !== 'object') return;
+    const nextActive = String(vb.active || voiceBackend || 'omnivoice').trim().toLowerCase() || 'omnivoice';
+    const nextGpu = vb.resident_gpu_backend !== undefined
+      ? (vb.resident_gpu_backend ? String(vb.resident_gpu_backend).trim().toLowerCase() : null)
+      : residentGpuBackend;
+    const nextSmartTurn = typeof vb.smart_turn_ready === 'boolean'
+      ? vb.smart_turn_ready
+      : (vb.smart_turn && typeof vb.smart_turn.ready === 'boolean' ? vb.smart_turn.ready : smartTurnReady);
+    const changed = nextActive !== voiceBackend || nextGpu !== residentGpuBackend || Boolean(nextSmartTurn) !== smartTurnReady;
+    voiceBackend = nextActive;
+    residentGpuBackend = nextGpu;
+    smartTurnReady = Boolean(nextSmartTurn);
+    if (!changed) return;
+    emitVoiceTelemetry();
+    window.dispatchEvent(new CustomEvent('moss-voice-backend-changed', {
+      detail: {
+        active: voiceBackend,
+        resident_gpu_backend: residentGpuBackend,
+        smart_turn_ready: smartTurnReady,
+        smart_turn: { ready: smartTurnReady },
+        fromSse: true,
+      },
+    }));
+  }
+
   window.addEventListener('moss-providers-changed', () => { void refreshVoiceBackends(); });
   window.addEventListener('moss-voice-backend-changed', (ev) => {
-    const rt = ev.detail?.realtime_live;
+    const detail = ev.detail;
+    if (!detail || typeof detail !== 'object') {
+      void refreshVoiceBackends();
+      return;
+    }
+    if (typeof detail.active === 'string' && detail.active.trim()) {
+      voiceBackend = detail.active.trim().toLowerCase();
+    }
+    if ('resident_gpu_backend' in detail) {
+      residentGpuBackend = detail.resident_gpu_backend ? String(detail.resident_gpu_backend).trim().toLowerCase() : null;
+    }
+    if (typeof detail.smart_turn_ready === 'boolean') {
+      smartTurnReady = detail.smart_turn_ready;
+    } else if (detail.smart_turn && typeof detail.smart_turn.ready === 'boolean') {
+      smartTurnReady = detail.smart_turn.ready;
+    }
+    const rt = detail.realtime_live;
     if (rt && typeof rt === 'object') {
       realtimeInfo = {
         available: Boolean(rt.available),
@@ -391,9 +521,10 @@ export function createVoiceCoordinator({
       };
       backendsProbed = true;
       syncLiveBtn();
-    } else {
+    } else if (!detail.fromSse) {
       void refreshVoiceBackends();
     }
+    emitVoiceTelemetry();
   });
   syncLiveBtn();
 
@@ -414,6 +545,7 @@ export function createVoiceCoordinator({
     const nextItem = deferredQueue.flushIfReady({ idle, remainingMs, now: Date.now() });
     if (nextItem) {
       if (deferredQueue.size() === 0) stopDeferredPoll();
+      emitVoiceTelemetry();
       voice.prepareOutput();
       void voice.speakText(nextItem.text, { category: nextItem.category || 'reply', optional: true });
     }
@@ -540,6 +672,7 @@ export function createVoiceCoordinator({
       prevDelegatedStates.set(tr.id, job.status);
       if (tr.status === 'cancelled' || job.status === 'cancelled') {
         deferredQueue.cancel(tr.id);
+        emitVoiceTelemetry();
         continue;
       }
       const becameDone = !meta.initial && prevStatus === 'pending' && job.status === 'completed';
@@ -548,6 +681,7 @@ export function createVoiceCoordinator({
           ? t('voice.delegated_weather_ready', { city: tr.weather.city })
           : t('voice.delegated_ready');
         if (deferredQueue.enqueue({ id: tr.id, text: notice, category: 'reply', readyAt: Date.now() })) {
+          emitVoiceTelemetry();
           armDeferredPoll();
           maybeFlushDeferred();
         }
@@ -574,22 +708,32 @@ export function createVoiceCoordinator({
   function stopSpeech() {
     if (realtimeActive) realtimeClient.interrupt();
     voice.interrupt();
+    lastDuplexStatus = 'voice.interrupted';
     syncVoiceUi('voice.interrupted');
+    emitVoiceTelemetry();
   }
 
   function interruptOrCancel() {
     if (realtimeActive) {
       realtimeClient.interrupt();
+      lastDuplexStatus = 'voice.interrupted';
       syncVoiceUi('voice.interrupted');
+      emitVoiceTelemetry();
       return;
     }
     const wasSpeaking = voice.isSpeaking() || voice.isBusy?.();
     voice.interrupt();
-    if (wasSpeaking) { syncVoiceUi('voice.interrupted'); return; }
+    if (wasSpeaking) {
+      lastDuplexStatus = 'voice.interrupted';
+      syncVoiceUi('voice.interrupted');
+      emitVoiceTelemetry();
+      return;
+    }
     hudPopups.pauseMedia();
     const active = (api.getState().turns || []).find((tr) => tr.status === 'thinking' || tr.status === 'saving');
     if (active) api.postAction('cancel', { turn_id: active.id }).catch(reportFailure);
     syncVoiceUi('voice.interrupted');
+    emitVoiceTelemetry();
   }
 
   function speakTurn(turn) {
@@ -620,6 +764,7 @@ export function createVoiceCoordinator({
     },
     toggleRealtimeLive,
     selectVoiceBackend,
+    syncBackendFromState,
     isRealtimeActive: () => realtimeActive,
     refreshVoiceBackends,
     prepareOutput: () => voice.prepareOutput(),
@@ -630,10 +775,12 @@ export function createVoiceCoordinator({
         stopDeferredPoll();
         if (realtimeActive) realtimeClient.stop({ reason: verb });
       }
+      emitVoiceTelemetry();
       return voice.userAction(verb, payload, state, opts);
     },
     silenceWeather: (turnId) => {
       if (turnId) deferredQueue.cancel(turnId);
+      emitVoiceTelemetry();
       return voice.silenceWeather(turnId);
     },
     acceptWake: (ticket) => voice.acceptWake(ticket),

@@ -1,45 +1,31 @@
-import {
-  conversationSpeech, explicitRecitation, expressiveText, isVerseCategory,
-} from '/static/speech-delivery.js?v=v5-erhua';
+import { conversationSpeech, explicitRecitation } from '/static/speech-delivery.js?v=v5-erhua';
 import { createGreetingAudioCache } from './prepared-greeting.js';
 import { openBestMicStream, rankMicDevices, watchBestMicChange } from './mic-selector.js';
 import { createOutputEpoch, isStatementSpeech } from './duplex-policy.js';
 import {
   SPEECH_ROOM_KEY,
   buildActiveMicInfo,
-  canBatchSentencePair,
   computePcmRms,
   createSessionWarmManager,
   encodePcmWav,
   fetchGreetingClips,
-  fetchSpeakBatch,
-  fetchWavResponse,
-  leadingReplySilence,
   playbackPlan,
-  prefetchSlot,
   prepareForDeviceQuery,
   prepareForReading,
-  quietEdges,
   requestVoice,
-  resolvePreparedLead,
   selectLeadingSpeechCandidate,
   stripWakePrefix,
-  timedCaptions,
   validRoomAmount,
-  waitForPause,
 } from './voice-audio-utils.js';
+import { createVoicePlayback } from './voice-playback.js';
 
 /**
  * Voice I/O Engine for MOSS 550W Console.
  *
  * - Microphone input (simulated fallback): 16 kHz mono PCM WAV capture with Web Audio AnalyserNode.
  *   (Live duplex capture is orchestrated by duplex-voice.js / agent-voice.moss.js.)
- * - Speech output: OmniVoice TTS playback via POST /api/speak & /api/speak-batch with
- *   Chinese/verse segmentation, explicit narration & inline [pause] cues, leading zero-silence
- *   skip, inter-segment quiet-edge trimming, early lead/first-paragraph pre-synthesis,
- *   draft/thinking pre-import, cached short music cues with background full-title warming,
- *   automatic media ducking, audio-synced timed captions, live AnalyserNode FFT feed,
- *   and instant interrupt.
+ * - Speech output: delegated to ./voice-playback.js (OmniVoice TTS playback, batch prefetch,
+ *   media ducking, timed captions, live AnalyserNode FFT feed, and instant interrupt).
  */
 
 export function createVoiceEngine({
@@ -87,21 +73,13 @@ export function createVoiceEngine({
   let micHasVoice = false;
   let simFailedMicIds = new Set();
 
-  // TTS output & pre-preparation state
-  let ttsCtx = null;
-  let ttsAnalyser = null;
-  let ttsResuming = null;
-  let openingOutput = null;
-  let ttsSource = null;
-  let ttsAbort = null;
-  let ttsId = null;
-  let speechCounter = 0;
-  let ttsActive = false;
-  let ttsRaf = 0;
+  // TTS output & pre-preparation state (shared with voice-playback.js)
   const outputEpoch = createOutputEpoch(0);
-  let speechPaused = false;
-  let currentAudioEnd = 0;
-  let currentSpokenText = '';
+  const tts = {
+    ctx: null, analyser: null, resuming: null, openingOutput: null,
+    source: null, abort: null, id: null, counter: 0, active: false,
+    raf: 0, paused: false, audioEnd: 0, spokenText: '', held: null, prepared: null,
+  };
   let lastSpeechState = null;
   let lastImportRequest = -Infinity;
   let speechPrepare = false;
@@ -113,8 +91,6 @@ export function createVoiceEngine({
   let draftTimer = 0;
   let composingDraft;
   let owner = null;
-  let prepared = null;
-  let held = null;
   const observed = new Set();
 
   function setActiveMicInfo(track = null, meta = null) {
@@ -200,7 +176,7 @@ export function createVoiceEngine({
       return;
     }
     if (micOpening) return;
-    if (ttsActive && !bargeInEnabled) interruptSpeech();
+    if (tts.active && !bargeInEnabled) interruptSpeech();
     if (!navigator.mediaDevices?.getUserMedia) {
       onStatus?.('voice.no_mic');
       return;
@@ -266,7 +242,7 @@ export function createVoiceEngine({
           micHasVoice = true;
           micVoiceStreak += 1;
           micSpokeAt = now;
-          if (ttsActive && micVoiceStreak >= 3) interruptSpeech();
+          if (tts.active && micVoiceStreak >= 3) interruptSpeech();
         } else {
           micVoiceStreak = 0;
           if (micHasVoice && now - micSpokeAt > 1250 && now - micStartedAt > 900) {
@@ -350,35 +326,35 @@ export function createVoiceEngine({
   const syncSessionWarm = (opts) => sessionWarm.sync(opts);
 
   function discardPrepared() {
-    prepared?.aborter.abort();
-    prepared = null;
+    tts.prepared?.aborter.abort();
+    tts.prepared = null;
   }
 
   function interruptSpeech() {
     const epoch = outputEpoch.nextEpoch();
     discardPrepared();
-    const id = ttsId;
-    ttsId = null;
-    if (ttsAbort) {
-      ttsAbort.abort();
-      ttsAbort = null;
+    const id = tts.id;
+    tts.id = null;
+    if (tts.abort) {
+      tts.abort.abort();
+      tts.abort = null;
     }
-    held = null;
-    currentAudioEnd = 0;
-    currentSpokenText = '';
-    if (speechPaused) {
-      speechPaused = false;
-      ttsCtx?.resume?.().catch(() => {});
+    tts.held = null;
+    tts.audioEnd = 0;
+    tts.spokenText = '';
+    if (tts.paused) {
+      tts.paused = false;
+      tts.ctx?.resume?.().catch(() => {});
     }
-    if (ttsSource) {
-      try { ttsSource.stop(); } catch { /* ignore */ }
-      try { ttsSource.disconnect(); } catch { /* ignore */ }
-      ttsSource = null;
+    if (tts.source) {
+      try { tts.source.stop(); } catch { /* ignore */ }
+      try { tts.source.disconnect(); } catch { /* ignore */ }
+      tts.source = null;
     }
-    cancelAnimationFrame(ttsRaf);
-    ttsRaf = 0;
-    const wasActive = ttsActive;
-    ttsActive = false;
+    cancelAnimationFrame(tts.raf);
+    tts.raf = 0;
+    const wasActive = tts.active;
+    tts.active = false;
     onSpeechFrame?.(null);
     onSpeechState?.({ active: false });
     onCaption?.('');
@@ -388,21 +364,21 @@ export function createVoiceEngine({
   }
 
   function pauseSpeech() {
-    if (!ttsActive || !ttsCtx || ttsCtx.state !== 'running') return false;
-    speechPaused = true;
-    void ttsCtx.suspend().catch(() => {});
-    emitSpeech('pause', { id: ttsId, epoch: outputEpoch.currentEpoch() });
+    if (!tts.active || !tts.ctx || tts.ctx.state !== 'running') return false;
+    tts.paused = true;
+    void tts.ctx.suspend().catch(() => {});
+    emitSpeech('pause', { id: tts.id, epoch: outputEpoch.currentEpoch() });
     return true;
   }
   function resumeSpeech() {
-    if (!speechPaused || !ttsActive || !ttsCtx) return false;
-    speechPaused = false;
-    void ttsCtx.resume().catch(() => {});
-    emitSpeech('resume', { id: ttsId, epoch: outputEpoch.currentEpoch() });
+    if (!tts.paused || !tts.active || !tts.ctx) return false;
+    tts.paused = false;
+    void tts.ctx.resume().catch(() => {});
+    emitSpeech('resume', { id: tts.id, epoch: outputEpoch.currentEpoch() });
     return true;
   }
   function getRemainingMs() {
-    return (!ttsActive || !ttsCtx || !currentAudioEnd) ? 0 : Math.max(0, (currentAudioEnd - ttsCtx.currentTime) * 1000);
+    return (!tts.active || !tts.ctx || !tts.audioEnd) ? 0 : Math.max(0, (tts.audioEnd - tts.ctx.currentTime) * 1000);
   }
 
   function prepareImports() {
@@ -416,7 +392,7 @@ export function createVoiceEngine({
   }
 
   function canPrepareDraft() {
-    return speechPrepare && ttsEnabled && !ttsActive && !draftBusy && draftChat &&
+    return speechPrepare && ttsEnabled && !tts.active && !draftBusy && draftChat &&
       getMode?.() === 'live' && !document.hidden && document.hasFocus() &&
       document.activeElement === composerEl;
   }
@@ -452,7 +428,7 @@ export function createVoiceEngine({
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       clearDraftPreparation();
-      if (prepared?.localReading) discardPrepared();
+      if (tts.prepared?.localReading) discardPrepared();
       releaseSessionWarm('idle');
       return;
     }
@@ -462,30 +438,30 @@ export function createVoiceEngine({
   window.addEventListener('pagehide', () => releaseSessionWarm('idle'));
 
   function speechContext() {
-    if (!ttsCtx || ttsCtx.state === 'closed') {
-      ttsCtx = new AudioContext();
-      ttsAnalyser = ttsCtx.createAnalyser();
-      ttsAnalyser.fftSize = 512;
-      ttsAnalyser.smoothingTimeConstant = 0.75;
-      ttsAnalyser.connect(ttsCtx.destination);
+    if (!tts.ctx || tts.ctx.state === 'closed') {
+      tts.ctx = new AudioContext();
+      tts.analyser = tts.ctx.createAnalyser();
+      tts.analyser.fftSize = 512;
+      tts.analyser.smoothingTimeConstant = 0.75;
+      tts.analyser.connect(tts.ctx.destination);
     }
-    return ttsCtx;
+    return tts.ctx;
   }
 
   function unlock() {
     const ctx = speechContext();
     if (ctx.state === 'running') return;
     const resume = ctx.resume().catch(() => {});
-    ttsResuming = resume;
-    void resume.then(() => { if (ttsResuming === resume) ttsResuming = null; });
+    tts.resuming = resume;
+    void resume.then(() => { if (tts.resuming === resume) tts.resuming = null; });
   }
 
   function prepareOutput({ deferred = false } = {}) {
     if (!ttsEnabled || getMode?.() !== 'live') return;
-    if (deferred && !ttsCtx) {
-      openingOutput ??= new Promise((resolve) => setTimeout(() => {
+    if (deferred && !tts.ctx) {
+      tts.openingOutput ??= new Promise((resolve) => setTimeout(() => {
         prepareOutput();
-        openingOutput = null;
+        tts.openingOutput = null;
         resolve();
       }, 0));
       return;
@@ -493,8 +469,14 @@ export function createVoiceEngine({
     try { unlock(); } catch { /* No output device available. */ }
   }
 
+  function activeMediaNodes() {
+    const fromCallback = getMediaElements?.() || [];
+    const fromDom = [...document.querySelectorAll('#hud-layer audio, #hud-layer video.moss-fui-video, .media-audio')];
+    return [...new Set([...fromCallback, ...fromDom])].filter((el) => el?.isConnected);
+  }
+
   async function openSpeechOutput(signal) {
-    if (openingOutput) await openingOutput;
+    if (tts.openingOutput) await tts.openingOutput;
     if (signal.aborted) return;
     const ctx = speechContext();
     if (ctx.state === 'running') return;
@@ -508,9 +490,9 @@ export function createVoiceEngine({
       function abort() { finish(signal.reason); }
       const timer = setTimeout(() => finish(new Error('Audio output is unavailable')), 1800);
       signal.addEventListener('abort', abort, { once: true });
-      (ttsResuming || ctx.resume()).then(() => finish(), finish);
+      (tts.resuming || ctx.resume()).then(() => finish(), finish);
     });
-    if (ttsCtx.state !== 'running') throw new Error('Audio output is unavailable');
+    if (tts.ctx.state !== 'running') throw new Error('Audio output is unavailable');
   }
 
   async function prepareGreeting(text, { space = roomAmount, signal } = {}) {
@@ -528,11 +510,25 @@ export function createVoiceEngine({
     }
   }
 
-  function activeMediaNodes() {
-    const fromCallback = getMediaElements?.() || [];
-    const fromDom = [...document.querySelectorAll('#hud-layer audio, #hud-layer video.moss-fui-video, .media-audio')];
-    return [...new Set([...fromCallback, ...fromDom])].filter((el) => el?.isConnected);
-  }
+  const { speakText } = createVoicePlayback({
+    tts,
+    outputEpoch,
+    greetingCache,
+    getMode,
+    getTtsEnabled: () => ttsEnabled,
+    getRoomAmount: () => roomAmount,
+    isMicActive: () => micActive,
+    canStartOptionalSpeech,
+    getActiveMediaNodes: activeMediaNodes,
+    openSpeechOutput,
+    interruptSpeech,
+    emitSpeech,
+    onSpeechState,
+    onSpeechFrame,
+    onCaption,
+    onCaptionMeta,
+    onStatus,
+  });
 
   function userAction(action, payload = {}, state = null, { deferOutput = false, keepSpeech = false } = {}) {
     clearDraftPreparation();
@@ -574,9 +570,9 @@ export function createVoiceEngine({
       discardPrepared();
       return;
     }
-    if (prepared?.id === turn.id || !ttsEnabled || getMode?.() !== 'live' ||
+    if (tts.prepared?.id === turn.id || !ttsEnabled || getMode?.() !== 'live' ||
         turn.narration || explicitRecitation(turn.user)) return;
-    if (!ttsCtx && !openingOutput) return;
+    if (!tts.ctx && !tts.openingOutput) return;
     const reading = turn.source === 'context' ? turn.local_overview_speech_lead : null;
     if (reading && (document.hidden || !document.hasFocus())) return;
     if (!reading && turn.source !== 'holo') return;
@@ -591,373 +587,7 @@ export function createVoiceEngine({
       return null;
     }).catch(() => null);
     if (owner && owner.id === turn.id) owner.prepared = true;
-    prepared = { id: turn.id, category, first, aborter, response, roomAmount: space, localReading: Boolean(reading), sentenceLead };
-  }
-
-  async function speakText(text, {
-    category = 'reply',
-    turnId = null,
-    optional = false,
-    signal,
-    space = roomAmount,
-    useGreetingCache = false,
-    expression = undefined,
-    narration = undefined,
-    allowEdgeTrim = true,
-    replaying = false,
-  } = {}) {
-    if (category === 'greeting') { category = 'reply'; optional = true; }
-    if (!ttsEnabled) {
-      if (optional) onStatus?.('voice.disabled');
-      return 'disabled';
-    }
-    if (!text?.trim() || signal?.aborted) return 'stopped';
-    if (getMode?.() !== 'live') {
-      onStatus?.('voice.unavailable');
-      return 'unavailable';
-    }
-    if (optional && (ttsActive || micActive || canStartOptionalSpeech?.() === false)) {
-      onStatus?.('voice.busy');
-      return 'busy';
-    }
-
-    const { sentences: plannedSentences, finalPause } = playbackPlan(text, category, narration);
-    if (!plannedSentences.length) return 'unavailable';
-    const { sentences, firstSpoken, lead } = resolvePreparedLead(plannedSentences, prepared, {
-      turnId, category, space, expression, narration, replaying, useGreetingCache,
-    });
-    const trim = allowEdgeTrim && ['reply', 'warm'].includes(category) && !expression &&
-      sentences.length > 1 && firstSpoken === sentences[0].spoken;
-    const trimLead = allowEdgeTrim && ['reply', 'warm'].includes(category) && !expression && !narration && !replaying && !useGreetingCache;
-    if (lead) prepared = null;
-
-    interruptSpeech();
-    const myEpoch = outputEpoch.currentEpoch();
-    const id = turnId || `fui-voice-${++speechCounter}`;
-    const controller = lead?.aborter ?? new AbortController();
-    const cancel = () => {
-      if (ttsAbort === controller) interruptSpeech();
-    };
-    ttsId = id;
-    ttsAbort = controller;
-    ttsActive = true;
-    signal?.addEventListener('abort', cancel, { once: true });
-    emitSpeech('pending', { id });
-    onStatus?.('voice.preparing');
-
-    const ducked = new Map();
-    function duckMusic(mediaEl) {
-      if (!mediaEl || ducked.has(mediaEl)) return;
-      const original = mediaEl.volume;
-      const level = Math.min(original, 0.15);
-      let adjusted = false;
-      const observeVolume = () => { if (mediaEl.volume !== level) adjusted = true; };
-      const restore = () => {
-        if (ducked.get(mediaEl) !== restore) return;
-        ducked.delete(mediaEl);
-        mediaEl.removeEventListener('volumechange', observeVolume);
-        if (!adjusted && mediaEl.volume === level) mediaEl.volume = original;
-      };
-      mediaEl.addEventListener('volumechange', observeVolume);
-      ducked.set(mediaEl, restore);
-      mediaEl.volume = level;
-    }
-    function restoreMusic() {
-      for (const restore of ducked.values()) restore();
-    }
-    const onLateMediaStart = (ev) => {
-      if (controller.signal.aborted || !ttsActive) return;
-      const el = ev.detail?.element;
-      if (el && !el.paused) duckMusic(el);
-      else {
-        for (const node of activeMediaNodes()) if (!node.paused) duckMusic(node);
-      }
-    };
-    window.addEventListener('moss-media-start', onLateMediaStart, { signal: controller.signal });
-    controller.signal.addEventListener('abort', restoreMusic, { once: true });
-
-    let outcome = 'stopped';
-    let savedGreeting = null;
-    let resolveFinish;
-    const finishedPromise = new Promise((resolve) => { resolveFinish = resolve; });
-    held = { id, promise: finishedPromise };
-
-    try {
-      await openSpeechOutput(controller.signal);
-      if (useGreetingCache) {
-        const clips = await greetingCache.read(text, space);
-        if (clips?.length === sentences.length) savedGreeting = clips;
-      }
-      if (controller.signal.aborted) return 'stopped';
-
-      const allowsPair = !useGreetingCache && (isVerseCategory(category) || ['reply', 'warm'].includes(category));
-      let batchAvailable = false;
-      let batchFailed = false;
-
-      async function prepareOne(index) {
-        const { spoken, caption } = sentences[index];
-        const voiceText = index === 0 && !isVerseCategory(category) ? expressiveText(spoken, expression) : spoken;
-        if (savedGreeting?.[index]) {
-          const audio = await ttsCtx.decodeAudioData(await savedGreeting[index].arrayBuffer());
-          return { audio, caption, shortCue: false };
-        }
-        const automatic = category === 'media' && !replaying && sentences.length === 1;
-        const earlyResp = index === 0 ? await lead?.response : null;
-        if (controller.signal.aborted) throw controller.signal.reason;
-        const resp = earlyResp ?? await fetchWavResponse(voiceText, category, space, controller.signal, automatic);
-        batchAvailable = allowsPair && resp.headers.get('X-MOSS-Batch-Capable') === '1';
-        const shortCue = resp.headers.get('X-MOSS-Announcement') === 'short';
-        if (shortCue && turnId) {
-          let warmed = false;
-          let warmTimer = 0;
-          const warm = (ev) => {
-            if (warmed || ev.detail?.turnId !== turnId) return;
-            warmed = true;
-            clearTimeout(warmTimer);
-            window.removeEventListener('moss-media-start', warm);
-            void finishedPromise.then(() => {
-              if (outcome === true) {
-                return requestVoice(voiceText, category, false, undefined, space)
-                  .then((r) => r.body?.cancel()).catch(() => {});
-              }
-            }).catch(() => {});
-          };
-          const alreadyPlaying = activeMediaNodes().some((n) => !n.paused && !n.ended);
-          if (alreadyPlaying) {
-            warm({ detail: { turnId } });
-          } else {
-            window.addEventListener('moss-media-start', warm);
-            warmTimer = setTimeout(() => window.removeEventListener('moss-media-start', warm), 12000);
-          }
-        }
-        const audio = await ttsCtx.decodeAudioData(await resp.arrayBuffer());
-        if (!outputEpoch.isCurrent(myEpoch)) throw new DOMException('Stale output epoch', 'AbortError');
-        return { audio, caption, shortCue };
-      }
-
-      async function preparePair(index) {
-        const parts = sentences.slice(index, index + 2);
-        const res = await fetchSpeakBatch(parts, {
-          category, space, signal: controller.signal, decodeAudioData: (buf) => ttsCtx.decodeAudioData(buf),
-        });
-        if (!res.ok) {
-          batchFailed = true;
-          return null;
-        }
-        batchAvailable = res.batchAvailable;
-        return res.decoded;
-      }
-
-      const queue = [prefetchSlot(prepareOne(0))];
-      let audioEnd = null;
-
-      async function pauseIfNeeded(ms) {
-        const elapsed = audioEnd === null ? 0 : Math.max(0, (ttsCtx.currentTime - audioEnd) * 1000);
-        if (ms <= elapsed) return;
-        await waitForPause(ms - elapsed, controller.signal);
-      }
-
-      function fillQueue(index, playingSeconds) {
-        if (queue.length || index >= sentences.length) return;
-        const parts = sentences.slice(index, index + 2);
-        if (batchAvailable && !batchFailed && canBatchSentencePair(parts, playingSeconds)) {
-          const pair = preparePair(index);
-          const first = pair.then((value) => (value ? value[0] : prepareOne(index)));
-          const second = pair.then((value) => (value ? value[1] : first.then(() => prepareOne(index + 1))));
-          queue.push(prefetchSlot(first), prefetchSlot(second));
-        } else {
-          queue.push(prefetchSlot(prepareOne(index)));
-        }
-      }
-
-      for (let index = 0; index < sentences.length; index++) {
-        const next = queue.shift();
-        if (index && !next.ready) {
-          emitSpeech('pending', { id, sentence: index + 1, count: sentences.length });
-        }
-        await next.done;
-        if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
-        if (next.error) throw next.error;
-
-        const { audio, caption, shortCue } = next.value;
-        fillQueue(index + 1, audio.duration);
-        if (sentences[index].pauseBefore) {
-          await pauseIfNeeded(sentences[index].pauseBefore);
-          if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
-        }
-
-        const src = ttsCtx.createBufferSource();
-        src.buffer = audio;
-        const edges = trim && !shortCue ? quietEdges(audio) : { head: 0, tail: 0 };
-        const nextSentence = sentences[index + 1];
-        const offset = sentences[index].pauseBefore ? 0
-          : index ? edges.head : (trimLead && !shortCue ? leadingReplySilence(audio) : 0);
-        const tail = nextSentence && !nextSentence.pauseBefore ? edges.tail : 0;
-        const gain = offset || tail ? ttsCtx.createGain() : null;
-        if (gain) src.connect(gain).connect(ttsAnalyser);
-        else src.connect(ttsAnalyser);
-        ttsSource = src;
-
-        for (const mediaNode of activeMediaNodes()) {
-          if (!mediaNode.paused) duckMusic(mediaNode);
-        }
-
-        const clock = ttsCtx.currentTime;
-        const fade = 0.004;
-        if (offset) {
-          gain.gain.setValueAtTime(0, clock);
-          gain.gain.linearRampToValueAtTime(1, clock + fade);
-        }
-        const duration = audio.duration - offset;
-        audioEnd = clock + duration;
-        const fullCaption = shortCue ? '为你播放。' : caption;
-        const cues = timedCaptions(fullCaption, category, audio, offset);
-        let cueIdx = 0;
-        let lastProgress = -1;
-        let lastMetaAt = -1;
-        const timing = {
-          id,
-          text: fullCaption,
-          category,
-          sentence: index + 1,
-          count: sentences.length,
-          seconds: duration,
-          shortCue,
-        };
-        const buildCaptionMeta = (pos) => {
-          const cue = cues[cueIdx];
-          const startAt = cue?.at || 0;
-          const endAt = cueIdx + 1 < cues.length ? cues[cueIdx + 1].at : Math.max(startAt + 0.05, timing.seconds);
-          const progress = Math.min(1, Math.max(0, (pos - startAt) / Math.max(0.05, endAt - startAt)));
-          const cueCount = sentences.length > 1 ? sentences.length : cues.length;
-          const cueIndex = sentences.length > 1 ? index : cueIdx;
-          return { text: cue?.text || '', progress, cueIndex, cueCount, category };
-        };
-
-        const successor = queue[0];
-        if (tail && successor) {
-          void successor.done.then(() => {
-            if (successor.error || controller.signal.aborted || ttsSource !== src) return;
-            const tailFade = 0.018;
-            const stopAt = Math.max(clock + duration - tail, ttsCtx.currentTime + tailFade + 0.006);
-            if (stopAt >= audioEnd - 0.015) return;
-            gain.gain.setValueAtTime(1, stopAt - tailFade);
-            gain.gain.linearRampToValueAtTime(0, stopAt);
-            src.stop(stopAt);
-            audioEnd = stopAt;
-            timing.seconds = stopAt - clock;
-          });
-        }
-
-        await new Promise((resolve, reject) => {
-          const freq = new Uint8Array(ttsAnalyser.frequencyBinCount);
-          const time = new Float32Array(ttsAnalyser.fftSize);
-          const pump = () => {
-            if (!ttsActive || ttsSource !== src || !ttsAnalyser) return;
-            ttsAnalyser.getByteFrequencyData(freq);
-            ttsAnalyser.getFloatTimeDomainData(time);
-            onSpeechFrame?.({ freq, time, sampleRate: ttsCtx.sampleRate });
-            const position = Math.min(timing.seconds, Math.max(0, ttsCtx.currentTime - clock));
-            const prevCue = cueIdx;
-            while (cueIdx + 1 < cues.length && position >= cues[cueIdx + 1].at) cueIdx++;
-            if (cueIdx !== prevCue) {
-              const meta = buildCaptionMeta(position);
-              onCaption?.(meta.text);
-              onCaptionMeta?.(meta);
-              emitSpeech('progress', { ...timing, position, progress: meta.progress, cueIndex: meta.cueIndex, cueCount: meta.cueCount, caption: meta.text });
-              lastProgress = position;
-              lastMetaAt = position;
-            } else {
-              if (position - lastMetaAt >= 0.075) {
-                onCaptionMeta?.(buildCaptionMeta(position));
-                lastMetaAt = position;
-              }
-              if (position - lastProgress >= 0.24) {
-                const meta = buildCaptionMeta(position);
-                emitSpeech('progress', { ...timing, position, progress: meta.progress, cueIndex: meta.cueIndex, cueCount: meta.cueCount, caption: meta.text });
-                lastProgress = position;
-              }
-            }
-            ttsRaf = requestAnimationFrame(pump); // fui-lint-ignore: R15 active only while TTS buffer is playing
-          };
-
-          let finished = false;
-          const finish = (error) => {
-            if (finished) return;
-            finished = true;
-            controller.signal.removeEventListener('abort', abort);
-            try { src.disconnect(); } catch { /* ignore */ }
-            try { gain?.disconnect(); } catch { /* ignore */ }
-            if (ttsSource === src) {
-              ttsSource = null;
-              cancelAnimationFrame(ttsRaf);
-              ttsRaf = 0;
-              onSpeechFrame?.(null);
-            }
-            if (error) reject(error);
-            else resolve();
-          };
-          const abort = () => {
-            try { src.stop(); } catch { /* ignore */ }
-            finish();
-          };
-          src.onended = () => finish();
-          controller.signal.addEventListener('abort', abort, { once: true });
-
-          try {
-            if (offset) src.start(0, offset);
-            else src.start();
-          } catch (error) {
-            finish(error);
-            return;
-          }
-          currentAudioEnd = audioEnd;
-          currentSpokenText = fullCaption;
-          onSpeechState?.({ active: true, turnId: id });
-          onStatus?.('voice.speaking');
-          const startMeta = buildCaptionMeta(0);
-          onCaption?.(startMeta.text);
-          onCaptionMeta?.(startMeta);
-          emitSpeech('start', { ...timing, epoch: myEpoch, statement: isStatementSpeech(fullCaption), position: 0, progress: startMeta.progress, cueIndex: startMeta.cueIndex, cueCount: startMeta.cueCount, caption: startMeta.text });
-          pump();
-        });
-        if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
-      }
-
-      if (finalPause) {
-        await pauseIfNeeded(finalPause);
-        if (controller.signal.aborted) return 'stopped';
-      }
-      emitSpeech('end', { id });
-      outcome = true;
-      return outcome;
-    } catch {
-      if (controller.signal.aborted) return 'stopped';
-      emitSpeech('error', { id });
-      outcome = 'unavailable';
-      return outcome;
-    } finally {
-      window.removeEventListener('moss-media-start', onLateMediaStart);
-      controller.signal.removeEventListener('abort', restoreMusic);
-      restoreMusic();
-      resolveFinish?.();
-      controller.abort();
-      signal?.removeEventListener('abort', cancel);
-      if (ttsAbort === controller) {
-        ttsId = null;
-        ttsAbort = null;
-        ttsActive = false;
-        speechPaused = false;
-        currentAudioEnd = 0;
-        currentSpokenText = '';
-        held = null;
-        onSpeechFrame?.(null);
-        onSpeechState?.({ active: false });
-        onCaption?.('');
-        onCaptionMeta?.(null);
-        onStatus?.(outcome === 'unavailable' ? 'voice.unavailable' : 'voice.ready');
-      }
-    }
+    tts.prepared = { id: turn.id, category, first, aborter, response, roomAmount: space, localReading: Boolean(reading), sentenceLead };
   }
 
   function silenceWeather(turnId) {
@@ -980,18 +610,18 @@ export function createVoiceEngine({
     const key = latest ? `${latest.id}:${latest.status}` : null;
     if (initial || !latest) {
       lastSpeechState = key;
-      if (prepared && prepared.id !== latest?.id) discardPrepared();
+      if (tts.prepared && tts.prepared.id !== latest?.id) discardPrepared();
       return;
     }
     if (owner && owner.chat === state.chat_id && !owner.id &&
         latest.user === owner.text && !owner.previous.has(latest.id)) {
       owner.id = latest.id;
     }
-    if (prepared && (prepared.id !== latest.id || (owner && owner.chat !== state.chat_id))) {
+    if (tts.prepared && (tts.prepared.id !== latest.id || (owner && owner.chat !== state.chat_id))) {
       discardPrepared();
     }
     if (latest.status === 'cancelled') {
-      if (ttsId === latest.id || prepared?.id === latest.id) interruptSpeech();
+      if (tts.id === latest.id || tts.prepared?.id === latest.id) interruptSpeech();
       lastSpeechState = key;
       return;
     }
@@ -1008,7 +638,7 @@ export function createVoiceEngine({
     if (!['pending', 'replied', 'saved', 'error'].includes(latest.status)) return;
     if (latest.weather_job && (latest.weather_job.status !== 'completed' || latest.weather_job.late
         || owner?.weatherRequestId !== latest.id || owner.chat !== state.chat_id || owner.ownerCode !== state.owner_code || owner.quietWeather
-        || inputBusy || ttsActive || document.hidden
+        || inputBusy || tts.active || document.hidden
         || canStartOptionalSpeech?.() === false)) {
       lastSpeechState = key;
       return;
@@ -1058,8 +688,8 @@ export function createVoiceEngine({
       interruptSpeech();
     },
     stopFor(id) {
-      if (ttsId === id) interruptSpeech();
-      else if (prepared?.id === id) discardPrepared();
+      if (tts.id === id) interruptSpeech();
+      else if (tts.prepared?.id === id) discardPrepared();
     },
     userAction,
     silenceWeather,
@@ -1067,20 +697,20 @@ export function createVoiceEngine({
     prepareGreeting,
     prepareOutput,
     prepareImports,
-    isOutputReady: () => ttsCtx?.state === 'running',
-    isBusy: () => ttsActive,
+    isOutputReady: () => tts.ctx?.state === 'running',
+    isBusy: () => tts.active,
     observeState,
     listMicDevices,
     setActiveMicInfo,
     getActiveMicInfo: () => activeMicInfo,
     isMicActive: () => micActive,
-    isSpeaking: () => ttsActive,
+    isSpeaking: () => tts.active,
     getOutputEpoch: () => outputEpoch.currentEpoch(),
     bumpOutputEpoch: () => outputEpoch.nextEpoch(),
     pauseSpeech,
     resumeSpeech,
-    isPaused: () => speechPaused,
-    isSpeakingStatement: () => ttsActive && isStatementSpeech(currentSpokenText),
+    isPaused: () => tts.paused,
+    isSpeakingStatement: () => tts.active && isStatementSpeech(tts.spokenText),
     getRemainingMs,
     setTtsEnabled(on) {
       ttsEnabled = Boolean(on);
@@ -1106,7 +736,7 @@ export function createVoiceEngine({
     setSpeechRoomAmount(amount) {
       if (!validRoomAmount(amount)) return;
       roomAmount = amount;
-      if (prepared && prepared.roomAmount !== amount) discardPrepared();
+      if (tts.prepared && tts.prepared.roomAmount !== amount) discardPrepared();
       try { localStorage.setItem(SPEECH_ROOM_KEY, String(amount)); } catch { /* ignore */ }
     },
     getSpeechRoomAmount: () => roomAmount,

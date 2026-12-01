@@ -547,6 +547,17 @@ function installConsoleSettings() {
       vbProbeBtn.disabled = disabled;
       vbProbeBtn.textContent = t(vbProbing ? 'set.voice_engine_probing' : 'set.voice_engine_probe');
     }
+    if (vbSmartTurnBadge) {
+      const clickable = canAccess() && isLiveBackend() && !vbLoading && !vbSaving && !vbProbing;
+      vbSmartTurnBadge.dataset.clickable = clickable ? 'true' : 'false';
+      if (clickable) {
+        vbSmartTurnBadge.setAttribute('role', 'button');
+        vbSmartTurnBadge.tabIndex = 0;
+      } else {
+        vbSmartTurnBadge.removeAttribute('role');
+        vbSmartTurnBadge.removeAttribute('tabindex');
+      }
+    }
   }
 
   function renderProbeResult(res) {
@@ -557,11 +568,18 @@ function installConsoleSettings() {
       return;
     }
     const ok = Boolean(res.ok);
-    const backendId = String(res.backend || vbSelect?.value || vbData?.active || 'omnivoice').toUpperCase();
-    const latency = Number.isFinite(res.latency_ms) ? `${Math.round(res.latency_ms)} ms` : '—';
+    const rawBackend = String(res.backend || vbSelect?.value || vbData?.active || 'omnivoice').trim().toLowerCase();
+    const backendId = rawBackend === 'smart_turn' ? 'SMART-TURN v3.2' : rawBackend.toUpperCase();
+    const rawMs = Number(res.latency_ms);
+    const latency = Number.isFinite(rawMs)
+      ? (rawMs > 0 && rawMs < 10 && !Number.isInteger(rawMs) ? `${rawMs.toFixed(1)} ms` : `${Math.round(rawMs)} ms`)
+      : '—';
     const gpuName = res.resident_gpu_backend
       ? String(res.resident_gpu_backend).toUpperCase()
       : t('set.voice_probe_gpu_none');
+    const runtimeMetric = rawBackend === 'smart_turn' && res.runtime
+      ? `<span>CPU · ${escapeHtml(String(res.runtime).toUpperCase())}</span>`
+      : '';
     const detail = String(res.detail || '');
     vbProbeResult.hidden = false;
     vbProbeResult.dataset.state = ok ? 'ok' : 'crit';
@@ -572,6 +590,7 @@ function installConsoleSettings() {
       + `</span>`
       + `<span class="moss-voice-probe-readout__metrics fui-num">`
       + `<span>${escapeHtml(latency)}</span>`
+      + runtimeMetric
       + `<span>${escapeHtml(t('set.voice_probe_gpu'))}: ${escapeHtml(gpuName)}</span>`
       + `</span>`
       + `</div>`
@@ -603,7 +622,9 @@ function installConsoleSettings() {
       const stReady = Boolean(st.ready);
       vbSmartTurnBadge.dataset.state = stReady ? 'ok' : 'idle';
       vbSmartTurnBadge.textContent = t(stReady ? 'set.voice_smartturn_ready' : 'set.voice_smartturn_unavail');
-      vbSmartTurnBadge.title = [st.model, st.runtime].filter(Boolean).join(' · ');
+      const parts = [st.model, st.runtime].filter(Boolean);
+      if (canAccess() && isLiveBackend()) parts.push(t('set.voice_smartturn_probe_hint'));
+      vbSmartTurnBadge.title = parts.join(' · ');
     }
     if (vbSelect && !vbDirty) {
       const hasOpt = [...vbSelect.options].some((opt) => opt.value === activeId);
@@ -665,17 +686,30 @@ function installConsoleSettings() {
     }
   }
 
-  async function probeVoiceBackend() {
+  async function probeVoiceBackend(overrideBackend = null) {
     if (!canAccess() || !isLiveBackend() || vbLoading || vbSaving || vbProbing) return;
-    const backend = String(vbSelect?.value || vbData?.active || 'omnivoice');
+    const backend = String(overrideBackend || vbSelect?.value || vbData?.active || 'omnivoice');
     const payload = { backend };
-    const rawUrl = String(vbUrl?.value || '').trim();
-    if (rawUrl) payload.streaming_url = rawUrl;
+    if (backend !== 'smart_turn') {
+      const rawUrl = String(vbUrl?.value || '').trim();
+      if (rawUrl) payload.streaming_url = rawUrl;
+    }
     vbProbing = true;
     syncVoiceFormState();
-    feedback(vbFeedback, 'set.voice_probe_running');
+    feedback(vbFeedback, backend === 'smart_turn' ? 'set.voice_smartturn_probing' : 'set.voice_probe_running');
     try {
       const res = await requestApi('/api/voice/backends/probe', payload);
+      if (backend === 'smart_turn' && vbData && typeof res.ok === 'boolean') {
+        vbData = {
+          ...vbData,
+          smart_turn: {
+            ...(vbData.smart_turn || {}),
+            ready: res.ok,
+            ...(res.runtime ? { runtime: res.runtime } : {}),
+          },
+        };
+        renderVoiceBackends();
+      }
       lastProbeResult = res;
       renderProbeResult(res);
       feedback(vbFeedback);
@@ -697,12 +731,41 @@ function installConsoleSettings() {
 
   vbRefresh?.addEventListener('click', () => { vbDirty = false; void loadVoiceBackends(); });
   vbProbeBtn?.addEventListener('click', () => { void probeVoiceBackend(); });
+  vbSmartTurnBadge?.addEventListener('click', () => {
+    if (!canAccess() || !isLiveBackend()) return;
+    void probeVoiceBackend('smart_turn');
+  });
+  vbSmartTurnBadge?.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    if (!canAccess() || !isLiveBackend()) return;
+    ev.preventDefault();
+    void probeVoiceBackend('smart_turn');
+  });
   window.addEventListener('moss-voice-backend-changed', (ev) => {
-    if (ev.detail && Array.isArray(ev.detail.backends)) {
-      vbData = ev.detail;
+    const detail = ev.detail;
+    if (!detail || typeof detail !== 'object') return;
+    if (Array.isArray(detail.backends)) {
+      vbData = detail;
       vbLoaded = true;
       vbDirty = false;
       renderVoiceBackends();
+      return;
+    }
+    if (typeof detail.active === 'string') {
+      if (vbData) {
+        vbData = {
+          ...vbData,
+          active: detail.active,
+          ...(detail.resident_gpu_backend !== undefined ? { resident_gpu_backend: detail.resident_gpu_backend } : {}),
+          ...(typeof detail.smart_turn_ready === 'boolean'
+            ? { smart_turn: { ...(vbData.smart_turn || {}), ready: detail.smart_turn_ready } }
+            : {}),
+        };
+        vbDirty = false;
+        renderVoiceBackends();
+      } else if (dialog.open && !vbCard?.closest('[hidden]')) {
+        void loadVoiceBackends();
+      }
     }
   });
   vbForm?.addEventListener('input', () => { vbDirty = true; });

@@ -41,7 +41,7 @@ AUTO_SHORT_REPLY_MAX_CHARS = 90
 DNS_VALIDATE_TIMEOUT_SECONDS = 3.0
 
 VALID_BACKEND_IDS: tuple[str, ...] = ("omnivoice", "auto", "streaming_local", "cloud_tts")
-VALID_PROBE_BACKEND_IDS: tuple[str, ...] = ("omnivoice", "auto", "streaming_local", "cloud_tts", "realtime_live")
+VALID_PROBE_BACKEND_IDS: tuple[str, ...] = ("omnivoice", "auto", "streaming_local", "cloud_tts", "realtime_live", "smart_turn")
 LOCAL_GPU_BACKENDS: frozenset[str] = frozenset({"omnivoice", "streaming_local"})
 AUTO_HIGH_FIDELITY_CATEGORIES: frozenset[str] = frozenset(
     {"reading", "recite", "narration", "media", "verse", "verse-warm"}
@@ -303,6 +303,50 @@ def get_smart_turn_status() -> dict[str, Any]:
         "ready": bool(ort_ok and model_path is not None),
         "model": model_name,
         "runtime": "onnxruntime" if ort_ok else "unavailable",
+    }
+
+
+def _probe_smart_turn_sync() -> dict[str, Any]:
+    """Run a lightweight CPU ONNX inference check via voice.smart_turn (0 MiB GPU VRAM, zero path leak)."""
+    st = get_smart_turn_status()
+    model_name, runtime = st["model"], st["runtime"]
+    if not st["ready"]:
+        reason = (
+            f"{model_name} 不可用（未安装 onnxruntime CPU 运行时）"
+            if runtime != "onnxruntime"
+            else f"{model_name} 模型未就绪（未检测到本地 ONNX 权重，0 MiB VRAM）"
+        )
+        return {"ok": False, "model": model_name, "runtime": runtime, "inference_ms": 0, "detail": reason}
+    try:
+        from voice.smart_turn import predict_turn_completion
+
+        res = predict_turn_completion(bytes(3200))
+    except Exception as exc:
+        return {
+            "ok": False,
+            "model": model_name,
+            "runtime": runtime,
+            "inference_ms": 0,
+            "detail": f"{model_name} CPU ONNX 推理失败 ({exc.__class__.__name__})",
+        }
+    if not isinstance(res, dict) or not res.get("available"):
+        return {
+            "ok": False,
+            "model": model_name,
+            "runtime": runtime,
+            "inference_ms": 0,
+            "detail": f"{model_name} ONNX 会话未就绪（0 MiB VRAM）",
+        }
+    raw_m = str(res.get("model") or model_name).strip()
+    if re.fullmatch(r"smart-turn-[A-Za-z0-9._-]{1,40}", raw_m):
+        model_name = raw_m
+    infer_ms = max(0, int(round(float(res.get("inference_ms") or 0.0))))
+    return {
+        "ok": True,
+        "model": model_name,
+        "runtime": runtime,
+        "inference_ms": infer_ms,
+        "detail": f"{model_name} ONNX ready ({infer_ms}ms, 0 MiB VRAM)",
     }
 
 
@@ -663,6 +707,35 @@ class SpeechBackendRegistry:
                 "detail": detail,
                 "host": host,
                 "model": model_name,
+                "resident_gpu_backend": self._resident_gpu_backend,
+            }
+
+        if bid == "smart_turn":
+            try:
+                st_res = await asyncio.wait_for(asyncio.to_thread(_probe_smart_turn_sync), timeout=probe_timeout)
+            except asyncio.TimeoutError:
+                st_meta = get_smart_turn_status()
+                return {
+                    "ok": False,
+                    "backend": "smart_turn",
+                    "latency_ms": int(round((perf_counter() - t0) * 1000)),
+                    "detail": f"{st_meta['model']} CPU ONNX 探针超时（>{probe_timeout:.1f}s）",
+                    "model": st_meta["model"],
+                    "runtime": st_meta["runtime"],
+                    "resident_gpu_backend": self._resident_gpu_backend,
+                }
+            wall_ms = int(round((perf_counter() - t0) * 1000))
+            infer_ms = int(st_res.get("inference_ms") or 0)
+            detail = st_res["detail"]
+            if st_res["ok"] and infer_ms <= 0:
+                detail = f"{st_res['model']} ONNX ready ({wall_ms}ms, 0 MiB VRAM)"
+            return {
+                "ok": bool(st_res["ok"]),
+                "backend": "smart_turn",
+                "latency_ms": infer_ms if (st_res["ok"] and infer_ms > 0) else wall_ms,
+                "detail": redact_secrets(detail),
+                "model": st_res["model"],
+                "runtime": st_res["runtime"],
                 "resident_gpu_backend": self._resident_gpu_backend,
             }
 

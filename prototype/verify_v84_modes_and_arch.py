@@ -264,8 +264,10 @@ def test_media_extraction_and_arch_gates() -> None:
     # 2. Verify media_chat.py strict line budget (<= 1100L) & release_gate limits
     media_lines = len((ROOT / "media_chat.py").read_text(encoding="utf-8").splitlines())
     _check(media_lines <= 1100, f"media_chat.py exceeds v8.4 1100L target: {media_lines}L")
-    _check(release_gate.FILE_LINE_LIMITS.get("media_chat.py") == 1150, str(release_gate.FILE_LINE_LIMITS))
-    _check(release_gate.FILE_LINE_LIMITS.get("fui/public/js/voice.js") == 1150, str(release_gate.FILE_LINE_LIMITS))
+    media_limit = release_gate.FILE_LINE_LIMITS.get("media_chat.py")
+    voice_limit = release_gate.FILE_LINE_LIMITS.get("fui/public/js/voice.js")
+    _check(isinstance(media_limit, int) and 0 < media_limit <= 1150, str(release_gate.FILE_LINE_LIMITS))
+    _check(isinstance(voice_limit, int) and 0 < voice_limit <= 1150, str(release_gate.FILE_LINE_LIMITS))
     _check("tactical_modes.py" in release_gate.LEAF_NO_BRAIN_MODULES, "tactical_modes.py missing from LEAF_NO_BRAIN_MODULES")
     _check("media_intent_parser.py" in release_gate.LEAF_NO_BRAIN_MODULES, "media_intent_parser.py missing from LEAF_NO_BRAIN_MODULES")
 
@@ -304,7 +306,7 @@ def test_media_extraction_and_arch_gates() -> None:
         _check(not visitor.hits, f"Blocking time.sleep in async def in {rel}: {visitor.hits}")
 
     # 5. Isolated temp-dir enforcement tests for new release_gate rules
-    for rel, limit in (("media_chat.py", 1150), ("fui/public/js/voice.js", 1150)):
+    for rel, limit in (("media_chat.py", media_limit), ("fui/public/js/voice.js", voice_limit)):
         with TemporaryDirectory(prefix="v84-gate-limit-") as td:
             r = Path(td)
             target = r / rel

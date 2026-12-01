@@ -305,6 +305,9 @@ def install_voice_routes(
     def _is_cs_admin(request) -> bool:
         return _resolve_identity(request).get("role") == "CS"
 
+    if moss is not None and speech is not None and getattr(moss, "speech", None) is None:
+        moss.speech = speech
+
     if hasattr(getattr(speech, "backends", None), "register_status_callback"):
         speech.backends.register_status_callback(
             "omnivoice",
@@ -356,6 +359,8 @@ def install_voice_routes(
                 streaming_url=raw_url,
                 has_streaming_url=has_url,
             )
+            if moss is not None and hasattr(moss, "_notify"):
+                moss._notify()
             pfn = request.app.get("moss_realtime_profiles_fn")
             rt_info = await asyncio.to_thread(public_realtime_status, pfn)
             snap = speech.backends.snapshot(realtime_info=rt_info, can_edit=True)

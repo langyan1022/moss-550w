@@ -79,9 +79,10 @@ def test_mixin_arch_and_line_limits() -> None:
     core_lines = len((ROOT / "core.py").read_text(encoding="utf-8").splitlines())
     _check(core_lines <= 1850, f"core.py exceeds v8.3 1850L target: {core_lines}L")
     _check(release_gate.FILE_LINE_LIMITS.get("core.py") == 1900, f"Expected core.py limit 1900: {release_gate.FILE_LINE_LIMITS}")
+    deck_limit = release_gate.FILE_LINE_LIMITS.get("fui/public/js/brain-deck.js")
     _check(
-        release_gate.FILE_LINE_LIMITS.get("fui/public/js/brain-deck.js") == 1150,
-        f"Expected brain-deck.js limit 1150: {release_gate.FILE_LINE_LIMITS}",
+        isinstance(deck_limit, int) and 0 < deck_limit <= 1150,
+        f"Expected brain-deck.js limit in (0, 1150]: {release_gate.FILE_LINE_LIMITS}",
     )
     _check("turn_suggestions.py" in release_gate.LEAF_NO_BRAIN_MODULES, "turn_suggestions.py must be in LEAF_NO_BRAIN_MODULES")
     gate_src = (ROOT / "release_gate.py").read_text(encoding="utf-8")
@@ -122,13 +123,16 @@ def test_mixin_arch_and_line_limits() -> None:
         r = Path(td)
         deck = r / "fui" / "public" / "js" / "brain-deck.js"
         deck.parent.mkdir(parents=True, exist_ok=True)
-        deck.write_text("// line\n" * 1151, encoding="utf-8")
+        deck.write_text("// line\n" * (deck_limit + 1), encoding="utf-8")
         try:
             release_gate.audit_python_architecture(root=r, check_line_limits=True)
         except RuntimeError as exc:
-            _check("fui/public/js/brain-deck.js:1151 exceeds line limit (1151 > 1150)" in str(exc), str(exc))
+            _check(
+                f"fui/public/js/brain-deck.js:{deck_limit + 1} exceeds line limit ({deck_limit + 1} > {deck_limit})" in str(exc),
+                str(exc),
+            )
         else:
-            raise AssertionError("Expected brain-deck.js > 1150 limit failure")
+            raise AssertionError(f"Expected brain-deck.js > {deck_limit} limit failure")
 
     with tempfile.TemporaryDirectory(prefix="v83-gate-leaf-") as td:
         r = Path(td)

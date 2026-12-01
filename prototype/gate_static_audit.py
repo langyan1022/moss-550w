@@ -45,11 +45,14 @@ LEAF_NO_BRAIN_MODULES = (
 
 FILE_LINE_LIMITS = {
     "core.py": 1900,
+    "core_state_mixin.py": 920,
     "serve.py": 850,
     "brain/handlers.py": 500,
     "brain/engine.py": 850,
     "brain_iot_routes.py": 580,
     "voice_output.py": 980,
+    "voice_backends.py": 920,
+    "proactive_pulse.py": 920,
     "soul_memory.py": 850,
     "media_chat.py": 1150,
     "online_music.py": 1000,
@@ -57,14 +60,14 @@ FILE_LINE_LIMITS = {
     "rsi_engine.py": 900,
     "release_gate.py": 1000,
     "fui/public/js/app.js": 1050,
-    "fui/public/js/brain-deck.js": 1150,
+    "fui/public/js/brain-deck.js": 880,
     "fui/public/js/dialogue.js": 1150,
     "fui/public/js/hud-popups.js": 1100,
     "fui/public/js/mobile.js": 1150,
     "fui/public/js/mobile/tactical-ui.js": 780,
     "fui/public/js/modals.js": 1000,
     "fui/public/js/telemetry.js": 780,
-    "fui/public/js/voice.js": 1150,
+    "fui/public/js/voice.js": 880,
     "fui/public/styles/console.css": 3500,
 }
 

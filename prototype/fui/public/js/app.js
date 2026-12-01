@@ -282,6 +282,8 @@ const stageOpsHud = createStageOpsHudController({
   containerEl: document.getElementById('stage-ops-hud'),
   onCancelDelegated: (turn) => cancelDelegatedTurn(turn).catch(reportFailure),
   onLocateTurn: (turnId, chatId) => void locateTurnInChat(turnId, chatId),
+  onStopVoice: () => voiceCoord.stopSpeech(),
+  onToggleLive: () => { void voiceCoord.toggleRealtimeLive(); },
 });
 
 miniMoss = createMiniMossController({
@@ -393,6 +395,7 @@ const api = createMossApi({
       initial: Boolean(meta.initial),
       beatId: api.getMode() === 'simulated' ? api.getBeat()?.id : null,
     });
+    if (state.voice_backend) voiceCoord.syncBackendFromState(state.voice_backend);
     voiceCoord.observeState(state, meta);
     const latestTurn = (state.turns || []).at(-1) || null;
     const latestTs = latestTurn?.replied_at ? Date.parse(latestTurn.replied_at) : latestTurn?.created_at ? Date.parse(latestTurn.created_at) : 0;
@@ -544,6 +547,7 @@ const voiceCoord = createVoiceCoordinator({
   getBenBen: () => benben,
   getAuthPrefs: () => authPrefs,
   isWorking: () => lastStateWorking,
+  onVoiceTelemetry: (vox) => stageOpsHud.setVoiceTelemetry(vox),
   reportFailure,
 });
 

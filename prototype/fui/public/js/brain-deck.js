@@ -1,13 +1,15 @@
 /**
- * MOSS Brain Control Deck (#dlg-brain) + Proactive Pulse Toast + Camera Vision-to-SAG.
+ * MOSS Brain Control Deck (#dlg-brain) + Proactive Pulse Toast + Jobs/MCP Orchestration.
  * Safe declarative generative FUI widget renderer lives in ./brain/gen-widget.js and is re-exported here.
+ * RSI/SAG/WorldModel/IoT sub-view lives in ./brain/soul-memory-view.js; Trace/Pulse sub-view in ./brain/trace-pulse-view.js.
  */
 import { onLocaleChange, t } from './i18n.js';
 import { escapeHtml as esc } from './hud/utils.js';
+import { createSoulMemoryView } from './brain/soul-memory-view.js';
 import { createTracePulseView } from './brain/trace-pulse-view.js';
 export { renderGenerativeWidget } from './brain/gen-widget.js';
 
-/* ── Brain Control Deck Controller (#dlg-brain) + Proactive Toast + Vision-to-SAG ── */
+/* ── Brain Control Deck Controller (#dlg-brain) + Proactive Toast ── */
 async function apiJson(url, options = {}) {
   const resp = await fetch(url, {
     cache: 'no-store',
@@ -39,34 +41,10 @@ export function createBrainDeckController({
   const kpiPulse = document.getElementById('brain-kpi-pulse');
   const kpiDream = document.getElementById('brain-kpi-dream');
 
-  // RSI tab elements
-  const rsiRunBtn = document.getElementById('brain-rsi-run');
-  const rsiEvalBtn = document.getElementById('brain-rsi-eval-btn');
-  const rsiStatusEl = document.getElementById('brain-rsi-status');
-  const rsiListEl = document.getElementById('brain-rsi-list');
-  const rsiCyclesEl = document.getElementById('brain-rsi-cycles');
-  const telemetrySummaryEl = document.getElementById('brain-telemetry-summary');
-  const providerHealthEl = document.getElementById('brain-provider-health');
+  // Trace & Pulse sub-view elements
   const tracesRefreshBtn = document.getElementById('brain-traces-refresh');
   const soulAuditEl = document.getElementById('brain-soul-audit');
   const tracesListEl = document.getElementById('brain-traces-list');
-
-  // SAG tab elements
-  const sagMetaEl = document.getElementById('brain-sag-meta');
-  const sagEntitiesEl = document.getElementById('brain-sag-entities');
-  const sagSearchForm = document.getElementById('brain-sag-search-form');
-  const sagSearchInput = document.getElementById('brain-sag-search-input');
-  const sagIncludeStaleEl = document.getElementById('brain-sag-include-stale');
-  const sagSearchResult = document.getElementById('brain-sag-search-result');
-  const sagIngestForm = document.getElementById('brain-sag-ingest-form');
-  const sagTitleInput = document.getElementById('brain-sag-title');
-  const sagContentInput = document.getElementById('brain-sag-content');
-  const sagFileInput = document.getElementById('brain-sag-file');
-  const sagIngestMsg = document.getElementById('brain-sag-ingest-msg');
-  const sagInvalidateForm = document.getElementById('brain-sag-invalidate-form');
-  const sagInvalidateIdEl = document.getElementById('brain-sag-invalidate-id');
-  const sagInvalidateByEl = document.getElementById('brain-sag-invalidate-by');
-  const sagInvalidateMsgEl = document.getElementById('brain-sag-invalidate-msg');
 
   // Pulse & Dream tab elements
   const pulseEnableEl = document.getElementById('brain-pulse-enabled');
@@ -78,9 +56,7 @@ export function createBrainDeckController({
   const pulseQuietEndEl = document.getElementById('brain-pulse-quiet-end');
   const pulseQuietSaveBtn = document.getElementById('brain-pulse-quiet-save');
   const briefingBtn = document.getElementById('brain-briefing-btn');
-  const dreamBtn = document.getElementById('brain-dream-btn');
   const briefingBox = document.getElementById('brain-briefing-box');
-  const worldModelBox = document.getElementById('brain-world-model');
   const pulseDigestCountEl = document.getElementById('brain-pulse-digest-count');
   const pulseDigestDeliverBtn = document.getElementById('brain-pulse-digest-deliver');
   const pulseDigestClearBtn = document.getElementById('brain-pulse-digest-clear');
@@ -121,25 +97,6 @@ export function createBrainDeckController({
   const mcpMsgEl = document.getElementById('brain-mcp-msg');
   const mcpListEl = document.getElementById('brain-mcp-list');
 
-  // IoT & Physical 550W Hardware tab elements
-  const haForm = document.getElementById('brain-ha-form');
-  const haUrlEl = document.getElementById('brain-ha-url');
-  const haTokenEl = document.getElementById('brain-ha-token');
-  const haModeEl = document.getElementById('brain-ha-mode');
-  const haEnabledEl = document.getElementById('brain-ha-enabled');
-  const haMsgEl = document.getElementById('brain-ha-msg');
-  const haRefreshBtn = document.getElementById('brain-ha-refresh');
-  const haDiscoverBtn = document.getElementById('brain-ha-mcp-discover');
-  const haDevicesEl = document.getElementById('brain-ha-devices');
-  const hwModeButtons = [...document.querySelectorAll('[data-hw-mode]')];
-  const hwGestureButtons = [...document.querySelectorAll('[data-hw-gesture]')];
-  const hwYawEl = document.getElementById('brain-hw-yaw');
-  const hwPitchEl = document.getElementById('brain-hw-pitch');
-  const hwStatusEl = document.getElementById('brain-hw-status');
-  const hwSensorsEl = document.getElementById('brain-hw-sensors');
-  const iotActionsEl = document.getElementById('brain-iot-actions');
-  const mobileLinkEl = document.getElementById('brain-mobile-link');
-
   // Proactive Toast Strip on main console
   const toastEl = document.getElementById('pulse-toast');
   const toastBadge = document.getElementById('pulse-toast-badge');
@@ -148,14 +105,8 @@ export function createBrainDeckController({
   const toastDismissBtn = document.getElementById('pulse-toast-dismiss');
   const toastOpenBtn = document.getElementById('pulse-toast-open');
 
-  // Camera Vision-to-SAG button
-  const camSagBtn = document.getElementById('rail-cam-sag');
-  const camVideo = document.getElementById('rail-cam-video');
-
-  let overview = null;
   let activeAlertId = null;
   let activeTab = 'rsi';
-  let hwStream = null;
 
   function makeRow(html, ...tail) {
     const li = document.createElement('li');
@@ -197,59 +148,80 @@ export function createBrainDeckController({
     });
   }
 
-  function renderHwFrameLine(frame) {
-    if (!hwStatusEl || !frame) return;
-    const sub = overview?.iot?.hardware_stream_subscribers ?? 0;
-    const sat = frame.satellite;
-    const satTxt = sat?.room
-      ? ` · 卫星[${sat.room}${sat.vad_active ? '/VAD' : ''}]`
-      : '';
-    hwStatusEl.textContent = `帧 #${frame.seq ?? 0} · 灯态 ${frame.mode || 'standby'} · 舵机 (${frame.servo?.yaw_deg ?? 0}°, ${frame.servo?.pitch_deg ?? 0}°) · 订阅终端 ${sub}${satTxt}`;
-  }
-
-  function closeHwStream() {
-    if (hwStream) {
-      hwStream.close();
-      hwStream = null;
-    }
-  }
-
-  function syncHwStream() {
-    const want = Boolean(dlg?.open && activeTab === 'iot' && getMode?.() === 'live' && overview && !overview.iot?.restricted);
-    if (!want) {
-      closeHwStream();
-      return;
-    }
-    if (hwStream) return;
-    hwStream = new EventSource('/api/hardware/moss/stream');
-    hwStream.addEventListener('hw-frame', (ev) => {
-      try {
-        renderHwFrameLine(JSON.parse(ev.data));
-      } catch { /* ignore */ }
-    });
-    hwStream.onerror = () => {
-      if (!dlg?.open || activeTab !== 'iot') closeHwStream();
-    };
-  }
+  const soulMemoryView = createSoulMemoryView({
+    dom: {
+      rsiRunBtn: document.getElementById('brain-rsi-run'),
+      rsiEvalBtn: document.getElementById('brain-rsi-eval-btn'),
+      rsiStatusEl: document.getElementById('brain-rsi-status'),
+      rsiListEl: document.getElementById('brain-rsi-list'),
+      rsiCyclesEl: document.getElementById('brain-rsi-cycles'),
+      telemetrySummaryEl: document.getElementById('brain-telemetry-summary'),
+      providerHealthEl: document.getElementById('brain-provider-health'),
+      sagMetaEl: document.getElementById('brain-sag-meta'),
+      sagEntitiesEl: document.getElementById('brain-sag-entities'),
+      sagSearchForm: document.getElementById('brain-sag-search-form'),
+      sagSearchInput: document.getElementById('brain-sag-search-input'),
+      sagIncludeStaleEl: document.getElementById('brain-sag-include-stale'),
+      sagSearchResult: document.getElementById('brain-sag-search-result'),
+      sagIngestForm: document.getElementById('brain-sag-ingest-form'),
+      sagTitleInput: document.getElementById('brain-sag-title'),
+      sagContentInput: document.getElementById('brain-sag-content'),
+      sagFileInput: document.getElementById('brain-sag-file'),
+      sagIngestMsg: document.getElementById('brain-sag-ingest-msg'),
+      sagInvalidateForm: document.getElementById('brain-sag-invalidate-form'),
+      sagInvalidateIdEl: document.getElementById('brain-sag-invalidate-id'),
+      sagInvalidateByEl: document.getElementById('brain-sag-invalidate-by'),
+      sagInvalidateMsgEl: document.getElementById('brain-sag-invalidate-msg'),
+      dreamBtn: document.getElementById('brain-dream-btn'),
+      worldModelBox: document.getElementById('brain-world-model'),
+      haForm: document.getElementById('brain-ha-form'),
+      haUrlEl: document.getElementById('brain-ha-url'),
+      haTokenEl: document.getElementById('brain-ha-token'),
+      haModeEl: document.getElementById('brain-ha-mode'),
+      haEnabledEl: document.getElementById('brain-ha-enabled'),
+      haMsgEl: document.getElementById('brain-ha-msg'),
+      haRefreshBtn: document.getElementById('brain-ha-refresh'),
+      haDiscoverBtn: document.getElementById('brain-ha-mcp-discover'),
+      haDevicesEl: document.getElementById('brain-ha-devices'),
+      hwModeButtons: [...document.querySelectorAll('[data-hw-mode]')],
+      hwGestureButtons: [...document.querySelectorAll('[data-hw-gesture]')],
+      hwYawEl: document.getElementById('brain-hw-yaw'),
+      hwPitchEl: document.getElementById('brain-hw-pitch'),
+      hwStatusEl: document.getElementById('brain-hw-status'),
+      hwSensorsEl: document.getElementById('brain-hw-sensors'),
+      iotActionsEl: document.getElementById('brain-iot-actions'),
+      mobileLinkEl: document.getElementById('brain-mobile-link'),
+      camSagBtn: document.getElementById('rail-cam-sag'),
+      camVideo: document.getElementById('rail-cam-video'),
+    },
+    apiJson,
+    makeRow,
+    makeActionBtn,
+    bindSubmit,
+    onRefresh: refresh,
+    onOverview: renderOverview,
+    onLog: onAddLog,
+    isLive: () => getMode?.() === 'live',
+    isVisitor: () => document.body.dataset.authRole === 'C',
+    isIotTabOpen: () => Boolean(dlg?.open && activeTab === 'iot'),
+  });
 
   function setTab(name) {
     activeTab = name || 'rsi';
     for (const tab of tabs) tab.setAttribute('aria-selected', String(tab.dataset.brainTab === activeTab));
     for (const pane of panes) pane.hidden = pane.dataset.brainPane !== activeTab;
-    syncHwStream();
+    soulMemoryView.syncHwStream();
   }
   for (const tab of tabs) {
     tab.addEventListener('click', () => setTab(tab.dataset.brainTab));
   }
-  dlg?.addEventListener('close', closeHwStream);
-  window.addEventListener('pagehide', closeHwStream);
+  dlg?.addEventListener('close', () => soulMemoryView.closeHwStream());
+  window.addEventListener('pagehide', () => soulMemoryView.closeHwStream());
 
   function renderOverview(data) {
     if (!data) return;
-    overview = data;
     const rsi = data.rsi || {};
     const sag = data.sag || {};
-    const soul = data.soul || {};
     const pulse = data.pulse || {};
     const wm = data.world_model;
 
@@ -258,7 +230,7 @@ export function createBrainDeckController({
     if (kpiPulse) kpiPulse.textContent = pulse.config?.dnd ? t('brain.pulse_dnd') : (pulse.config?.enabled ? t('brain.pulse_on') : t('brain.pulse_off'));
     if (kpiDream) kpiDream.textContent = wm ? `GEN #${wm.generation_id}` : 'STANDBY';
 
-    const activeAlerts = (pulse.alerts || []).filter(a => !a.dismissed);
+    const activeAlerts = (pulse.alerts || []).filter((a) => !a.dismissed);
     if (openBadge) {
       openBadge.hidden = activeAlerts.length === 0;
       openBadge.textContent = String(activeAlerts.length);
@@ -279,92 +251,7 @@ export function createBrainDeckController({
       activeAlertId = null;
     }
 
-    // 1. RSI lessons
-    if (rsiStatusEl) {
-      rsiStatusEl.textContent = `生效 ${rsi.active_count ?? 0} 条 · 淘汰 ${rsi.retired_count ?? 0} 条 · DPO 样本 ${rsi.dpo_export_count ?? 0} 条`;
-    }
-    if (rsiListEl) {
-      const items = rsi.lessons || [];
-      if (!items.length) {
-        rsiListEl.innerHTML = `<li class="moss-card__meta">${esc(t('brain.rsi_empty'))}</li>`;
-      } else {
-        rsiListEl.replaceChildren(...items.map((l) => makeRow(
-          `<div class="moss-modal-row__main">`
-            + `<p class="moss-modal-row__text"><span class="fui-badge" data-state="info">L#${l.id} ${esc(l.scope)}</span> ${esc(l.rule)}</p>`
-            + `<span class="moss-modal-row__meta fui-num">CONF ${Number(l.confidence).toFixed(2)} · HIT ${l.applied_count} · OK ${l.helped_count} · FAIL ${l.failed_count}</span>`
-            + `</div>`,
-          makeActionBtn(t('brain.retire'), async () => {
-            await apiJson(`/api/rsi/lessons/${l.id}`, { method: 'DELETE' });
-            await refresh();
-          }, { logSrc: 'RSI' }),
-        )));
-      }
-    }
-    if (rsiCyclesEl) {
-      const cycles = rsi.recent_cycles || [];
-      if (!cycles.length) {
-        rsiCyclesEl.innerHTML = `<li class="moss-card__meta">—</li>`;
-      } else {
-        rsiCyclesEl.replaceChildren(...cycles.slice(0, 4).map((c) => {
-          const pct = Math.round(Number(c.eval_pass_rate ?? 1) * 100);
-          return makeRow(
-            `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${pct >= 80 ? 'ok' : 'warn'}">#${c.id} · ${esc(c.trigger)}</span> ${esc(c.summary || '')}</p>`
-              + `<span class="moss-modal-row__meta fui-num">REPLAY ${pct}% · +${c.lessons_added} ~${c.lessons_merged} -${c.lessons_retired}</span></div>`,
-          );
-        }));
-      }
-    }
-    if (telemetrySummaryEl) {
-      const tt = data.telemetry_totals || {};
-      telemetrySummaryEl.textContent = tt.turns_counted || tt.avg_reply_ms
-        ? `RECENT ${tt.turns_counted ?? 0}T · ${tt.total_tokens ?? 0} TOK · AVG ${tt.avg_reply_ms ?? 0}ms`
-        : '';
-    }
-    if (providerHealthEl) {
-      const ph = data.provider_health || {};
-      const entries = Object.entries(ph);
-      if (!entries.length) {
-        providerHealthEl.innerHTML = `<li class="moss-card__meta">—</li>`;
-      } else {
-        providerHealthEl.replaceChildren(...entries.map(([pid, st]) => {
-          const cooling = Number(st.cooldown_remaining_s || 0) > 0;
-          const badge = cooling ? 'crit' : Number(st.failures || 0) > 0 ? 'warn' : 'ok';
-          const label = cooling ? `COOLDOWN ${Math.ceil(st.cooldown_remaining_s)}s` : `${Math.round(st.ewma_ms || 0)}ms`;
-          return makeRow(
-            `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${badge}">${esc(pid.toUpperCase())} · ${esc(label)}</span>`
-              + ` OK ${st.successes ?? 0} · FAIL ${st.failures ?? 0} · FAILOVER ${st.failover_hits ?? 0}</p></div>`,
-          );
-        }));
-      }
-    }
-
-    // 2. SAG v7 status & top entities
-    if (sagMetaEl) {
-      const vecBadge = sag.sqlite_vec_enabled ? `sqlite-vec` : 'dense-fallback';
-      const dimTxt = sag.neural_vector_dim ? `BGE ${sag.neural_vector_dim}d` : 'LEXICAL';
-      const expTxt = sag.invalidated_count ?? 0;
-      sagMetaEl.textContent = `INDEX ${vecBadge} · ${dimTxt} · 历史已废止 ${expTxt} 条`;
-    }
-    if (sagEntitiesEl) {
-      const ents = sag.top_entities || [];
-      if (!ents.length) {
-        sagEntitiesEl.innerHTML = `<span class="moss-card__meta">${esc(t('brain.sag_empty'))}</span>`;
-      } else {
-        sagEntitiesEl.replaceChildren(...ents.map(e => {
-          const b = document.createElement('button');
-          b.type = 'button';
-          b.className = 'fui-key fui-key--sm';
-          b.textContent = `${e.name} (${e.degree})`;
-          b.addEventListener('click', () => {
-            if (sagSearchInput) sagSearchInput.value = e.name;
-            sagSearchForm?.requestSubmit();
-          });
-          return b;
-        }));
-      }
-    }
-
-    // 3. Pulse config & World model
+    // Pulse config & bandit summary
     if (pulseEnableEl) pulseEnableEl.checked = Boolean(pulse.config?.enabled);
     if (pulseDndEl) pulseDndEl.checked = Boolean(pulse.config?.dnd);
     if (pulseAutoQuietEl) pulseAutoQuietEl.checked = Boolean(pulse.config?.auto_quiet_night ?? true);
@@ -373,24 +260,6 @@ export function createBrainDeckController({
     }
     if (pulseQuietEndEl && document.activeElement !== pulseQuietEndEl && pulse.config?.quiet_hours_end != null) {
       pulseQuietEndEl.value = String(pulse.config.quiet_hours_end);
-    }
-    if (worldModelBox) {
-      if (!wm?.world_model) {
-        worldModelBox.innerHTML = `<p class="moss-card__meta">${esc(t('brain.dream_empty'))}</p>`;
-      } else {
-        const m = wm.world_model;
-        const conflictsHtml = (m.conflicts || []).length
-          ? `<div class="moss-brain-conflicts"><strong>待核对冲突 (${m.conflicts.length})</strong><ul>${m.conflicts.map(c => `<li>${esc(c.detail)}</li>`).join('')}</ul></div>`
-          : '';
-        worldModelBox.innerHTML = `<p class="moss-card__meta">${esc(wm.summary)}</p>`
-          + `<div class="moss-brain-kv">`
-          + `<div><span class="fui-label">活跃项目</span><span>${esc((m.active_projects || []).join(' · ') || '—')}</span></div>`
-          + `<div><span class="fui-label">协作人物</span><span>${esc((m.key_collaborators || []).join(' · ') || '—')}</span></div>`
-          + `<div><span class="fui-label">音乐偏好</span><span>${esc((m.media_taste || []).map(x => `${x.artist}(${x.plays})`).join(' · ') || '—')}</span></div>`
-          + `<div><span class="fui-label">关注主题</span><span>${esc((m.focus_topics || []).join(' · ') || '—')}</span></div>`
-          + `<div><span class="fui-label">灵魂档案</span><span>${esc(`画像 ${soul.profile_count ?? 0} · 信念 ${soul.active_beliefs ?? 0} · 记忆 ${soul.memory_count ?? 0}`)}</span></div>`
-          + `</div>${conflictsHtml}`;
-      }
     }
     if (pulseBanditEl) {
       const bstats = pulse.bandit_stats || [];
@@ -406,6 +275,7 @@ export function createBrainDeckController({
           }).join(' · ')}`
         : 'BANDIT: COLD-START PRIOR';
     }
+    soulMemoryView.renderOverview(data);
     tracePulseView.renderOverview(data);
     if (pulseAlertsEl) {
       const alerts = pulse.alerts || [];
@@ -430,7 +300,7 @@ export function createBrainDeckController({
       }
     }
 
-    // 4. Jobs & Skills
+    // Jobs & Skills
     if (jobsListEl) {
       const jobs = data.jobs || [];
       if (!jobs.length) {
@@ -502,39 +372,6 @@ export function createBrainDeckController({
         )));
       }
     }
-
-    // 5. IoT & Physical 550W
-    const iot = data.iot || {};
-    const icfg = iot.config || {};
-    if (haUrlEl && document.activeElement !== haUrlEl) haUrlEl.value = icfg.ha_url || '';
-    if (haModeEl && document.activeElement !== haModeEl) haModeEl.value = icfg.ha_mode || 'dry_run';
-    if (haEnabledEl) haEnabledEl.checked = Boolean(icfg.ha_enabled);
-    if (haTokenEl && icfg.ha_token_configured) haTokenEl.placeholder = `已保存令牌 (${icfg.ha_token_hint}) · 留空保持不变`;
-    renderHwFrameLine(iot.hardware_frame || {});
-    if (hwSensorsEl) {
-      const sen = iot.hardware_sensors || {};
-      const pres = sen.person_present === true ? '在席' : sen.person_present === false ? '离席' : '未知';
-      const dist = sen.distance_cm != null ? `${sen.distance_cm}cm` : '—';
-      const lux = sen.ambient_lux != null ? `${sen.ambient_lux}lx` : '—';
-      const temp = sen.chassis_temp_c != null ? `${sen.chassis_temp_c}°C` : '—';
-      hwSensorsEl.textContent = `物理传感 · ${sen.connected ? 'ONLINE' : 'STANDBY'} · 人员 ${pres} · 距 ${dist} · 光 ${lux} · 机温 ${temp}`;
-    }
-    if (iotActionsEl) {
-      const acts = iot.recent_actions || [];
-      if (!acts.length) {
-        iotActionsEl.innerHTML = `<li class="moss-card__meta">—</li>`;
-      } else {
-        iotActionsEl.replaceChildren(...acts.slice(0, 5).map((a) => makeRow(
-          `<div class="moss-modal-row__main"><p class="moss-modal-row__text"><span class="fui-badge" data-state="${a.ok ? 'ok' : 'warn'}">${esc(a.action)}</span> ${esc(a.target)}</p>`
-            + `<span class="moss-modal-row__meta fui-num">${esc(a.detail || '')} · ${esc(a.created_at || '')}</span></div>`,
-        )));
-      }
-    }
-    if (mobileLinkEl && data.mobile_url && /^(\/|https?:\/\/)/i.test(String(data.mobile_url)) && !String(data.mobile_url).startsWith('//')) {
-      mobileLinkEl.href = data.mobile_url;
-      mobileLinkEl.textContent = data.mobile_url;
-    }
-    syncHwStream();
   }
 
   async function refresh() {
@@ -545,30 +382,6 @@ export function createBrainDeckController({
       return data;
     } catch {
       return null;
-    }
-  }
-
-  async function refreshHaDevices() {
-    if (!haDevicesEl || getMode?.() !== 'live') return;
-    if (document.body.dataset.authRole === 'C') {
-      haDevicesEl.replaceChildren();
-      return;
-    }
-    try {
-      const res = await apiJson('/api/ha/entities');
-      const items = res.entities || [];
-      haDevicesEl.replaceChildren(...items.slice(0, 10).map((e) => {
-        const domain = e.entity_id.split('.')[0];
-        const html = `<div class="moss-modal-row__main"><p class="moss-modal-row__text">${esc(e.friendly_name)} <span class="fui-num">(${esc(e.entity_id)})</span></p>`
-          + `<span class="moss-modal-row__meta fui-num">${esc(res.mode.toUpperCase())} · STATE: ${esc(e.state)}</span></div>`;
-        if (!['light', 'switch', 'fan'].includes(domain)) return makeRow(html);
-        return makeRow(html, makeActionBtn(t('brain.ha_toggle'), async () => {
-          await apiJson('/api/ha/service', { method: 'POST', body: JSON.stringify({ entity_id: e.entity_id, service: 'toggle' }) });
-          await refreshHaDevices();
-        }, { onErr: (err) => { if (haMsgEl) haMsgEl.textContent = err.message; }, reenableOnSuccess: true }));
-      }));
-    } catch (err) {
-      haDevicesEl.innerHTML = `<li class="moss-card__meta">${esc(err.message)}</li>`;
     }
   }
 
@@ -619,7 +432,7 @@ export function createBrainDeckController({
     if (!dlg || document.body.dataset.authRole === 'C') return;
     if (!dlg.open) dlg.showModal();
     void refresh();
-    void refreshHaDevices();
+    void soulMemoryView.refreshHaDevices();
     void refreshMcpServers();
   });
   toastOpenBtn?.addEventListener('click', () => {
@@ -644,73 +457,6 @@ export function createBrainDeckController({
       onAddLog?.({ time: Date.now(), source: 'PULSE', text: err.message, level: 'warn' });
     } finally {
       toastDismissBtn.disabled = false;
-    }
-  });
-
-  rsiRunBtn?.addEventListener('click', async () => {
-    rsiRunBtn.disabled = true;
-    try {
-      const res = await apiJson('/api/rsi/iterate', { method: 'POST', body: '{}' });
-      if (rsiStatusEl) rsiStatusEl.textContent = res.cycle?.summary || 'RSI 复盘完成';
-      await refresh();
-    } catch (err) {
-      if (rsiStatusEl) rsiStatusEl.textContent = err.message;
-    } finally {
-      rsiRunBtn.disabled = false;
-    }
-  });
-
-  rsiEvalBtn?.addEventListener('click', async () => {
-    rsiEvalBtn.disabled = true;
-    try {
-      const res = await apiJson('/api/rsi/eval', { method: 'POST', body: '{}' });
-      const ev = res.eval || {};
-      if (rsiStatusEl) {
-        rsiStatusEl.textContent = `DPO Eval: score ${(Number(ev.composite_score || 0) * 100).toFixed(0)}% · recall ${(Number(ev.playbook_recall_rate || 0) * 100).toFixed(0)}% · grounding ${(Number(ev.rule_grounding_rate || 0) * 100).toFixed(0)}% · episodes ${ev.total_episodes ?? 0}`;
-      }
-    } catch (err) {
-      if (rsiStatusEl) rsiStatusEl.textContent = err.message;
-    } finally {
-      rsiEvalBtn.disabled = false;
-    }
-  });
-
-  sagSearchForm?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const q = (sagSearchInput?.value || '').trim();
-    if (!q || !sagSearchResult) return;
-    sagSearchResult.textContent = '正在执行混合向量 + 动态超边检索…';
-    try {
-      const res = await apiJson('/api/sag/query', {
-        method: 'POST',
-        body: JSON.stringify({ query: q, limit: 6, hops: 1, include_invalidated: Boolean(sagIncludeStaleEl?.checked) }),
-      });
-      sagSearchResult.textContent = res.evidence_text || '未检索到直接命中或超边关联条目。';
-    } catch (err) {
-      sagSearchResult.textContent = err.message;
-    }
-  });
-
-  sagIngestForm?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (!sagIngestMsg) return;
-    const fpath = (sagFileInput?.value || '').trim();
-    const title = (sagTitleInput?.value || '').trim();
-    const content = (sagContentInput?.value || '').trim();
-    try {
-      if (fpath) {
-        const res = await apiJson('/api/sag/ingest', { method: 'POST', body: JSON.stringify({ file_path: fpath }) });
-        sagIngestMsg.textContent = `已导入文件：新增 ${res.ingested} 个 SAG 知识节点。`;
-        if (sagFileInput) sagFileInput.value = '';
-      } else {
-        const res = await apiJson('/api/sag/ingest', { method: 'POST', body: JSON.stringify({ title, content }) });
-        sagIngestMsg.textContent = `已入库节点 E#${res.event?.id}（关联 ${(res.event?.entities || []).length} 个实体）。`;
-        if (sagTitleInput) sagTitleInput.value = '';
-        if (sagContentInput) sagContentInput.value = '';
-      }
-      await refresh();
-    } catch (err) {
-      sagIngestMsg.textContent = err.message;
     }
   });
 
@@ -774,41 +520,6 @@ export function createBrainDeckController({
   pulseAutoQuietEl?.addEventListener('change', savePulseCfg);
   pulseQuietSaveBtn?.addEventListener('click', savePulseCfg);
 
-  bindSubmit(sagInvalidateForm, async () => {
-    const eid = Number.parseInt(sagInvalidateIdEl?.value || '0', 10);
-    if (!eid || eid <= 0) {
-      if (sagInvalidateMsgEl) sagInvalidateMsgEl.textContent = '请输入合法的事件 ID';
-      return;
-    }
-    const byVal = Number.parseInt(sagInvalidateByEl?.value || '0', 10);
-    try {
-      const payload = byVal > 0 ? { event_id: eid, invalidated_by_id: byVal } : { event_id: eid };
-      await apiJson('/api/sag/invalidate', { method: 'POST', body: JSON.stringify(payload) });
-      if (sagInvalidateMsgEl) sagInvalidateMsgEl.textContent = `已将 E#${eid} 标记为历史失效。`;
-      if (sagInvalidateIdEl) sagInvalidateIdEl.value = '';
-      if (sagInvalidateByEl) sagInvalidateByEl.value = '';
-      if (sagSearchResult) {
-        const curQ = (sagSearchInput?.value || '').trim();
-        if (curQ) {
-          try {
-            const refreshed = await apiJson('/api/sag/query', {
-              method: 'POST',
-              body: JSON.stringify({ query: curQ, limit: 6, hops: 1, include_invalidated: Boolean(sagIncludeStaleEl?.checked) }),
-            });
-            sagSearchResult.textContent = refreshed.evidence_text || '未检索到直接命中或超边关联条目。';
-          } catch {
-            sagSearchResult.textContent = '';
-          }
-        } else {
-          sagSearchResult.textContent = '';
-        }
-      }
-      await refresh();
-    } catch (err) {
-      if (sagInvalidateMsgEl) sagInvalidateMsgEl.textContent = err.message;
-    }
-  });
-
   briefingBtn?.addEventListener('click', async () => {
     briefingBtn.disabled = true;
     try {
@@ -823,18 +534,6 @@ export function createBrainDeckController({
       if (briefingBox) briefingBox.textContent = err.message;
     } finally {
       briefingBtn.disabled = false;
-    }
-  });
-
-  dreamBtn?.addEventListener('click', async () => {
-    dreamBtn.disabled = true;
-    try {
-      const res = await apiJson('/api/brain/consolidate', { method: 'POST', body: '{}' });
-      if (res.overview) renderOverview(res.overview);
-    } catch (err) {
-      if (worldModelBox) worldModelBox.textContent = err.message;
-    } finally {
-      dreamBtn.disabled = false;
     }
   });
 
@@ -989,97 +688,6 @@ export function createBrainDeckController({
     }
   });
 
-  haForm?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      await apiJson('/api/iot/config', {
-        method: 'POST',
-        body: JSON.stringify({
-          ha_url: haUrlEl?.value || '',
-          ha_token: haTokenEl?.value || '',
-          ha_mode: haModeEl?.value || 'dry_run',
-          ha_enabled: Boolean(haEnabledEl?.checked),
-        }),
-      });
-      if (haTokenEl) haTokenEl.value = '';
-      if (haMsgEl) haMsgEl.textContent = 'Home Assistant 配置已保存。';
-      await refresh();
-      await refreshHaDevices();
-    } catch (err) {
-      if (haMsgEl) haMsgEl.textContent = err.message;
-    }
-  });
-  haRefreshBtn?.addEventListener('click', () => void refreshHaDevices());
-  haDiscoverBtn?.addEventListener('click', async () => {
-    haDiscoverBtn.disabled = true;
-    try {
-      const res = await apiJson('/api/iot/ha-mcp-discover', { method: 'POST', body: JSON.stringify({}) });
-      const n = (res.tools || []).length;
-      if (haMsgEl) haMsgEl.textContent = `HA Streamable HTTP MCP 已发现 ${n} 项可用控制工具 (${res.mcp_url || ''})。`;
-    } catch (err) {
-      if (haMsgEl) haMsgEl.textContent = err.message;
-    } finally {
-      haDiscoverBtn.disabled = false;
-    }
-  });
-
-  for (const btn of hwModeButtons) {
-    btn.addEventListener('click', async () => {
-      try {
-        await apiJson('/api/hardware/moss/command', {
-          method: 'POST',
-          body: JSON.stringify({ mode: btn.dataset.hwMode }),
-        });
-        await refresh();
-      } catch (err) {
-        if (hwStatusEl) hwStatusEl.textContent = err.message;
-      }
-    });
-  }
-  for (const btn of hwGestureButtons) {
-    btn.addEventListener('click', async () => {
-      try {
-        await apiJson('/api/hardware/moss/command', {
-          method: 'POST',
-          body: JSON.stringify({
-            gesture: btn.dataset.hwGesture,
-            yaw_deg: Number(hwYawEl?.value || 0),
-            pitch_deg: Number(hwPitchEl?.value || 0),
-          }),
-        });
-        await refresh();
-      } catch (err) {
-        if (hwStatusEl) hwStatusEl.textContent = err.message;
-      }
-    });
-  }
-
-  // Camera Vision-to-SAG capture button
-  camSagBtn?.addEventListener('click', async () => {
-    if (!camVideo || camVideo.hidden || !camVideo.videoWidth) {
-      onAddLog?.({ time: Date.now(), source: 'SAG', text: '请先开启光学摄像头再执行识图入库。', level: 'warn' });
-      return;
-    }
-    camSagBtn.disabled = true;
-    try {
-      const c = document.createElement('canvas');
-      c.width = Math.min(1280, camVideo.videoWidth);
-      c.height = Math.round(c.width * (camVideo.videoHeight / camVideo.videoWidth));
-      c.getContext('2d').drawImage(camVideo, 0, 0, c.width, c.height);
-      const b64 = c.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
-      const res = await apiJson('/api/context/vision-to-sag', {
-        method: 'POST',
-        body: JSON.stringify({ image: b64 }),
-      });
-      onAddLog?.({ time: Date.now(), source: 'SAG', text: `镜头识图已入库 E#${res.event?.id}：${(res.summary || '').slice(0, 70)}`, level: 'ok' });
-      await refresh();
-    } catch (err) {
-      onAddLog?.({ time: Date.now(), source: 'SAG', text: `识图入库失败：${err.message}`, level: 'warn' });
-    } finally {
-      camSagBtn.disabled = false;
-    }
-  });
-
   // Immediate alert wakeup from /api/events SSE + 20s safety poll
   window.addEventListener('moss-brain-alert', (ev) => {
     const al = ev.detail;
@@ -1109,7 +717,7 @@ export function createBrainDeckController({
     if (!dlg.open) dlg.showModal();
     setTab(ev.detail?.tab || 'rsi');
     void refresh();
-    void refreshHaDevices();
+    void soulMemoryView.refreshHaDevices();
     void refreshMcpServers();
   });
   onLocaleChange(() => {

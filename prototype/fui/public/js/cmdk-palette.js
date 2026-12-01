@@ -420,7 +420,7 @@ export function createCmdkPaletteController({
           scope: 'cmd',
           group: t('cmdk.group_audio_cs'),
           badgeState: 'data',
-          kw: 'voice backend auto smart routing stream omnivoice 语音 引擎 智能 自动 路由 流式',
+          kw: 'voice backend auto smart routing stream 语音 引擎 智能 自动 路由 流式',
           label: t('cmdk.voice_auto'),
           run: () => onSelectVoiceBackend?.('auto'),
         },

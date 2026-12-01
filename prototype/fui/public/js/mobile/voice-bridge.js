@@ -92,6 +92,42 @@ export function createMobileVoiceBridge({
   let voiceBackendInfo = null;
   let voiceBackendAbort = null;
 
+  function applyVoiceBackendInfo(nextInfo) {
+    if (!nextInfo || tearingDown) return null;
+    const prev = voiceBackendInfo;
+    if (
+      prev
+      && prev.active === nextInfo.active
+      && prev.tag === nextInfo.tag
+      && prev.residentGpuBackend === nextInfo.residentGpuBackend
+      && prev.smartTurnReady === nextInfo.smartTurnReady
+      && prev.realtimeAvailable === nextInfo.realtimeAvailable
+    ) {
+      return voiceBackendInfo;
+    }
+    voiceBackendInfo = nextInfo;
+    try { onVoiceBackendChange?.(nextInfo); } catch { /* ignore */ }
+    return nextInfo;
+  }
+
+  function syncVoiceBackendFromState(vb) {
+    if (!vb || typeof vb !== 'object' || tearingDown) return null;
+    const active = String(vb.active || voiceBackendInfo?.active || 'omnivoice').trim().toLowerCase() || 'omnivoice';
+    const smartTurnReady = typeof vb.smart_turn_ready === 'boolean'
+      ? vb.smart_turn_ready
+      : Boolean(vb.smart_turn?.ready ?? voiceBackendInfo?.smartTurnReady);
+    const residentGpuBackend = vb.resident_gpu_backend !== undefined
+      ? (vb.resident_gpu_backend ? String(vb.resident_gpu_backend).trim().toLowerCase() : null)
+      : (voiceBackendInfo?.residentGpuBackend ?? null);
+    return applyVoiceBackendInfo({
+      active,
+      tag: formatVoiceBackendTag(active),
+      residentGpuBackend,
+      smartTurnReady,
+      realtimeAvailable: Boolean(voiceBackendInfo?.realtimeAvailable),
+    });
+  }
+
   async function refreshVoiceBackend() {
     if (tearingDown || typeof fetch !== 'function') return null;
     if (voiceBackendAbort) {
@@ -106,15 +142,16 @@ export function createMobileVoiceBridge({
       const data = await resp.json().catch(() => null);
       if (!data || typeof data !== 'object' || tearingDown) return null;
       const active = String(data.active || 'omnivoice').trim().toLowerCase() || 'omnivoice';
-      const info = {
+      const residentGpuBackend = data.resident_gpu_backend
+        ? String(data.resident_gpu_backend).trim().toLowerCase()
+        : null;
+      return applyVoiceBackendInfo({
         active,
         tag: formatVoiceBackendTag(active),
+        residentGpuBackend,
         smartTurnReady: Boolean(data.smart_turn?.ready),
         realtimeAvailable: Boolean(data.realtime_live?.available),
-      };
-      voiceBackendInfo = info;
-      try { onVoiceBackendChange?.(info); } catch { /* ignore */ }
-      return info;
+      });
     } catch {
       return null;
     } finally {
@@ -751,6 +788,7 @@ export function createMobileVoiceBridge({
     isSpeaking,
     getOutputEpoch: () => outputEpoch,
     refreshVoiceBackend,
+    syncVoiceBackendFromState,
     getVoiceBackendInfo: () => voiceBackendInfo,
     onIdle(cb) {
       if (typeof cb !== 'function') return () => {};
