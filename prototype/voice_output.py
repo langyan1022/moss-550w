@@ -20,6 +20,7 @@ import wave
 import win32job
 
 from device_status import GIB, memory_sample
+from emotion_tags import resolve_voice_prosody
 from voice import pronunciation as _pronunciation
 from voice.pronunciation import apply_pronunciations, inspect_pronunciations
 from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
@@ -480,8 +481,8 @@ class MossSpeech:
             return None
 
     def _status_cache_path(self, key):
-        category, text, room_amount = key
-        if category != "reply" or not STATUS_REPLY.fullmatch(text):
+        category, text, room_amount = key[:3]
+        if (len(key) > 3 and key[3]) or category != "reply" or not STATUS_REPLY.fullmatch(text):
             return None, None
         stamp = self._status_voice_stamp()
         if stamp is None:
@@ -564,7 +565,9 @@ class MossSpeech:
             if cache_key in self.lines:
                 self.lines.move_to_end(cache_key)
                 return self.lines[cache_key]
-        category, text, room_amount = key
+        category, text, room_amount = key[:3]
+        if len(key) > 3 and key[3]:
+            return None
         if name := RECORDED_LINES.get((category, text)):
             try:
                 return (self.root / "lines" / name).read_bytes()
@@ -583,9 +586,9 @@ class MossSpeech:
         return None
 
     def _store(self, key, data, *, persist_status=True):
-        category, text, room_amount = key
+        category, text, room_amount = key[:3]
         status_path, voice_stamp = self._status_cache_path(key)
-        if category == "media":
+        if category == "media" and not (len(key) > 3 and key[3]):
             path = self._announcement_path(text, room_amount)
             self.announcements.mkdir(exist_ok=True)
             staging = path.with_suffix(".partial")
@@ -621,9 +624,10 @@ class MossSpeech:
             while len(self.lines) > LINE_CACHE_LIMIT:
                 self.lines.popitem(last=False)
 
-    async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100):
+    async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100, emotion: str | None = None):
         started = perf_counter()
         cleaned, _ = self._prepare_spoken_input(text, category)
+        prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
         target_backend = self.backends.resolve_backend_for(cleaned, category)
         if target_backend in ("streaming_local", "cloud_tts"):
             if type(room_amount) is not int or not 0 <= room_amount <= 150:
@@ -633,12 +637,16 @@ class MossSpeech:
             if cached_only:
                 return None
             await self.backends.ensure_gpu_exclusive(target_backend)
+            style = prosody["streaming_style"] or None
+            emo_kw = {"emotion": prosody["emotion_id"], "style": style} if prosody["emotion_id"] else {}
             if target_backend == "streaming_local":
                 wav_bytes = await self.backends.synthesize_streaming_local(
-                    cleaned, category=category, speed=SPEECH_RATES[category],
+                    cleaned, category=category, speed=prosody["speed"], **emo_kw,
                 )
             else:
-                wav_bytes = await self.backends.synthesize_cloud_tts(cleaned, category=category)
+                wav_bytes = await self.backends.synthesize_cloud_tts(
+                    cleaned, category=category, **emo_kw,
+                )
             self._last_rendered_backend = target_backend
             if timings is not None:
                 timings["tts"] = (perf_counter() - started) * 1000
@@ -649,7 +657,7 @@ class MossSpeech:
         else:
             self.backends.mark_gpu_resident("omnivoice")
         data, mode = await self._render_many([self._spoken(text, category)], category, disconnected, cached_only, timings,
-                                             room_amount=room_amount)
+                                             room_amount=room_amount, emotion=prosody["emotion_id"])
         self._last_rendered_backend = "omnivoice"
         if timings is not None:
             elapsed = (perf_counter() - started) * 1000
@@ -658,7 +666,7 @@ class MossSpeech:
                 timings["cache"] = elapsed
         return data[0]
 
-    async def render_batch(self, texts, disconnected, category="reply", *, room_amount=100):
+    async def render_batch(self, texts, disconnected, category="reply", *, room_amount=100, emotion: str | None = None):
         if category not in ("reply", "warm", "verse", "verse-warm"):
             raise SpeechInputError("成组播报支持 reply、warm、verse 和 verse-warm")
         if (not isinstance(texts, list) or len(texts) != 2
@@ -666,6 +674,7 @@ class MossSpeech:
                 or sum(map(len, texts)) > 240):
             raise SpeechInputError("需要两个非空文本段，每段最多 160 个字符，合计最多 240 个字符")
         joined = "".join(t.strip() for t in texts)
+        prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
         target_backend = self.backends.resolve_backend_for(joined, category)
         if target_backend in ("streaming_local", "cloud_tts"):
             if type(room_amount) is not int or not 0 <= room_amount <= 150:
@@ -673,16 +682,20 @@ class MossSpeech:
             if self.closing or disconnected():
                 raise ConnectionAbortedError()
             await self.backends.ensure_gpu_exclusive(target_backend)
+            style = prosody["streaming_style"] or None
+            emo_kw = {"emotion": prosody["emotion_id"], "style": style} if prosody["emotion_id"] else {}
             waves = []
             for segment in texts:
                 if self.closing or disconnected():
                     raise ConnectionAbortedError()
                 if target_backend == "streaming_local":
                     wav_bytes = await self.backends.synthesize_streaming_local(
-                        segment.strip(), category=category, speed=SPEECH_RATES[category],
+                        segment.strip(), category=category, speed=prosody["speed"], **emo_kw,
                     )
                 else:
-                    wav_bytes = await self.backends.synthesize_cloud_tts(segment.strip(), category=category)
+                    wav_bytes = await self.backends.synthesize_cloud_tts(
+                        segment.strip(), category=category, **emo_kw,
+                    )
                 waves.append(wav_bytes)
             self._last_rendered_backend = target_backend
             return waves, target_backend
@@ -692,16 +705,18 @@ class MossSpeech:
         else:
             self.backends.mark_gpu_resident("omnivoice")
         result = await self._render_many([self._spoken(t, category) for t in texts], category, disconnected, False,
-                                         room_amount=room_amount)
+                                         room_amount=room_amount, emotion=prosody["emotion_id"])
         self._last_rendered_backend = "omnivoice"
         return result
 
-    async def _render_many(self, texts, category, disconnected, cached_only, timings=None, *, room_amount=100):
+    async def _render_many(self, texts, category, disconnected, cached_only, timings=None, *, room_amount=100, emotion: str | None = None):
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
             raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
         if self.closing or disconnected():
             raise ConnectionAbortedError()
-        keys = [(category, text, room_amount) for text in texts]
+        prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
+        emo_id = prosody["emotion_id"]
+        keys = [(category, text, room_amount, emo_id) if emo_id else (category, text, room_amount) for text in texts]
         ready = {key: await asyncio.to_thread(self._cached, key) for key in dict.fromkeys(keys)}
         if cached_only or all(data is not None for data in ready.values()):
             return [ready[key] for key in keys], "cached"
@@ -768,9 +783,9 @@ class MossSpeech:
                     self._active_cancel_event = cancel_event
                     req = {"request_id": uuid4().hex, "cancel_file": str(cancel),
                            "device": "auto", "steps": SPEECH_STEPS, "room": room_amount > 0, "room_amount": room_amount,
-                           "speed": SPEECH_RATES[category],
-                           "warm_voice": category in ("warm", "verse-warm"),
-                           "flow_smooth": category not in ("verse", "verse-warm")}
+                           "speed": prosody["speed"], "warm_voice": prosody["warm_voice"],
+                           "flow_smooth": category not in ("verse", "verse-warm"),
+                           **({"emotion": emo_id} if emo_id else {})}
                     if use_memory:
                         req["memory_transport"] = True
                         req["lines_text"] = [key[1] for key in missing]

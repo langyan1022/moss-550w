@@ -9,6 +9,7 @@ import aiohttp
 from aiohttp import web
 
 from cognitive_utils import redact_secrets
+from emotion_tags import list_emotion_catalog, normalize_emotion_id
 from realtime_duplex_bridge import RealtimeDuplexBridge, public_realtime_status
 from voice.pronunciation import entry_key, lexicon_stats, load_entries, save_entries
 from voice_output import SPEECH_RATES, SpeechInputError
@@ -253,13 +254,18 @@ def install_voice_routes(
             if type(room_amount) is not int or not 0 <= room_amount <= 150:
                 raise SpeechInputError("空间感需为 0 至 150 的整数百分比")
             room = {"room_amount": room_amount} if room_amount != 100 else {}
+            raw_emotion = body.get("emotion")
+            emotion = normalize_emotion_id(raw_emotion) if isinstance(raw_emotion, str) else None
+            extra = {**room, **({"emotion": emotion} if emotion else {})}
             headers = {"Cache-Control": "no-store", "X-MOSS-Voice": "OmniVoice", "X-MOSS-Delivery": category}
+            if emotion:
+                headers["X-MOSS-Emotion"] = emotion
 
             def disconnected():
                 return transport is None or transport.is_closing()
 
             if request.path == "/api/speak-batch":
-                waves, mode = await speech.render_batch(body.get("texts"), disconnected, category=category, **room)
+                waves, mode = await speech.render_batch(body.get("texts"), disconnected, category=category, **extra)
                 backend_used = getattr(speech, "_last_rendered_backend", "omnivoice")
                 headers["X-MOSS-Voice"] = {"streaming_local": "StreamingLocal", "cloud_tts": "CloudTTS"}.get(backend_used, "OmniVoice")
                 multipart = aiohttp.MultipartWriter("form-data")
@@ -272,7 +278,7 @@ def install_voice_routes(
             timings = {}
             binary = await speech.render(body.get("text"), disconnected, category=category,
                                          cached_only=category == "media" and body.get("prefer_cached") is True,
-                                         timings=timings, **room)
+                                         timings=timings, **extra)
             backend_used = getattr(speech, "_last_rendered_backend", "omnivoice")
             headers["X-MOSS-Voice"] = {"streaming_local": "StreamingLocal", "cloud_tts": "CloudTTS"}.get(backend_used, "OmniVoice")
             headers["Server-Timing"] = ", ".join(f"{name};dur={duration:.1f}" for name, duration in timings.items())
@@ -540,6 +546,9 @@ def install_voice_routes(
         except OSError as exc:
             return web.json_response({"error": str(exc) or "写入发音词典失败"}, status=500, headers={"Cache-Control": "no-store"})
 
+    async def get_voice_emotions(request):
+        return web.json_response(list_emotion_catalog(), headers={"Cache-Control": "no-store"})
+
     app.on_shutdown.append(stop_speech)
     app.on_cleanup.append(close_voice)
     app.add_routes([
@@ -555,6 +564,7 @@ def install_voice_routes(
         web.post("/api/speak", speak),
         web.post("/api/speak-batch", speak),
         web.post("/api/prepare-speech", prepare_speech),
+        web.get("/api/voice/emotions", get_voice_emotions),
         web.get("/api/voice/backends", get_voice_backends),
         web.post("/api/voice/backends", update_voice_backends),
         web.post("/api/voice/backends/probe", probe_voice_backends),

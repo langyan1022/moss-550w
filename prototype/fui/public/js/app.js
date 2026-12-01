@@ -11,6 +11,7 @@ import { createBrainDeckController } from './brain-deck.js';
 import { createCityPickerController } from './city-picker.js';
 import { createCmdkPaletteController, createTacticalModeController } from './cmdk-palette.js';
 import { createCommsDrawerController } from './comms-drawer.js';
+import { createSettingsController } from './console-settings.js';
 import { createDialogueController } from './dialogue.js';
 import { createHandGestureController } from './gestures.js';
 import { createHudPopupsController } from './hud-popups.js';
@@ -238,6 +239,10 @@ const cmdkPalette = createCmdkPaletteController({
     modals.open('settings', { tab: 'audio' });
     setTimeout(() => document.getElementById('set-lexicon-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   },
+  onOpenEmotions: () => {
+    modals.open('settings', { tab: 'audio' });
+    setTimeout(() => document.getElementById('set-emotion-palette-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+  },
   onToggleDrawer: () => commsDrawer?.toggle(),
   onToggleDetach: () => commsDrawer?.toggleDetach(),
   onToggleZen: () => toggleZenMode(),
@@ -398,6 +403,8 @@ const api = createMossApi({
     if (state.voice_backend) voiceCoord.syncBackendFromState(state.voice_backend);
     voiceCoord.observeState(state, meta);
     const latestTurn = (state.turns || []).at(-1) || null;
+    const latestReplied = [...(state.turns || [])].reverse().find((tr) => tr?.status === 'replied' || tr?.emotion?.id) || null;
+    voiceCoord.setActiveEmotion?.(latestReplied?.emotion || null);
     const latestTs = latestTurn?.replied_at ? Date.parse(latestTurn.replied_at) : latestTurn?.created_at ? Date.parse(latestTurn.created_at) : 0;
     benben?.updateContext({
       thinking: lastStateWorking,
@@ -408,6 +415,8 @@ const api = createMossApi({
       lastReplyText: latestTurn?.reply || '',
       lastTurnAt: Number.isFinite(latestTs) ? latestTs : 0,
       lastTools: latestTurn?.holo_tools || [],
+      emotionMood: latestReplied?.emotion?.benben_mood || '',
+      emotionTag: latestReplied?.emotion || null,
     });
     statusDeck.syncAuthorityDeck();
     statusDeck.updateBannerAndStage();
@@ -765,6 +774,10 @@ const modals = createModalsController({
     authPrefs?.savePrefs({ personality_id: id });
     return res;
   },
+});
+
+const consoleSettings = createSettingsController({
+  onPreviewEmotion: (item) => benben?.previewMood?.(item?.benben_mood, 6500),
 });
 
 // Language switch

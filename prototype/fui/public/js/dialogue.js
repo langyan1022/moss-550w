@@ -8,19 +8,24 @@
  *  - Compact Quick-Directive bar right above the IME-safe composer
  */
 import { escapeHtml } from './hud/utils.js';
-import { matchIntelDossier } from './hud-popups.js';
 import { formatClock, t } from './i18n.js';
-import { safeCopyText } from './safe-web.js';
 import { renderGenerativeWidget } from './brain-deck.js';
 import { delegatedKindMeta, getDelegatedJob } from './weather-submission.js';
 import {
   renderFollowUpSuggestions,
   renderPendingAndReceiptCards,
   renderSafeMarkdown,
-  renderToolSteps,
-  renderTurnTraceMatrix,
   turnStatusLine,
 } from './dialogue-markdown.js';
+import {
+  renderMossTurnHead,
+  renderToolSteps,
+  renderTurnActions,
+  renderTurnStats,
+  renderTurnTraceMatrix,
+  turnSignature,
+  widgetSignature,
+} from './dialogue-turn-meta.js';
 import { submitWindowReplyByVoice } from '/static/context-tools.js';
 
 export { renderSafeMarkdown };
@@ -86,23 +91,6 @@ function readDecision(text, turn, spoken) {
   const wait = turn.status === 'thinking' && /^(?:先)?(?:停一下|等一下|等等|稍等一下)$/u.test(cmd);
   const stopTurn = /^(?:取消(?:这轮|本轮|当前请求|当前任务|操作|草稿)?|停止(?:这轮|本轮|当前请求|当前任务|回复)?)$/u.test(cmd);
   return (replyStop || wait || stopTurn) ? 'cancel' : null;
-}
-
-function turnTagMeta(turn) {
-  const job = getDelegatedJob(turn);
-  if (turn.context_action) return { code: 'CTX', state: 'data' };
-  if (turn.status === 'pending') return { code: 'AUTH', state: 'warn' };
-  if (turn.receipt) return { code: 'RCPT', state: 'ok' };
-  if (turn.document || turn.file) return { code: 'DOC', state: 'intel' };
-  if (turn.images?.length) return { code: 'IMG', state: 'data' };
-  if (turn.media?.items?.length || turn.media?.selected || turn.media_in_flight) return { code: 'MEDIA', state: 'ok' };
-  if (turn.weather || job?.kind === 'weather') return { code: 'METEO', state: 'data' };
-  if (job?.kind === 'web_search') return { code: 'SEARCH', state: 'data' };
-  if (job?.kind === 'news') return { code: 'NEWS', state: 'intel' };
-  if (turn.local_overview?.length || turn.local_overview_partial?.length) return { code: 'HOST', state: 'warn' };
-  if (matchIntelDossier(turn)) return { code: 'INTEL', state: 'intel' };
-  if (turn.status === 'error') return { code: 'ERR', state: 'crit' };
-  return null;
 }
 
 export function createDialogueController({
@@ -289,21 +277,10 @@ export function createDialogueController({
     if (newChatBtn) newChatBtn.disabled = posting || Boolean(active && active.status !== 'pending');
   }
 
-  function makeHudBtn(label, onClick, kind = 'data') {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'fui-btn moss-hud-trigger';
-    btn.dataset.hudKind = kind;
-    btn.textContent = label;
-    btn.addEventListener('click', onClick);
-    return btn;
-  }
-
   function renderTurnItems(turn, index, { isLatestTurn = false } = {}) {
     const frag = document.createDocumentFragment();
     const seq = String(index + 1).padStart(2, '0');
     const stamp = turn.created_at ? formatClock(turn.created_at) : '--:--:--';
-    const tag = turnTagMeta(turn);
 
     // 1. Operator directive
     const userLi = document.createElement('li');
@@ -343,32 +320,11 @@ export function createDialogueController({
     const isFailed = turn.status === 'error' || job?.status === 'failed';
     if (isFailed) aiLi.dataset.status = 'failed';
 
-    const statusWord = isStreaming
-      ? t('turn.receiving')
-      : job?.status === 'pending'
-        ? t('turn.delegated_running')
-        : isFailed
-          ? t('turn.failed')
-          : job?.status === 'cancelled'
-            ? t('turn.delegated_badge_cancelled')
-            : '';
-    const replyTime = turn.replied_at ? formatClock(turn.replied_at) : stamp;
-
-    const head = document.createElement('div');
-    head.className = 'fui-chat__head';
-    head.innerHTML = `
-      <span class="fui-chat__from">MOSS</span>
-      ${tag ? `<span class="fui-badge" data-state="${tag.state}">${tag.code}</span>` : `<span class="fui-chat__role">${escapeHtml(t('comms.role_ai'))}</span>`}
-      ${job?.late && job.status === 'completed' ? `<span class="fui-badge" data-state="ok">${escapeHtml(t('turn.delegated_late'))}</span>` : ''}
-      ${turn.failover_provider?.to ? `<span class="fui-badge" data-state="warn" title="${escapeHtml(turn.failover_provider.reason || '')}">${escapeHtml(t('turn.failover_tag', { to: String(turn.failover_provider.to).toUpperCase() }))}</span>` : ''}
-      ${statusWord ? `<span class="fui-chat__status">${escapeHtml(statusWord)}</span>` : ''}
-      <time class="fui-chat__time">${replyTime}</time>`;
-    aiLi.append(head);
+    aiLi.append(renderMossTurnHead(turn, { job, isStreaming, isFailed, stamp }));
 
     const body = document.createElement('div');
     body.className = 'fui-chat__body';
 
-    // Live tool execution stepper during thinking/saving (v8.3) + collapsible rail after completion
     const toolStepsNode = renderToolSteps(turn, isStreaming);
     if (toolStepsNode) body.append(toolStepsNode);
 
@@ -380,24 +336,20 @@ export function createDialogueController({
       body.append(p);
     }
 
-    // Pending draft/desktop confirmation & verified receipt cards
     for (const cardNode of renderPendingAndReceiptCards(turn)) {
       body.append(cardNode);
     }
 
-    // Answer or partial streaming text (Safe DOM Markdown renderer — v5.5)
     const answerText = turn.reply || (turn.status === 'thinking' ? turn.partial_reply : '');
     if (answerText) {
       body.append(renderSafeMarkdown(answerText));
     }
 
-    // Generative FUI Declarative Widget (sliders, comparison table, checklist, KPI metrics)
     if (turn.fui_widget) {
       const widgetNode = renderGenerativeWidget(turn.fui_widget);
       if (widgetNode) body.append(widgetNode);
     }
 
-    // Error detail
     if (turn.error) {
       const errP = document.createElement('p');
       errP.className = 'moss-chat-error';
@@ -406,251 +358,34 @@ export function createDialogueController({
       body.append(errP);
     }
 
-    const statParts = [];
-    if (showCloudCounts && turn.cloud_requests) {
-      statParts.push(t('turn.cloud_req', { total: turn.cloud_requests.total ?? 0 }));
-    }
-    if (turn.reply_ms != null) statParts.push(`${Math.round(turn.reply_ms)}ms`);
-    if (turn.token_usage?.total) statParts.push(`${turn.token_usage.total} tok`);
-    if (statParts.length) {
-      const meta = document.createElement('span');
-      meta.className = 'moss-card__meta fui-num';
-      meta.textContent = statParts.join(' · ');
-      body.append(meta);
-    }
+    const statsNode = renderTurnStats(turn, showCloudCounts);
+    if (statsNode) body.append(statsNode);
 
-    // Neural Decision Trace Pill & Collapsible Inline Matrix (v8.2-B)
     const traceMatrixNode = renderTurnTraceMatrix(turn, expandedTraceTurns);
-    if (traceMatrixNode) {
-      body.append(traceMatrixNode);
-    }
+    if (traceMatrixNode) body.append(traceMatrixNode);
 
     aiLi.append(body);
 
-    // Inline Action & Contextual HUD Popup Triggers
-    const actions = document.createElement('div');
-    actions.className = 'fui-chat__actions';
+    const actions = renderTurnActions(turn, {
+      job,
+      jobMeta,
+      isStreaming,
+      isVisitor: () => document.body?.dataset?.authRole === 'C',
+      isSimulated: () => document.body?.dataset?.backend === 'simulated',
+      latestState,
+      showError,
+      onApprove,
+      onCancel,
+      onCancelDelegated,
+      onCancelWeather,
+      onOpenHud,
+      onOpenJevHandoff,
+      onSpeakTurn,
+      onRetryTurn,
+      onSaveNoteTurn,
+    });
+    if (actions) aiLi.append(actions);
 
-    const isVisitor = document.body?.dataset?.authRole === 'C';
-    const cancelDelegated = onCancelDelegated || onCancelWeather;
-    if (job?.status === 'pending') {
-      const cancel = document.createElement('button');
-      cancel.className = 'fui-btn';
-      cancel.type = 'button';
-      cancel.dataset.cancelDelegated = turn.id;
-      if (job.kind === 'weather' || turn.weather_job) cancel.dataset.cancelWeather = turn.id;
-      cancel.textContent = t(jobMeta.cancelKey);
-      cancel.addEventListener('click', async () => {
-        cancel.disabled = true;
-        try { await cancelDelegated?.(turn); }
-        catch (error) {
-          if (cancel.isConnected) {
-            cancel.disabled = false;
-            showError(error.message);
-          }
-        }
-      });
-      actions.append(cancel);
-    } else if (turn.status === 'pending') {
-      if (!isVisitor) {
-        const okBtn = document.createElement('button');
-        okBtn.type = 'button';
-        okBtn.className = 'fui-btn fui-btn--primary';
-        okBtn.textContent = turn.desktop_confirmation
-          ? t('turn.approve_desktop')
-          : turn.verify_only
-            ? t('turn.approve_verify')
-            : t('turn.approve_draft');
-        okBtn.addEventListener('click', () => onApprove?.(turn.id));
-        actions.append(okBtn);
-      }
-
-      const cancelBtn = document.createElement('button');
-      cancelBtn.type = 'button';
-      cancelBtn.className = 'fui-btn';
-      cancelBtn.textContent = turn.desktop_confirmation ? t('turn.cancel_action') : t('turn.cancel_draft');
-      cancelBtn.addEventListener('click', () => onCancel?.(turn.id));
-
-      actions.append(cancelBtn, makeHudBtn(t('turn.hud_action'), () => onOpenHud?.(turn, 'action'), 'warn'));
-    } else if (isStreaming) {
-      const stopBtn = document.createElement('button');
-      stopBtn.type = 'button';
-      stopBtn.className = 'fui-btn';
-      stopBtn.textContent = turn.desktop_confirmation?.action === 'powershell' ? t('turn.stop_ps') : t('turn.stop_reply');
-      stopBtn.addEventListener('click', () => onCancel?.(turn.id));
-      actions.append(stopBtn);
-    }
-
-    if (turn.document || turn.file) {
-      actions.append(makeHudBtn(t('turn.hud_doc'), () => onOpenHud?.(turn, 'doc'), 'intel'));
-    }
-    if (turn.images?.length) {
-      actions.append(makeHudBtn(t('turn.hud_image'), () => onOpenHud?.(turn, 'image'), 'data'));
-    }
-    if (turn.local_overview?.length || turn.local_overview_partial?.length) {
-      actions.append(makeHudBtn(t('turn.hud_host'), () => onOpenHud?.(turn, 'host'), 'warn'));
-    }
-    if (turn.weather) {
-      actions.append(makeHudBtn(t('turn.hud_weather'), () => onOpenHud?.(turn, 'weather'), 'data'));
-    }
-    if (turn.media?.items?.length || turn.media?.selected) {
-      actions.append(makeHudBtn(t('turn.hud_media'), () => onOpenHud?.(turn, 'media'), 'ok'));
-    }
-    if (turn.context_action) {
-      actions.append(makeHudBtn(t('turn.hud_context'), () => onOpenHud?.(turn, 'context'), 'data'));
-    }
-    if (matchIntelDossier(turn)) {
-      actions.append(makeHudBtn(t('turn.hud_intel'), () => onOpenHud?.(turn, 'intel'), 'intel'));
-    }
-
-    if (turn.status === 'replied' && turn.jev?.candidate_count > 0 && turn.reply) {
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'fui-btn';
-      copyBtn.textContent = t('turn.copy_reply');
-      copyBtn.addEventListener('click', async () => {
-        try {
-          const ok = await safeCopyText(turn.reply);
-          if (ok) copyBtn.textContent = t('turn.copied');
-        } catch { /* ignore */ }
-      });
-      actions.append(copyBtn);
-      if (latestState.jev_handoff) {
-        const fillBtn = document.createElement('button');
-        fillBtn.type = 'button';
-        fillBtn.className = 'fui-btn';
-        fillBtn.textContent = t('turn.jev_fill');
-        fillBtn.addEventListener('click', () => onOpenJevHandoff?.({ chatId: turn.chat_id, turnId: turn.id, text: turn.reply }));
-        actions.append(fillBtn);
-      }
-    }
-
-    // Restrained per-turn utility action bar for completed or failed MOSS turns (v5.5 / v8.4)
-    const hasCompletedReply = (turn.status === 'replied' || turn.status === 'saved') && Boolean(String(turn.reply || '').trim());
-    if (hasCompletedReply) {
-      const utilRow = document.createElement('div');
-      utilRow.className = 'moss-turn-tools';
-
-      const cpBtn = document.createElement('button');
-      cpBtn.type = 'button';
-      cpBtn.className = 'moss-turn-tool-btn moss-copy-reply-btn';
-      cpBtn.dataset.copyReply = turn.id;
-      cpBtn.textContent = t('turn.copy');
-      cpBtn.title = t('turn.copy_reply');
-      cpBtn.setAttribute('aria-label', t('turn.copy_reply'));
-      let copyResetTimer = 0;
-      cpBtn.addEventListener('click', async () => {
-        if (!(await safeCopyText(turn.reply))) return;
-        clearTimeout(copyResetTimer);
-        cpBtn.textContent = t('turn.copied');
-        cpBtn.dataset.copied = 'true';
-        cpBtn.dataset.state = 'ok';
-        copyResetTimer = setTimeout(() => {
-          if (!cpBtn.isConnected) return;
-          cpBtn.textContent = t('turn.copy');
-          delete cpBtn.dataset.copied;
-          delete cpBtn.dataset.state;
-        }, 1500);
-      });
-      utilRow.append(cpBtn);
-
-      if (turn.status === 'replied') {
-        const spkBtn = document.createElement('button');
-        spkBtn.type = 'button';
-        spkBtn.className = 'moss-turn-tool-btn';
-        spkBtn.textContent = t('turn.speak');
-        spkBtn.addEventListener('click', () => onSpeakTurn?.(turn));
-
-        const rtyBtn = document.createElement('button');
-        rtyBtn.type = 'button';
-        rtyBtn.className = 'moss-turn-tool-btn';
-        rtyBtn.textContent = t('turn.retry');
-        rtyBtn.addEventListener('click', () => onRetryTurn?.(turn));
-
-        utilRow.append(spkBtn, rtyBtn);
-        if (!isVisitor) {
-          const noteBtn = document.createElement('button');
-          noteBtn.type = 'button';
-          noteBtn.className = 'moss-turn-tool-btn';
-          noteBtn.dataset.csOnly = 'true';
-          noteBtn.textContent = t('turn.save_note');
-          noteBtn.addEventListener('click', async () => {
-            if (document.body?.dataset?.authRole === 'C') return;
-            const ok = await onSaveNoteTurn?.(turn);
-            if (ok !== false) {
-              noteBtn.textContent = t('turn.saved_note');
-              setTimeout(() => { if (noteBtn.isConnected) noteBtn.textContent = t('turn.save_note'); }, 1500);
-            }
-          });
-          utilRow.append(noteBtn);
-        }
-      }
-      if (!isVisitor) {
-        const sagBtn = document.createElement('button');
-        sagBtn.type = 'button';
-        sagBtn.className = 'moss-turn-tool-btn moss-save-sag-btn';
-        sagBtn.dataset.csOnly = 'true';
-        sagBtn.dataset.saveSag = turn.id;
-        sagBtn.textContent = t('turn.save_sag');
-        sagBtn.title = t('turn.save_sag');
-        let sagResetTimer = 0;
-        sagBtn.addEventListener('click', async () => {
-          if (document.body?.dataset?.authRole === 'C' || sagBtn.disabled) return;
-          clearTimeout(sagResetTimer);
-          sagBtn.disabled = true;
-          sagBtn.dataset.state = 'warn';
-          sagBtn.textContent = t('turn.saving_sag');
-          try {
-            if (document.body?.dataset?.backend === 'simulated') throw new Error('simulated');
-            const title = (String(turn.user || '').replace(/\s+/g, ' ').trim() || 'MOSS 知识摘录').slice(0, 60);
-            const content = String(turn.reply || '').trim().slice(0, 4000);
-            const resp = await fetch('/api/sag/ingest', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ title, content, source: 'chat_reply', source_ref: String(turn.id || '') }),
-            });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            if (!sagBtn.isConnected) return;
-            sagBtn.dataset.state = 'ok';
-            sagBtn.dataset.savedSag = 'true';
-            sagBtn.textContent = t('turn.saved_sag');
-          } catch {
-            if (!sagBtn.isConnected) return;
-            sagBtn.dataset.state = 'crit';
-            sagBtn.textContent = t('turn.save_sag_err');
-          }
-          sagResetTimer = setTimeout(() => {
-            if (!sagBtn.isConnected) return;
-            sagBtn.disabled = false;
-            sagBtn.textContent = t('turn.save_sag');
-            delete sagBtn.dataset.state;
-            delete sagBtn.dataset.savedSag;
-          }, 2400);
-        });
-        utilRow.append(sagBtn);
-      }
-      actions.append(utilRow);
-    // Error / Cancelled utility retry (+ Edit-before-retry)
-    } else if ((turn.status === 'error' || turn.status === 'cancelled' || job?.status === 'failed' || job?.status === 'cancelled') && turn.user) {
-      const utilRow = document.createElement('div');
-      utilRow.className = 'moss-turn-tools';
-      const rtyBtn = document.createElement('button');
-      rtyBtn.type = 'button';
-      rtyBtn.className = 'moss-turn-tool-btn';
-      rtyBtn.textContent = t('turn.retry');
-      rtyBtn.addEventListener('click', () => onRetryTurn?.(turn));
-      const editRtyBtn = document.createElement('button');
-      editRtyBtn.type = 'button';
-      editRtyBtn.className = 'moss-turn-tool-btn';
-      editRtyBtn.textContent = t('turn.edit_retry');
-      editRtyBtn.addEventListener('click', () => onRetryTurn?.(turn, { editFirst: true }));
-      utilRow.append(rtyBtn, editRtyBtn);
-      actions.append(utilRow);
-    }
-
-    if (actions.children.length) aiLi.append(actions);
-
-    // v8.3 Smart Follow-up Chips — strictly on the latest completed non-empty MOSS reply (max 3)
     const sugNode = renderFollowUpSuggestions(turn, {
       isLatestTurn,
       isBusy: () => posting,
@@ -665,59 +400,6 @@ export function createDialogueController({
 
   const INITIAL_VISIBLE_TURNS = 40;
   let visibleTurnLimit = INITIAL_VISIBLE_TURNS;
-
-  function widgetSignature(w) {
-    return w ? `${w.kind || ''}:${w.title || ''}:${w.subtitle || ''}:${JSON.stringify(w.spec || {})}` : '';
-  }
-
-  function turnSignature(turn, index, isLatestTurn = false) {
-    const job = getDelegatedJob(turn);
-    const toolTraceSig = Array.isArray(turn.tool_trace)
-      ? turn.tool_trace.map((tr) => `${tr.id || tr.name || ''}:${tr.label || ''}:${tr.status || ''}:${tr.ms ?? ''}:${tr.error || ''}`).join(',')
-      : '';
-    const suggestionsSig = isLatestTurn && Array.isArray(turn.suggestions)
-      ? turn.suggestions.slice(0, 3).map((s) => `${s?.kind || ''}:${s?.label || ''}:${s?.prompt || ''}`).join(';')
-      : '';
-    const mediaSel = turn.media?.selected?.media_id || '';
-    const mediaCnt = Array.isArray(turn.media?.items) ? turn.media.items.length : 0;
-    const partialLen = turn.partial_reply ? turn.partial_reply.length : 0;
-    const replyHead = turn.partial_reply ? turn.partial_reply.slice(-32) : '';
-    return [
-      index,
-      turn.id,
-      turn.status,
-      isLatestTurn ? '1' : '0',
-      job ? `${job.kind}:${job.status}:${job.label}:${job.late}` : '',
-      turn.user,
-      turn.reply || '',
-      partialLen,
-      replyHead,
-      turn.error || '',
-      turn.preview || '',
-      Boolean(turn.verify_only),
-      turn.created_at || '',
-      turn.replied_at || '',
-      turn.receipt?.filename || '',
-      turn.desktop_confirmation?.action || '',
-      `${mediaSel}:${mediaCnt}:${Boolean(turn.media_in_flight)}`,
-      `${turn.weather?.temperature ?? turn.weather?.temp_c ?? ''}:${turn.weather?.temperature_min ?? ''}:${turn.weather?.temperature_max ?? ''}`,
-      `${turn.local_overview?.length || 0}:${turn.local_overview_partial?.length || 0}`,
-      `${turn.document?.title || turn.document?.filename || turn.document?.name || ''}:${turn.file?.filename || ''}:${turn.images?.length || 0}`,
-      turn.context_action?.kind || '',
-      turn.jev?.candidate_count || 0,
-      turn.reply_context?.request_id || '',
-      toolTraceSig,
-      suggestionsSig,
-      turn.failover_provider ? JSON.stringify(turn.failover_provider) : '',
-      turn.trace ? JSON.stringify(turn.trace) : '',
-      turn.reply_ms ?? '',
-      turn.token_usage?.total ?? '',
-      widgetSignature(turn.fui_widget),
-      showCloudCounts ? (turn.cloud_requests?.total ?? '') : '',
-      Boolean(latestState.jev_handoff),
-      document.body?.dataset?.authRole || '',
-    ].join('|');
-  }
 
   function renderState(state) {
     const shouldFollow = atBottom();
@@ -780,7 +462,11 @@ export function createDialogueController({
         const idx = sliceStart + relIdx;
         const isLatestTurn = idx === allTurns.length - 1;
         const wSig = widgetSignature(turn.fui_widget);
-        const sig = turnSignature(turn, idx, isLatestTurn);
+        const sig = turnSignature(turn, idx, isLatestTurn, {
+          showCloudCounts,
+          jevHandoff: latestState.jev_handoff,
+          authRole: document.body?.dataset?.authRole || '',
+        });
         const existing = renderedTurns.get(turn.id);
         if (existing && existing.sig === sig && existing.userLi.isConnected && existing.aiLi.isConnected) {
           if (cursor !== existing.userLi) {

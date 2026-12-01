@@ -10,7 +10,7 @@
  * Factory-injected DOM & callbacks — zero bare document.getElementById calls.
  */
 import { escapeHtml } from '../hud/utils.js';
-import { t } from '../i18n.js';
+import { getLocale, t } from '../i18n.js';
 import { safeCopyText } from '../safe-web.js';
 import { createMobileDelegatedVoxQueue } from './delegated-vox-queue.js';
 
@@ -635,7 +635,23 @@ export function createMobileTacticalUi({
         ? turn.tool_trace.map((x) => `${x?.id || ''}:${x?.name || ''}:${x?.status || ''}:${x?.ms ?? ''}:${x?.error || ''}`).join(';')
         : '';
       const tr = turn?.trace && typeof turn.trace === 'object' ? JSON.stringify(turn.trace) : '';
-      return `${isAdmin ? 'CS' : 'C'}|${tt}|${tr}`;
+      const em = turn?.emotion?.id ? `${turn.emotion.id}:${turn.emotion.state || ''}` : '';
+      return `${isAdmin ? 'CS' : 'C'}|${tt}|${tr}|${em}`;
+    },
+    renderEmotionChip(turn) {
+      const emo = turn?.emotion;
+      const id = String(emo?.id || '').trim().toLowerCase();
+      if (!id) return null;
+      const isEn = getLocale().startsWith('en');
+      const key = `emotion.${id}`;
+      const tr = t(key);
+      const label = tr && tr !== key ? tr : String((isEn ? emo.label_en : emo.label_zh) || emo.label_zh || emo.label_en || id);
+      const el = mkEl('span', 'm-emo-tag fui-num', label);
+      el.dataset.emotion = id;
+      el.dataset.state = String(emo.state || 'data');
+      const hint = [emo.code, emo.family, emo.streaming_style].filter(Boolean).join(' · ');
+      if (hint) el.title = hint;
+      return el;
     },
     renderToolSteps(bodyEl, turn) {
       const node = buildToolSteps(turn);

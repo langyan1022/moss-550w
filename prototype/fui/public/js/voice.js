@@ -578,16 +578,16 @@ export function createVoiceEngine({
     if (!reading && turn.source !== 'holo') return;
     const candidate = selectLeadingSpeechCandidate(turn, reading);
     if (!candidate) return;
-    const { category, first, sentenceLead } = candidate;
+    const { category, first, sentenceLead, emotion } = candidate;
     const aborter = new AbortController();
     const space = roomAmount;
-    const response = requestVoice(first, category, false, aborter.signal, space).then(async (value) => {
+    const response = requestVoice(first, category, false, aborter.signal, space, emotion).then(async (value) => {
       if (value.status === 200 && value.headers.get('Content-Type')?.startsWith('audio/wav')) return value;
       await value.body?.cancel();
       return null;
     }).catch(() => null);
     if (owner && owner.id === turn.id) owner.prepared = true;
-    tts.prepared = { id: turn.id, category, first, aborter, response, roomAmount: space, localReading: Boolean(reading), sentenceLead };
+    tts.prepared = { id: turn.id, category, first, aborter, response, roomAmount: space, localReading: Boolean(reading), sentenceLead, emotion };
   }
 
   function silenceWeather(turnId) {
@@ -644,9 +644,9 @@ export function createVoiceEngine({
       return;
     }
 
-    const { text, category, expression, narration } = conversationSpeech(latest, state.turns);
+    const { text, category, expression, narration, emotion } = conversationSpeech(latest, state.turns);
     const words = text || (latest.status === 'saved' && latest.receipt ? '已保存。' : '');
-    const obsKey = [latest.id, category, words, expression, narration && JSON.stringify(narration)].join('\n');
+    const obsKey = [latest.id, category, words, expression, emotion, narration && JSON.stringify(narration)].join('\n');
     lastSpeechState = key;
     if (!words) {
       discardPrepared();
@@ -660,7 +660,9 @@ export function createVoiceEngine({
     }
     const allowEdgeTrim = !latest.media && !latest.transport && !['media', 'transport'].includes(latest.source);
     if (ttsEnabled && getMode?.() === 'live') {
-      void speakText(words, { category, turnId: latest.id, expression, narration, allowEdgeTrim });
+      void speakText(words, {
+        category, turnId: latest.id, expression, narration, emotion, emotionMeta: latest.emotion || null, allowEdgeTrim,
+      });
     }
   }
 

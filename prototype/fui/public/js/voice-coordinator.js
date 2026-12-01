@@ -59,6 +59,8 @@ export function createVoiceCoordinator({
 
   let voiceMicActive = false;
   let voiceSpeaking = false;
+  let speechPaused = false;
+  let activeEmotion = null;
   let meetingMuted = false;
   let preMuteTts = true;
   let badgeVoiceAttempt = 0;
@@ -142,25 +144,43 @@ export function createVoiceCoordinator({
     }
   }
 
+  function normalizeEmotionMeta(raw) {
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      const id = raw.trim().toLowerCase();
+      return id ? { id, label_zh: '', label_en: '', state: 'data' } : null;
+    }
+    if (typeof raw !== 'object') return null;
+    const id = String(raw.id || '').trim().toLowerCase();
+    if (!id) return null;
+    return {
+      id,
+      label_zh: String(raw.label_zh || '').trim(),
+      label_en: String(raw.label_en || '').trim(),
+      state: String(raw.state || 'data').trim().toLowerCase() || 'data',
+    };
+  }
+
   /* ── Mic Ducking, Audio Frames & Duplex Voice Engine ── */
   function buildVoiceTelemetry() {
     const queueCount = deferredQueue.size();
-    const paused = Boolean(voice?.isPaused?.());
+    const paused = Boolean(speechPaused || voice?.isPaused?.());
     const live = Boolean(realtimeActive);
     const speaking = Boolean(voiceSpeaking);
     const listening = Boolean(voiceMicActive);
-    const backchannel = paused || lastDuplexStatus === 'voice.resumed';
+    const backchannel = !paused && lastDuplexStatus === 'voice.resumed';
     const bargeIn = lastDuplexStatus === 'voice.interrupted' && (speaking || listening || live);
     const localEpoch = Number(voice?.getOutputEpoch?.() || 0);
     const epoch = live ? Math.max(realtimeEpoch, localEpoch) : localEpoch;
     let phase = 'idle';
     if (live) phase = speaking ? 'speaking' : 'live';
+    else if (paused) phase = 'paused';
     else if (backchannel) phase = 'backchannel';
     else if (bargeIn) phase = 'barge_in';
     else if (speaking) phase = 'speaking';
     else if (listening) phase = 'listening';
     else if (queueCount > 0) phase = 'queued';
-    const active = speaking || listening || live || backchannel || bargeIn || queueCount > 0;
+    const active = speaking || listening || live || paused || backchannel || bargeIn || queueCount > 0;
     return {
       active,
       speaking,
@@ -172,6 +192,7 @@ export function createVoiceCoordinator({
       phase,
       epoch,
       queueCount,
+      emotion: activeEmotion,
       backend: voiceBackend || 'omnivoice',
       residentGpuBackend,
       smartTurnReady,
@@ -232,9 +253,13 @@ export function createVoiceCoordinator({
     getMediaElements: () => hudPopups.getMediaElements?.() || [],
     onMicState,
     onMicFrame,
-    onSpeechState({ active }) {
+    onSpeechState({ active, emotion }) {
       voiceSpeaking = active;
-      if (!active && lastDuplexStatus === 'voice.resumed') lastDuplexStatus = '';
+      if (active && emotion) activeEmotion = normalizeEmotionMeta(emotion) || activeEmotion;
+      if (!active) {
+        speechPaused = false;
+        if (lastDuplexStatus === 'voice.resumed') lastDuplexStatus = '';
+      }
       if (active && lastDuplexStatus === 'voice.interrupted') lastDuplexStatus = '';
       hudPopups.notifySpeechState?.({ active });
       getBenBen()?.updateContext({ speaking: active });
@@ -260,7 +285,14 @@ export function createVoiceCoordinator({
       }
       if (key === 'voice.resumed' || key === 'voice.interrupted') lastDuplexStatus = key;
       else if (key === 'voice.ready') lastDuplexStatus = '';
-      syncVoiceUi(key, extra);
+      let displayExtra = extra;
+      if (key === 'voice.speaking' && extra) {
+        if (!activeEmotion || activeEmotion.id !== extra) activeEmotion = normalizeEmotionMeta(extra);
+        const emoKey = `emotion.${extra}`;
+        const translated = t(emoKey);
+        displayExtra = extra === 'calm' ? '' : (translated !== emoKey ? translated : extra);
+      }
+      syncVoiceUi(key, displayExtra);
       emitVoiceTelemetry();
     },
   });
@@ -557,8 +589,27 @@ export function createVoiceCoordinator({
   }
 
   for (const evName of ['moss-speech-end', 'moss-speech-stop']) {
-    window.addEventListener(evName, () => { maybeFlushDeferred(); });
+    window.addEventListener(evName, () => {
+      speechPaused = false;
+      maybeFlushDeferred();
+      emitVoiceTelemetry();
+    });
   }
+  window.addEventListener('moss-speech-pause', () => {
+    speechPaused = true;
+    emitVoiceTelemetry();
+  });
+  window.addEventListener('moss-speech-resume', () => {
+    speechPaused = false;
+    emitVoiceTelemetry();
+  });
+  window.addEventListener('moss-speech-start', (ev) => {
+    const emo = ev.detail?.emotion;
+    if (emo && (!activeEmotion || activeEmotion.id !== emo)) {
+      activeEmotion = normalizeEmotionMeta(emo);
+      emitVoiceTelemetry();
+    }
+  });
 
   /* ── Speech Room Acoustics Controls & Audition ── */
   function syncSpeechRoom() {
@@ -665,6 +716,8 @@ export function createVoiceCoordinator({
     if (isWorking?.() && greetingPlan?.controller) pauseGreetingPreparation({ retry: true });
     const turns = state.turns || [];
     const latestTurn = turns.at(-1) || null;
+    if (latestTurn?.emotion?.id) activeEmotion = normalizeEmotionMeta(latestTurn.emotion);
+    else if (!turns.length) activeEmotion = null;
     for (const tr of turns) {
       const job = tr?.delegated_job || tr?.weather_job;
       if (!job || !tr?.id) continue;
@@ -739,8 +792,17 @@ export function createVoiceCoordinator({
   function speakTurn(turn) {
     if (!turn?.reply) return;
     if (meetingMuted) setMeetingMute(false);
+    if (turn.emotion?.id) {
+      activeEmotion = normalizeEmotionMeta(turn.emotion);
+      emitVoiceTelemetry();
+    }
     voice.prepareOutput();
-    void voice.speakText(turn.reply, { category: 'reply', optional: false });
+    void voice.speakText(turn.reply, {
+      category: 'reply',
+      optional: false,
+      emotion: turn.emotion?.id || undefined,
+      emotionMeta: turn.emotion || null,
+    });
   }
 
   function speakBriefing(text) {
@@ -795,6 +857,10 @@ export function createVoiceCoordinator({
     speakBriefing,
     setMeetingMute,
     toggleMeetingMute: () => setMeetingMute(!meetingMuted),
+    setActiveEmotion(emotionObj) {
+      activeEmotion = normalizeEmotionMeta(emotionObj);
+      emitVoiceTelemetry();
+    },
     syncVoiceUi,
     refreshI18n() {
       syncMuteBtn();

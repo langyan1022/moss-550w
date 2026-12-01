@@ -346,6 +346,9 @@ def run_stage_unit():
     results["v93_voice_hud_and_arch"] = run_cmd([sys.executable, "verify_v93_voice_hud_and_arch.py"], label="verify_v93_voice_hud_and_arch.py")
     print(f"  [PASS] verify_v93_voice_hud_and_arch ({results['v93_voice_hud_and_arch']['seconds']}s, {results['v93_voice_hud_and_arch']['tail']})")
 
+    results["v94_emotion_tags_and_arch"] = run_cmd([sys.executable, "verify_v94_emotion_tags_and_arch.py"], label="verify_v94_emotion_tags_and_arch.py")
+    print(f"  [PASS] verify_v94_emotion_tags_and_arch ({results['v94_emotion_tags_and_arch']['seconds']}s, {results['v94_emotion_tags_and_arch']['tail']})")
+
     results["duplex_policy"] = run_cmd(["node", "fui/scripts/verify-duplex-policy.cjs"], label="verify-duplex-policy.cjs")
     print(f"  [PASS] verify-duplex-policy ({results['duplex_policy']['seconds']}s, {results['duplex_policy']['tail']})")
     return results

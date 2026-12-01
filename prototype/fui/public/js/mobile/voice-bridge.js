@@ -309,10 +309,12 @@ export function createMobileVoiceBridge({
     });
   }
 
-  async function speakReply(text, { force = false } = {}) {
+  async function speakReply(text, { force = false, emotion = '' } = {}) {
     if ((!ttsOn && !force) || !text || micStream || openingMic || tearingDown) return false;
     stopSpeakAudio({ scheduleIdle: false });
     const myEpoch = outputEpoch;
+    const emotionId = typeof emotion === 'string' ? emotion.trim().toLowerCase() : String(emotion?.id || '').trim().toLowerCase();
+    const emotionField = emotionId ? { emotion: emotionId } : {};
     const segs = splitSpeakSegments(text);
     if (!segs.length) {
       scheduleIdleEmit('empty');
@@ -338,7 +340,7 @@ export function createMobileVoiceBridge({
             method: 'POST',
             signal: aborter.signal,
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ texts: pair, category: 'reply', room_amount: 100 }),
+            body: JSON.stringify({ texts: pair, category: 'reply', room_amount: 100, ...emotionField }),
           });
           if (isStale()) {
             void resp.body?.cancel?.().catch(() => {});
@@ -365,7 +367,7 @@ export function createMobileVoiceBridge({
             method: 'POST',
             signal: aborter.signal,
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: seg, category: 'reply', room_amount: 100 }),
+            body: JSON.stringify({ text: seg, category: 'reply', room_amount: 100, ...emotionField }),
           });
           if (isStale()) {
             void resp.body?.cancel?.().catch(() => {});

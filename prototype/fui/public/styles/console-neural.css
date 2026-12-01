@@ -1612,3 +1612,124 @@ body[data-zen="true"] .moss-tagstrip-bottom {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── 9. v9.4 18-Tag Emotion Badges, VOX Emotion Readout & Settings Emotion Palette ── */
+.moss-emo-tag,
+.m-emo-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-data);
+  font-size: var(--fui-text-micro);
+  line-height: 1.2;
+  letter-spacing: var(--fui-track-label);
+  white-space: nowrap;
+  flex: none;
+}
+.moss-emo-tag__pct {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+}
+.moss-emo-tag[data-state="ok"],
+.m-emo-tag[data-state="ok"],
+.moss-ops-emo[data-state="ok"] {
+  border-color: var(--fui-line-2);
+  border-left-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+.moss-emo-tag[data-state="warn"],
+.m-emo-tag[data-state="warn"],
+.moss-ops-emo[data-state="warn"] {
+  border-color: var(--fui-line-2);
+  border-left-color: var(--fui-warn);
+  color: var(--fui-warn);
+}
+.moss-emo-tag[data-state="crit"],
+.m-emo-tag[data-state="crit"],
+.moss-ops-emo[data-state="crit"] {
+  border-color: var(--fui-crit);
+  border-left-color: var(--fui-crit);
+  color: var(--fui-crit);
+}
+.moss-emo-tag[data-state="idle"],
+.m-emo-tag[data-state="idle"],
+.moss-ops-emo[data-state="idle"] {
+  border-color: var(--fui-line-2);
+  border-left-color: var(--fui-text-dim);
+  color: var(--fui-text-dim);
+}
+.moss-emo-tag[data-state="data"],
+.m-emo-tag[data-state="data"],
+.moss-ops-emo[data-state="data"] {
+  border-color: var(--fui-line-2);
+  border-left-color: var(--fui-data);
+  color: var(--fui-data);
+}
+.moss-ops-emo {
+  border-left-width: 2px;
+  font-size: var(--fui-num-sm);
+  background: var(--fui-void);
+}
+.moss-emo-palette {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: var(--fui-space-1);
+}
+.moss-emo-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fui-space-1);
+  min-height: 28px;
+  padding: 3px var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text);
+  font-size: var(--fui-text-micro);
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--fui-dur-fast) var(--fui-ease),
+              background-color var(--fui-dur-fast) var(--fui-ease),
+              color var(--fui-dur-fast) var(--fui-ease);
+}
+.moss-emo-chip[data-state="ok"] {
+  border-left-color: var(--fui-ok);
+}
+.moss-emo-chip[data-state="warn"] {
+  border-left-color: var(--fui-warn);
+}
+.moss-emo-chip[data-state="crit"] {
+  border-left-color: var(--fui-crit);
+}
+.moss-emo-chip[data-state="idle"] {
+  border-left-color: var(--fui-text-dim);
+}
+.moss-emo-chip:hover:not(:disabled) {
+  border-color: var(--fui-line-hi);
+  background: var(--fui-surface-2);
+  color: var(--fui-text-hi);
+}
+.moss-emo-chip[aria-pressed="true"],
+.moss-emo-chip[data-selected="true"] {
+  border-color: var(--fui-act);
+  background: var(--fui-surface-3);
+  color: var(--fui-text-hi);
+}
+.moss-emo-chip__code {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+}
+@media (pointer: coarse) {
+  .moss-emo-chip {
+    min-height: 38px;
+  }
+}

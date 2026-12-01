@@ -24,6 +24,7 @@ from memory_store import (
 )
 from semantic_memory import LocalMemoryIndex
 from personality import DEFAULT_PERSONALITY, PERSONALITIES, valid_personality
+from emotion_tags import analyze_turn_emotion, strip_emotion_markup
 from everyday import everyday_reply, readback_source, reading_script, requests_readback
 from assistant_brain import answer as holo_answer, weather_retry_intent
 from brain.engine import sanitize_turn_trace
@@ -468,6 +469,35 @@ class Moss(_MossStateMixin, _MossMediaMixin, _MossCognitiveMixin):
                 return command, list_id, ids
         return None, None, None
 
+    def _apply_turn_emotion(self, turn: dict) -> None:
+        status = str(turn.get("status") or "")
+        if status not in ("replied", "error"):
+            return
+        raw_reply = turn.get("reply")
+        explicit_tag = None
+        if isinstance(raw_reply, str) and raw_reply:
+            clean_reply, explicit_tag = strip_emotion_markup(raw_reply)
+            if explicit_tag is not None and clean_reply.strip():
+                turn["reply"] = clean_reply
+        tools: list[str] = [t for t in (turn.get("holo_tools") or ()) if isinstance(t, str) and t]
+        for tr in turn.get("tool_trace") or ():
+            if isinstance(tr, dict) and tr.get("name"):
+                tools.append(str(tr["name"]))
+        body_text = (
+            str(turn.get("error") or turn.get("reply") or "")
+            if status == "error"
+            else str(turn.get("reply") or turn.get("error") or "")
+        )
+        turn["emotion"] = analyze_turn_emotion(
+            str(turn.get("user") or ""),
+            body_text,
+            personality_id=str(turn.get("personality_id") or getattr(self, "personality_id", None) or DEFAULT_PERSONALITY),
+            source=str(turn.get("source") or ""),
+            status=status,
+            tools=tools,
+            existing_tag=explicit_tag,
+        )
+
     def _update(self, turn, pending=None, **changes):
         updated = {**turn, **changes}
         if updated["status"] not in ACTIVE:
@@ -477,6 +507,10 @@ class Moss(_MossStateMixin, _MossMediaMixin, _MossCognitiveMixin):
             updated.pop("local_overview_speech_lead", None)
             updated.pop("_local_overview_request", None)
             updated.pop("conversation_replaceable", None)
+        if updated.get("status") in ("replied", "error") and (
+            "emotion" not in updated or any(k in changes for k in ("status", "reply", "error"))
+        ):
+            self._apply_turn_emotion(updated)
         if updated["id"] in getattr(self, "_ephemeral_turns", ()):
             self._ephemeral_turns[updated["id"]] = updated
             return updated
@@ -1000,6 +1034,8 @@ class Moss(_MossStateMixin, _MossMediaMixin, _MossCognitiveMixin):
         return calendar_list_reply(intent, list_events(self.db, intent))
 
     def _insert_turn(self, turn):
+        if turn.get("status") in ("replied", "error"):
+            self._apply_turn_emotion(turn)
         if turn.get("status") == "replied":
             self._record_turn_trace(turn)
         with self._db_lock:

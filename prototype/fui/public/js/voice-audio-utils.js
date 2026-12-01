@@ -286,8 +286,9 @@ export function voiceBody(fields, space) {
   return JSON.stringify(space === 100 ? fields : { ...fields, room_amount: space });
 }
 
-export function requestVoice(text, category, preferCached, signal, space) {
+export function requestVoice(text, category, preferCached, signal, space, emotion = undefined) {
   const body = preferCached === undefined ? { text, category } : { text, category, prefer_cached: preferCached };
+  if (emotion) body.emotion = emotion;
   return fetch('/api/speak', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -296,8 +297,8 @@ export function requestVoice(text, category, preferCached, signal, space) {
   });
 }
 
-export async function fetchWavResponse(text, category, space, signal, preferCached = undefined) {
-  const resp = await requestVoice(text, category, preferCached, signal, space);
+export async function fetchWavResponse(text, category, space, signal, preferCached = undefined, emotion = undefined) {
+  const resp = await requestVoice(text, category, preferCached, signal, space, emotion);
   if (!resp.ok || resp.status === 204 ||
       resp.headers.get('X-MOSS-Voice') !== 'OmniVoice' ||
       !resp.headers.get('Content-Type')?.startsWith('audio/wav')) {
@@ -322,12 +323,14 @@ export async function fetchGreetingClips(sentences, space, signal) {
   return signal?.aborted ? null : clips;
 }
 
-export async function fetchSpeakBatch(parts, { category, space, signal, decodeAudioData }) {
+export async function fetchSpeakBatch(parts, { category, space, signal, decodeAudioData, emotion = undefined }) {
+  const payload = { category, texts: parts.map((p) => p.spoken) };
+  if (emotion) payload.emotion = emotion;
   const resp = await fetch('/api/speak-batch', {
     method: 'POST',
     signal,
     headers: { 'Content-Type': 'application/json' },
-    body: voiceBody({ category, texts: parts.map((p) => p.spoken) }, space),
+    body: voiceBody(payload, space),
   });
   if ([404, 405, 503].includes(resp.status)) {
     if (signal.aborted) throw signal.reason;
@@ -373,7 +376,7 @@ export function canBatchSentencePair(parts, playingSeconds) {
 }
 
 export function selectLeadingSpeechCandidate(turn, reading) {
-  const { category, text, expression } = conversationSpeech(reading ? {
+  const { category, text, expression, emotion } = conversationSpeech(reading ? {
     ...turn, status: 'replied', local_overview: [reading],
   } : { ...turn, reply: turn.partial_reply }, []);
   if (category !== 'reply' && category !== 'warm') return null;
@@ -399,16 +402,17 @@ export function selectLeadingSpeechCandidate(turn, reading) {
   }
   if (!leading || (!closedParagraph && segments.length < 2 && !sentenceLead) ||
       !/[。！？!?；;.…]["”’」』）】》]*\s*$/u.test(leading.spoken)) return null;
-  return { category, first: expressiveText(leading.spoken, expression), sentenceLead };
+  return { category, first: expressiveText(leading.spoken, expression, emotion), sentenceLead, emotion };
 }
 
 export function resolvePreparedLead(plannedSentences, prepared, {
-  turnId, category, space, expression, narration, replaying, useGreetingCache,
+  turnId, category, space, expression, emotion, narration, replaying, useGreetingCache,
 }) {
   const sentences = [...plannedSentences];
-  let firstSpoken = expressiveText(sentences[0].spoken, expression);
+  let firstSpoken = expressiveText(sentences[0].spoken, expression, emotion);
+  const sameEmotion = !prepared?.emotion && !emotion ? true : prepared?.emotion === emotion;
   const canReusePrepared = !narration && !replaying && !useGreetingCache && prepared?.id && prepared.id === turnId &&
-    prepared.category === category && prepared.roomAmount === space;
+    prepared.category === category && prepared.roomAmount === space && sameEmotion;
   let lead = canReusePrepared && prepared.first === firstSpoken ? prepared : null;
   if (!lead && canReusePrepared && prepared.sentenceLead && sentences.length === 1 && !expression &&
       firstSpoken.startsWith(prepared.first) && firstSpoken.length > prepared.first.length) {

@@ -1373,6 +1373,16 @@
             <p class="moss-card__meta moss-console-settings__status" id="set-voice-backend-feedback" role="status" hidden></p>
           </div>
 
+          <div class="moss-set-card" id="set-emotion-palette-card">
+            <div class="moss-row moss-row--tight moss-voice-engine-head">
+              <span class="fui-label" id="set-emotion-palette-title" data-i18n="settings.emotion_palette_title">550W 全链路情感色板</span>
+              <span class="fui-badge fui-num" id="set-emotion-count" data-state="data">18</span>
+            </div>
+            <p class="moss-card__meta" data-i18n="settings.emotion_palette_hint">点击任意情感标签可即时联动笨笨 OLED 点阵表情并查看语音韵律参数（C / CS 通用）。</p>
+            <div class="moss-emo-palette" id="set-emotion-palette" role="group" aria-labelledby="set-emotion-palette-title"></div>
+            <p class="moss-card__meta fui-num" id="set-emotion-preview-status" role="status" aria-live="polite" hidden></p>
+          </div>
+
           <div class="moss-set-card">
             <span class="fui-label" data-i18n="set.audio_mic_card">麦克风输入与本地唤醒</span>
             <span class="fui-sr-only" id="set-mic-label" data-i18n="set.mic_device">麦克风输入设备</span>
@@ -1813,6 +1823,5 @@
   </dialog>
 
   <script type="module" src="/js/app.js"></script>
-  <script type="module" src="/js/console-settings.js"></script>
 </body>
 </html>

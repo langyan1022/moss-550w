@@ -1,8 +1,8 @@
 /**
  * Wandering Earth 2 Robot Dog BenBen (笨笨) — Smart Context-Aware Animated OLED Dot-Matrix Faceplate.
- * Renders a crisp 44x22 discrete LED/OLED dot-matrix grid with 12 animated expressions driven
+ * Renders a crisp 44x22 discrete LED/OLED dot-matrix grid with 18 animated expressions driven
  * automatically by live MOSS runtime state (mic, thinking, speaking, music, hardware alerts,
- * time-of-day) and conversation sentiment, plus interactive click-to-pet / expression preview.
+ * time-of-day) and conversation sentiment / 18-tag emotion, plus interactive click-to-pet & preview.
  */
 import { t } from './i18n.js';
 
@@ -31,9 +31,18 @@ const MOOD_META = {
   sleepy:    { code: 'M-10', state: 'idle' },
   surprised: { code: 'M-11', state: 'warn' },
   proud:     { code: 'M-12', state: 'ok' },
+  curious:   { code: 'M-13', state: 'data' },
+  playful:   { code: 'M-14', state: 'ok' },
+  focused:   { code: 'M-15', state: 'data' },
+  awe:       { code: 'M-16', state: 'data' },
+  sarcastic: { code: 'M-17', state: 'warn' },
+  whisper:   { code: 'M-18', state: 'idle' },
 };
 
-const PREVIEW_CYCLE = ['happy', 'proud', 'music', 'grieved', 'comfort', 'surprised', 'thinking', 'sleepy', 'alert', 'idle'];
+const PREVIEW_CYCLE = [
+  'happy', 'proud', 'curious', 'playful', 'focused', 'awe', 'sarcastic', 'whisper',
+  'music', 'grieved', 'comfort', 'surprised', 'thinking', 'sleepy', 'alert', 'idle',
+];
 
 const RE_GRIEVED = /笨蛋|真笨|好笨|蠢|傻|搞错|答错|错了|气死|不行|胡说|瞎编|编造|怎么回事|不智能/u;
 const RE_COMFORT = /好累|太累|累死|疲惫|烦死|好烦|难过|委屈|加班|焦虑|睡不着|撑不住|难受|崩溃|压力大|头疼|辛苦/u;
@@ -330,6 +339,102 @@ function composeFrame(mood, sec, audioLevel) {
     return g;
   }
 
+  if (mood === 'curious') {
+    const tilt = Math.sin(sec * 3.2) > 0 ? 1 : 0;
+    roundedEye(g, lx, ey - 1 - tilt, 3, 3, 1);
+    roundedEye(g, rx, ey + tilt, 2, 2, 1);
+    plot(g, lx - 1, ey - 2 - tilt, 0);
+    plot(g, rx, ey - 1 + tilt, 0);
+    // Animated pixel '?' spark on top-right
+    const qv = Math.floor(sec * 5) % 2 === 0 ? 3 : 1;
+    plot(g, 37, 4, qv); plot(g, 38, 3, qv); plot(g, 39, 3, qv);
+    plot(g, 40, 4, qv); plot(g, 39, 5, qv); plot(g, 38, 6, qv);
+    plot(g, 38, 8, 3);
+    // Small quizzical dot mouth
+    rect(g, 21, 17, 3, 1, 1);
+    plot(g, 24, 16, 2);
+    return g;
+  }
+
+  if (mood === 'playful') {
+    const bounce = Math.sin(sec * 6.5) > 0.35 ? -1 : 0;
+    roundedEye(g, lx, ey + bounce, 3, 3, 1);
+    plot(g, lx + 1, ey - 1 + bounce, 0);
+    // Cheeky '>' wink
+    for (let i = 0; i <= 3; i += 1) {
+      plot(g, rx - 2 + i, ey - 3 + i + bounce, 1);
+      plot(g, rx - 2 + i, ey + 3 - i + bounce, 1);
+      plot(g, rx - 1 + i, ey - 3 + i + bounce, 1);
+      plot(g, rx - 1 + i, ey + 3 - i + bounce, 1);
+    }
+    // Tilted smirk + spark
+    rect(g, 19, 17 + bounce, 3, 1, 1);
+    plot(g, 22, 16 + bounce, 1);
+    plot(g, 23, 15 + bounce, 3);
+    drawStar(g, 6, 5 + (bounce ? 0 : 1), Math.floor(sec * 5) % 2 === 0, 3);
+    return g;
+  }
+
+  if (mood === 'focused') {
+    // Narrow 550W tactical visor eyes + sweeping crosshair dot
+    rect(g, lx - 4, ey - 1, 9, 3, 1);
+    rect(g, rx - 4, ey - 1, 9, 3, 1);
+    rect(g, lx - 3, ey, 7, 1, 2);
+    rect(g, rx - 3, ey, 7, 1, 2);
+    const sweep = Math.floor((sec * 9) % 14);
+    const dotX = 15 + (sweep <= 7 ? sweep : 14 - sweep);
+    plot(g, lx - 3 + Math.round((dotX - 15) * 0.8), ey, 3);
+    plot(g, rx - 3 + Math.round((dotX - 15) * 0.8), ey, 3);
+    rect(g, 15, 17, 14, 1, 2);
+    plot(g, dotX, 17, 3);
+    plot(g, dotX, 16, 5);
+    return g;
+  }
+
+  if (mood === 'awe') {
+    const tw = Math.floor(sec * 5) % 2 === 0;
+    roundedEye(g, lx, ey, 4, 4, 1);
+    roundedEye(g, rx, ey, 4, 4, 1);
+    rect(g, lx - 2, ey - 2, 5, 5, 0);
+    rect(g, rx - 2, ey - 2, 5, 5, 0);
+    drawStar(g, lx, ey, tw, 3);
+    drawStar(g, rx, ey, !tw, 3);
+    drawStar(g, 4, 4, !tw, 3);
+    drawStar(g, 39, 4, tw, 3);
+    // Surprised oval mouth
+    rect(g, 20, 15, 4, 4, 1);
+    rect(g, 21, 16, 2, 2, 0);
+    return g;
+  }
+
+  if (mood === 'sarcastic') {
+    // Iconic 550W half-lidded deadpan eyes + flat wry smirk
+    const sideGlance = Math.sin(sec * 0.9) > 0.2 ? 2 : -1;
+    rect(g, lx - 4, ey - 1, 9, 1, 2);
+    rect(g, rx - 4, ey - 1, 9, 1, 2);
+    rect(g, lx - 3, ey, 7, 2, 1);
+    rect(g, rx - 3, ey, 7, 2, 1);
+    plot(g, lx + sideGlance, ey + 1, 0);
+    plot(g, rx + sideGlance, ey + 1, 0);
+    rect(g, 18, 17, 7, 1, 1);
+    plot(g, 25, 16, 3);
+    return g;
+  }
+
+  if (mood === 'whisper') {
+    const soft = Math.sin(sec * 2.0) > 0 ? 1 : 0;
+    rect(g, lx - 3, ey + soft, 7, 1, 2);
+    rect(g, rx - 3, ey + soft, 7, 1, 2);
+    rect(g, lx - 2, ey + 1 + soft, 5, 1, 1);
+    rect(g, rx - 2, ey + 1 + soft, 5, 1, 1);
+    // Low-amplitude soft dot wave
+    for (let dx = -5; dx <= 5; dx += 1) {
+      const yOff = Math.round(Math.sin(sec * 4 + dx * 0.7) * 0.6);
+      plot(g, 22 + dx, 17 + yOff, Math.abs(dx) <= 2 ? 1 : 2);
+    }
+    return g;
+  }
+
   // proud (M-12): Winking smug BenBen + animated wagging tail indicator!
   const wag = Math.round(Math.sin(sec * 10) * 5);
   drawArcEye(g, lx, ey, 3, false, 1);
@@ -361,6 +466,7 @@ export function createBenBenController() {
       setAudioLevel() {},
       setOledPreset() {},
       setFrozen() {},
+      previewMood() {},
       refreshI18n() {},
       getMood: () => 'idle',
     };
@@ -396,11 +502,15 @@ export function createBenBenController() {
     lastReplyText: '',
     lastTurnAt: 0,
     lastTools: [],
+    emotionMood: '',
+    emotionTag: null,
   };
 
   function inferSentimentMood() {
     const fresh = Date.now() - (runtimeCtx.lastTurnAt || 0) < 95000;
     if (!fresh) return null;
+    const explicitMood = String(runtimeCtx.emotionMood || runtimeCtx.emotionTag?.benben_mood || '').trim();
+    if (explicitMood && MOOD_META[explicitMood]) return explicitMood;
     const userTxt = String(runtimeCtx.lastUserText || '');
     const replyTxt = String(runtimeCtx.lastReplyText || '');
     if (RE_GRIEVED.test(userTxt)) return 'grieved';
@@ -543,15 +653,22 @@ export function createBenBenController() {
     }
   }
 
-  // Click to pet BenBen & cycle live animated expressions (auto-resumes smart sensing after 6s)
-  box.addEventListener('click', () => {
-    const nextMood = PREVIEW_CYCLE[previewIdx % PREVIEW_CYCLE.length];
-    previewIdx += 1;
-    currentMood = nextMood;
-    manualUntil = Date.now() + 6500;
+  function previewMood(mood, durationMs = 6500) {
+    const target = MOOD_META[mood] ? mood : 'idle';
+    const ms = Number.isFinite(Number(durationMs)) && Number(durationMs) > 0 ? Number(durationMs) : 6500;
+    currentMood = target;
+    manualUntil = Date.now() + ms;
     syncLabels();
     drawFrame(performance.now());
     syncLoop();
+    return target;
+  }
+
+  // Click to pet BenBen & cycle live animated expressions (auto-resumes smart sensing after 6.5s)
+  box.addEventListener('click', () => {
+    const nextMood = PREVIEW_CYCLE[previewIdx % PREVIEW_CYCLE.length];
+    previewIdx += 1;
+    previewMood(nextMood, 6500);
   });
 
   window.addEventListener('moss-oled-preset', (ev) => setOledPreset(ev.detail));
@@ -579,6 +696,7 @@ export function createBenBenController() {
       frozen = Boolean(next);
       syncLoop();
     },
+    previewMood,
     refreshI18n() {
       syncLabels();
     },

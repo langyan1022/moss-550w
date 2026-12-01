@@ -816,6 +816,8 @@ class SpeechBackendRegistry:
         *,
         category: str = "reply",
         speed: float = 1.0,
+        emotion: str | None = None,
+        style: str | None = None,
         timeout: float = 20.0,
         dns_timeout: float = DNS_VALIDATE_TIMEOUT_SECONDS,
         http_client: aiohttp.ClientSession | None = None,
@@ -836,7 +838,11 @@ class SpeechBackendRegistry:
         if not target_url:
             raise RuntimeError("尚未配置流式本地 TTS 服务地址。")
         spoken = pronunciation_for_backend(text, "streaming_local", category=category)
-        payload = {"text": spoken, "category": category, "speed": float(speed), "format": "wav"}
+        payload: dict[str, Any] = {"text": spoken, "category": category, "speed": float(speed), "format": "wav"}
+        if isinstance(emotion, str) and emotion.strip():
+            payload["emotion"] = emotion.strip()
+        if isinstance(style, str) and style.strip():
+            payload["style"] = style.strip()
 
         async def _post(session: aiohttp.ClientSession) -> bytes:
             async with session.post(
@@ -864,6 +870,8 @@ class SpeechBackendRegistry:
         *,
         category: str = "reply",
         voice: str = "Cherry",
+        emotion: str | None = None,
+        style: str | None = None,
         timeout: float = 20.0,
         http_client: aiohttp.ClientSession | None = None,
     ) -> bytes:
@@ -873,16 +881,17 @@ class SpeechBackendRegistry:
             raise RuntimeError("云端 TTS 不可用：未配置阿里云百炼凭据。")
         spoken = pronunciation_for_backend(text, "cloud_tts", category=category)
         endpoint = base_url.rstrip("/") + "/audio/speech"
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        payload = {
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        payload: dict[str, Any] = {
             "model": DEFAULT_CLOUD_TTS_MODEL,
             "voice": voice,
             "input": spoken,
             "response_format": "wav",
         }
+        if isinstance(emotion, str) and emotion.strip():
+            payload["emotion"] = emotion.strip()
+        if isinstance(style, str) and style.strip():
+            payload["style"] = style.strip()
 
         async def _post(session: aiohttp.ClientSession) -> bytes:
             async with session.post(

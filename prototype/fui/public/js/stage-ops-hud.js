@@ -74,11 +74,13 @@ function normalizeVoiceTelemetry(raw) {
       speaking: false,
       listening: false,
       live: false,
+      paused: false,
       backchannel: false,
       bargeIn: false,
       phase: 'idle',
       epoch: 0,
       queueCount: 0,
+      emotion: null,
       backend: 'omnivoice',
       smartTurnReady: false,
       realtimeAvailable: false,
@@ -88,15 +90,25 @@ function normalizeVoiceTelemetry(raw) {
   const speaking = Boolean(raw.speaking);
   const listening = Boolean(raw.listening);
   const live = Boolean(raw.live);
-  const backchannel = Boolean(raw.backchannel || raw.phase === 'backchannel');
+  const paused = Boolean(raw.paused || raw.phase === 'paused');
+  const backchannel = !paused && Boolean(raw.backchannel || raw.phase === 'backchannel');
   const bargeIn = Boolean(raw.bargeIn || raw.phase === 'barge_in');
   const queueCount = Number.isFinite(Number(raw.queueCount)) ? Math.max(0, Math.round(Number(raw.queueCount))) : 0;
   const epoch = Number.isFinite(Number(raw.epoch)) ? Math.max(0, Math.round(Number(raw.epoch))) : 0;
   const backend = String(raw.backend || 'omnivoice').trim().toLowerCase() || 'omnivoice';
-  const active = Boolean(speaking || listening || live || backchannel || bargeIn || queueCount > 0);
+  const rawEmo = raw.emotion && typeof raw.emotion === 'object' ? raw.emotion : null;
+  const emoId = String(rawEmo?.id || (typeof raw.emotion === 'string' ? raw.emotion : '') || '').trim().toLowerCase();
+  const emotion = emoId ? {
+    id: emoId,
+    label_zh: String(rawEmo?.label_zh || '').trim(),
+    label_en: String(rawEmo?.label_en || '').trim(),
+    state: String(rawEmo?.state || 'data').trim().toLowerCase() || 'data',
+  } : null;
+  const active = Boolean(speaking || listening || live || paused || backchannel || bargeIn || queueCount > 0);
   let phase = 'idle';
   if (active) {
     if (live) phase = speaking ? 'speaking' : 'live';
+    else if (paused) phase = 'paused';
     else if (backchannel) phase = 'backchannel';
     else if (bargeIn) phase = 'barge_in';
     else if (speaking) phase = 'speaking';
@@ -108,11 +120,13 @@ function normalizeVoiceTelemetry(raw) {
     speaking,
     listening,
     live,
+    paused,
     backchannel,
     bargeIn,
     phase,
     epoch,
     queueCount,
+    emotion,
     backend,
     smartTurnReady: Boolean(raw.smartTurnReady),
     realtimeAvailable: Boolean(raw.realtimeAvailable),
@@ -134,6 +148,7 @@ function voxPhaseText(vox) {
     speaking: 'stage_ops.vox_phase_speaking',
     listening: 'stage_ops.vox_phase_listening',
     live: 'stage_ops.vox_phase_live',
+    paused: 'stage_ops.vox_paused',
     backchannel: 'stage_ops.vox_phase_backchannel',
     barge_in: 'stage_ops.vox_phase_barge_in',
     queued: 'stage_ops.vox_phase_queued',
@@ -185,7 +200,7 @@ export function createStageOpsHudController({
     const hasRunning = ops.active_tools.some((item) => item.status === 'running');
     containerEl.dataset.state = hasError
       ? 'crit'
-      : (hasFailover || hasRunning || vox.bargeIn ? 'warn' : (hasVox && (vox.live || vox.speaking) ? 'ok' : 'data'));
+      : (hasFailover || hasRunning || vox.bargeIn || vox.paused ? 'warn' : (hasVox && (vox.live || vox.speaking) ? 'ok' : 'data'));
 
     const frag = document.createDocumentFragment();
 
@@ -223,7 +238,7 @@ export function createStageOpsHudController({
       routeBadge.dataset.state = routeState;
       routeBadge.textContent = formatVoiceRouteTag(vox);
 
-      const phaseState = vox.bargeIn
+      const phaseState = vox.bargeIn || vox.paused
         ? 'warn'
         : (vox.backchannel ? 'data' : (vox.speaking || vox.live ? 'ok' : 'data'));
       const phaseEl = document.createElement('span');
@@ -232,6 +247,20 @@ export function createStageOpsHudController({
       phaseEl.textContent = voxPhaseText(vox);
 
       voxRow.append(kicker, routeBadge, phaseEl);
+
+      if (vox.emotion?.id && vox.emotion.id !== 'calm') {
+        const emoBadge = document.createElement('span');
+        emoBadge.className = 'fui-badge fui-num moss-ops-emo';
+        emoBadge.dataset.emotion = vox.emotion.id;
+        emoBadge.dataset.state = vox.emotion.state || 'data';
+        const emoKey = `emotion.${vox.emotion.id}`;
+        const translated = t(emoKey);
+        const fallback = getLocale().startsWith('zh')
+          ? (vox.emotion.label_zh || vox.emotion.label_en || vox.emotion.id)
+          : (vox.emotion.label_en || vox.emotion.label_zh || vox.emotion.id);
+        emoBadge.textContent = translated !== emoKey ? translated : fallback;
+        voxRow.append(emoBadge);
+      }
 
       if (vox.queueCount > 0) {
         const qBadge = document.createElement('span');

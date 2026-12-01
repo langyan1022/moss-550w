@@ -1,5 +1,5 @@
 import { escapeHtml } from './hud/utils.js';
-import { onLocaleChange, t } from './i18n.js';
+import { getLocale, onLocaleChange, t } from './i18n.js';
 import { createVoiceLexiconController } from './voice-lexicon.js';
 
 const base = '/api/console-settings';
@@ -21,12 +21,12 @@ function request(resource, body, signal) {
   return requestApi(base + '/' + resource, body, signal);
 }
 
-function installConsoleSettings() {
+export function createSettingsController({ onPreviewEmotion } = {}) {
   const get = id => document.getElementById(id);
   const dialog = get('dlg-settings');
   const providerSection = get('set-provider-section');
   const librarySection = get('set-library-section');
-  if (!dialog || !providerSection || !librarySection) return;
+  if (!dialog || !providerSection || !librarySection) return { syncVisibility() {}, refreshEmotions() {} };
 
   const providerForm = get('set-provider-form');
   const providerFields = get('set-provider-fields');
@@ -794,6 +794,124 @@ function installConsoleSettings() {
     }
   });
 
+  const emoCard = get('set-emotion-palette-card');
+  const emoCountEl = get('set-emotion-count');
+  const emoPaletteEl = get('set-emotion-palette');
+  const emoPreviewEl = get('set-emotion-preview-status');
+  let emoItems = [];
+  let emoSelectedId = '';
+  let emoLoading = false;
+  let emoLoaded = false;
+
+  function emotionLabel(item) {
+    if (!item) return '';
+    const key = `emotion.${item.id}`;
+    const localized = t(key);
+    if (localized && localized !== key) return localized;
+    return getLocale().startsWith('en')
+      ? String(item.label_en || item.label_zh || item.id)
+      : String(item.label_zh || item.label_en || item.id);
+  }
+
+  function renderEmotionPreviewStatus() {
+    if (!emoPreviewEl) return;
+    const sel = emoItems.find((item) => item.id === emoSelectedId) || null;
+    if (!sel) {
+      if (emoLoaded && !emoItems.length) {
+        const emptyMsg = t('settings.emotion_palette_empty');
+        emoPreviewEl.textContent = emptyMsg && emptyMsg !== 'settings.emotion_palette_empty' ? emptyMsg : '—';
+        emoPreviewEl.dataset.state = 'idle';
+        emoPreviewEl.hidden = false;
+      } else {
+        emoPreviewEl.hidden = true;
+        emoPreviewEl.textContent = '';
+      }
+      return;
+    }
+    const label = emotionLabel(sel);
+    const code = sel.code || String(sel.id || '').toUpperCase();
+    const family = sel.family ? String(sel.family).toUpperCase() : '';
+    const speed = Number.isFinite(Number(sel.speed_scale)) ? Number(sel.speed_scale).toFixed(2) : '1.00';
+    const mode = sel.warm_voice ? 'WARM' : 'NEUTRAL';
+    const cue = sel.vocal_cue ? ` · cue=${sel.vocal_cue}` : '';
+    const style = sel.streaming_style ? ` · style=${sel.streaming_style}` : '';
+    const formatted = t('settings.emotion_previewing', {
+      code,
+      label,
+      family,
+      speed,
+      mode,
+      cue,
+      style,
+    });
+    const fallback = `${code} · ${label}${family ? ` · ${family}` : ''} · ${speed}x · ${mode}${cue}${style}`;
+    emoPreviewEl.textContent = (formatted && formatted !== 'settings.emotion_previewing') ? formatted : fallback;
+    emoPreviewEl.dataset.state = String(sel.state || 'data');
+    emoPreviewEl.hidden = false;
+  }
+
+  function syncEmotionChipSelection() {
+    if (!emoPaletteEl) return;
+    for (const btn of emoPaletteEl.querySelectorAll('.moss-emo-chip')) {
+      const active = btn.dataset.emotion === emoSelectedId;
+      btn.setAttribute('aria-pressed', String(active));
+      if (active) btn.dataset.selected = 'true';
+      else delete btn.dataset.selected;
+    }
+  }
+
+  function renderEmotionPalette() {
+    if (!emoCard) return;
+    if (emoCountEl) emoCountEl.textContent = String(emoItems.length);
+    if (emoPaletteEl) {
+      emoPaletteEl.replaceChildren(...emoItems.map((item) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'moss-emo-chip';
+        btn.dataset.emotion = String(item.id || '');
+        btn.dataset.state = String(item.state || 'data');
+        btn.textContent = emotionLabel(item);
+        btn.title = [item.code, item.family, item.streaming_style, item.vocal_cue].filter(Boolean).join(' · ');
+        return btn;
+      }));
+      syncEmotionChipSelection();
+    }
+    renderEmotionPreviewStatus();
+  }
+
+  async function loadEmotionPalette({ force = false } = {}) {
+    if (!emoCard || emoLoading || (emoLoaded && !force)) return;
+    if (!isLiveBackend()) {
+      emoItems = [];
+      emoLoaded = true;
+      renderEmotionPalette();
+      return;
+    }
+    emoLoading = true;
+    try {
+      const data = await requestApi('/api/voice/emotions');
+      emoItems = Array.isArray(data?.emotions) ? data.emotions : [];
+      emoLoaded = true;
+    } catch {
+      emoItems = [];
+      emoLoaded = true;
+    } finally {
+      emoLoading = false;
+      renderEmotionPalette();
+    }
+  }
+
+  emoPaletteEl?.addEventListener('click', (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest('.moss-emo-chip') : null;
+    if (!btn) return;
+    const item = emoItems.find((entry) => entry.id === btn.dataset.emotion);
+    if (!item) return;
+    emoSelectedId = String(item.id || '');
+    syncEmotionChipSelection();
+    renderEmotionPreviewStatus();
+    onPreviewEmotion?.(item);
+  });
+
   const lexiconCard = get('set-lexicon-card');
   const voiceLexicon = createVoiceLexiconController({
     dom: {
@@ -829,6 +947,7 @@ function installConsoleSettings() {
     const showLibrary = visible(librarySection);
     const showOnlineMusic = Boolean(omSection && visible(omSection));
     const showVoiceBackend = Boolean(vbCard && dialog.open && !vbCard.closest('[hidden]') && !document.hidden);
+    const showEmotionPalette = Boolean(emoCard && dialog.open && !emoCard.closest('[hidden]') && !document.hidden);
     const showLexicon = Boolean(lexiconCard && dialog.open && !lexiconCard.closest('[hidden]') && !document.hidden);
     if (!dialog.open) {
       apiKey.value = '';
@@ -851,6 +970,7 @@ function installConsoleSettings() {
     if (showLibrary && !libraryShown) void loadLibrary();
     if (showOnlineMusic && !omLoaded && !omDirty) void loadOnlineMusic();
     if (showVoiceBackend && !vbLoaded && !vbDirty) void loadVoiceBackends();
+    if (showEmotionPalette && !emoLoaded) void loadEmotionPalette();
     voiceLexicon.syncVisibility(showLexicon);
     if (!showLibrary || !canAccess()) {
       clearTimeout(scanPoll);
@@ -892,10 +1012,14 @@ function installConsoleSettings() {
     renderLibrary();
     renderVoiceBackends();
     renderProbeResult(lastProbeResult);
+    renderEmotionPalette();
     voiceLexicon.refreshI18n();
   });
   syncVisibility();
-}
 
-installConsoleSettings();
+  return {
+    syncVisibility,
+    refreshEmotions: () => loadEmotionPalette({ force: true }),
+  };
+}
 

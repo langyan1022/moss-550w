@@ -185,40 +185,46 @@ function localReadingText({kind, reply}, conciseClock) {
   return reply;
 }
 
+function withEmotion(result, turn, inferred) {
+  const emotion = turn?.emotion?.id || inferred;
+  return emotion ? { ...result, emotion } : result;
+}
+
 export function speechDelivery(turn) {
-  if (turn.status === "pending" && turn.error) return {category:"notice", text:turn.error};
+  const finish = (result, inferred) => withEmotion(result, turn, inferred);
+  if (turn.status === "pending" && turn.error) return finish({category:"notice", text:turn.error});
   if (turn.status === "pending" && turn.desktop_confirmation?.action === "calendar_create") {
     const [title, slot] = turn.desktop_confirmation.detail.split("\n");
-    return {category:"confirm", text:`${title}，${slot}，现在创建吗？`};
+    return finish({category:"confirm", text:`${title}，${slot}，现在创建吗？`});
   }
   if (turn.status === "pending" && ["calendar_reschedule", "calendar_cancel"].includes(turn.desktop_confirmation?.action)) {
     const {action, detail} = turn.desktop_confirmation;
     const operation = action === "calendar_reschedule" ? "改期" : "取消";
-    return {category:"confirm", text:`${detail.split("\n").join("，")}。请说“确认${operation}”继续。`};
+    return finish({category:"confirm", text:`${detail.split("\n").join("，")}。请说“确认${operation}”继续。`});
   }
   if (turn.status === "pending" && turn.desktop_confirmation) {
-    return {category:"confirm", text:"要执行“" + turn.desktop_confirmation.title + "”吗？"};
+    return finish({category:"confirm", text:"要执行“" + turn.desktop_confirmation.title + "”吗？"});
   }
-  if (turn.status === "pending") return {category:"confirm", text:"草稿准备好了，现在保存吗？"};
-  if (turn.status === "error") return {category:"notice", text:"这次没能完成。详情在对话里。"};
+  if (turn.status === "pending") return finish({category:"confirm", text:"草稿准备好了，现在保存吗？"});
+  if (turn.status === "error") return finish({category:"notice", text:"这次没能完成。详情在对话里。"}, "alert");
   if (turn.status === "replied" && turn.source === "notes" && turn.note_speech)
-    return {category:"reply", text:turn.note_speech};
+    return finish({category:"reply", text:turn.note_speech});
   if (turn.source === "narration" && turn.status === "replied")
-    return {category:turn.narration.category, text:turn.reply, narration:turn.narration.cues};
+    return finish({category:turn.narration.category, text:turn.reply, narration:turn.narration.cues});
   if (turn.status === "replied" && turn.desktop_confirmation?.action === "powershell") {
-    return {category:"reply", text:"PowerShell 执行完毕，输出在对话里。"};
+    return finish({category:"reply", text:"PowerShell 执行完毕，输出在对话里。"});
   }
   if (turn.status === "replied" && turn.file_move_receipt?.status === "moved") {
-    return {category:"reply", text:"文件已归类，位置在对话里。"};
+    return finish({category:"reply", text:"文件已归类，位置在对话里。"});
   }
   if (turn.status === "replied" && turn.file_plan?.status === "preview") {
     const {suggested, conflicts} = turn.file_plan;
     const count = suggested ? `建议归类${suggested}项` : "没有可直接归类的文件";
     const conflictNotice = conflicts ? `，另有${conflicts}项冲突` : "";
-    return {category:"reply", text:`整理预览在对话里。${count}${conflictNotice}。`};
+    return finish({category:"reply", text:`整理预览在对话里。${count}${conflictNotice}。`});
   }
   if (turn.status === "replied" && turn.source === "desktop" && turn.desktop_audio_muted === true)
-    return {category:"reply", text:""};
+    return finish({category:"reply", text:""});
   if (turn.status === "replied" && turn.local_overview?.length) {
     const user = turn.user || "";
     const conciseClock = clockQuestion.test(user) && !fullClockQuestion.test(user);
@@ -227,20 +233,21 @@ export function speechDelivery(turn) {
     const startsWithLocalReading = rest[0]?.kind === "weather" && reading !== first.reply;
     const text = rest.length ? reading + (startsWithLocalReading ? "\n\n" : "\n") +
       rest.map(row => localReadingText(row, conciseClock)).join("\n") : reading;
-    return {category:"reply", text};
+    return finish({category:"reply", text});
   }
-  if (turn.media?.announcement) return {category:"media", text:turn.media.announcement};
+  if (turn.media?.announcement) return finish({category:"media", text:turn.media.announcement});
   const text = turn.reply || "";
   if (turn.status === "replied" && turn.source === "holo" && turn.holo_tools?.length === 1 &&
       turn.holo_tools[0] === "get_time" && standaloneTimeQuestion.test((turn.user || "").trim()))
-    return {category:"reply", text:clockReading(text, true)};
+    return finish({category:"reply", text:clockReading(text, true)});
   const toolTurn = ["transport","media"].includes(turn.source);
   const unavailable = /^(?:当前页面没有可以|(?:当前媒体库|可用来源)没有找到|在可用媒体库里没有找到|所选音轨当前不可用|播放器未能|浏览器阻止|这次请求没有连接到)/u;
   if (["failed","blocked","unavailable"].includes(turn.transport?.event) || (toolTurn && unavailable.test(text)))
-    return {category:"notice", text};
-  if (toolTurn || turn.source === "memory" || turn.receipt || turn.call_id) return {category:"reply", text};
+    return finish({category:"notice", text});
+  if (toolTurn || turn.source === "memory" || turn.receipt || turn.call_id) return finish({category:"reply", text});
   if (turn.source === "smalltalk" && (text === "唉。" || text === "哈哈。")) {
-    return {category:"reply", text, expression:text === "唉。" ? "sigh" : "laugh"};
+    const exp = text === "唉。" ? "sigh" : "laugh";
+    return finish({category:"reply", text, expression:exp}, exp === "sigh" ? "somber" : "amused");
   }
   const user = (turn.user || "").trim();
   const asksForVerse = /(?:朗[读诵]|吟[诵咏]|诵读|背诵|念|读|背|来|听|作|写|换).{0,14}(?:诗|词[牌作]?|绝句|律诗|五言|七言|《)|(?:诗|宋词).{0,8}(?:朗[读诵]|吟诵)/u.test(user);
@@ -268,15 +275,18 @@ export function speechDelivery(turn) {
   const labelledProseOrSong = /(?:^|\n)\s*(?:(?:歌词|作词|作曲|演唱|散文|释义|赏析|解说)[：:]|[【\[](?:主歌|副歌|chorus|verse)[\]】])/iu.test(text);
   if (!decline && !otherMaterial && !lesson && !labelledProseOrSong &&
       (((verseLines?.length >= 2 || shortStanza) && (asksForVerse || recite)) ||
-       (wholeStanza && (requestPiece || repeatReading)) || excerpt))
-    return {category:gentleRequest(user) ? "verse-warm" : "verse", text};
+       (wholeStanza && (requestPiece || repeatReading)) || excerpt)) {
+    const gentle = gentleRequest(user);
+    return finish({category:gentle ? "verse-warm" : "verse", text}, gentle ? "warm" : undefined);
+  }
   const support = /^(?:请(?:你)?|能不能|可以|麻烦你)?(?:安慰|鼓励)(?:我|一下)/u.test(user);
   const personality = turn.personality_id || "partner";
   const warmOpener = /^(?:辛苦(?:你|您)?[了啦]|先歇一会儿|听起来你|我在[，。]|抱抱你|别硬扛|别硬撑|先缓一缓|缓一缓|缓口气|先坐下来|慢点来|真折腾|别急|出什么事|咋了|先别管|受委屈|累坏了吧|这一天|这班上得)/u.test(text);
   if (gentleRequest(user) || support || (personality !== "rational" && (hasPersonalFeeling(user) || warmOpener)))
-    return {category:"warm", text};
+    return finish({category:"warm", text}, "warm");
   const request = /^(?:请|你能|能不能|可以)?(?:轻轻)?(笑一(?:声|下)|叹(?:一)?口气)(?:吗|吧)?[。？！!?]?$/u.exec(user);
-  return {category:"reply", text, expression:request ? (request[1].startsWith("笑") ? "laugh" : "sigh") : undefined};
+  const exp = request ? (request[1].startsWith("笑") ? "laugh" : "sigh") : undefined;
+  return finish({category:"reply", text, expression:exp}, exp === "laugh" ? "amused" : exp === "sigh" ? "somber" : undefined);
 }
 
 export function conversationSpeech(turn, history) {
@@ -307,10 +317,39 @@ export function conversationSpeech(turn, history) {
   return requested === "warm" ? {...current, category:"warm"} : current;
 }
 
-export function expressiveText(sentence, expression) {
+export function expressiveText(sentence, expression, emotion) {
+  if (!sentence) return sentence;
+  if (/^\[(?:laughter|sigh|question-yi|surprise-wa|gasp)\]/i.test(sentence)) return sentence;
   if (expression === "laugh") return sentence.replace(/^哈{2,}[，,。！!\s]*/u,"[laughter] ").trimEnd();
   if (expression === "sigh") return sentence.replace(/^[唉哎][，,。！!\s]+/u,"[sigh] ").trimEnd();
   if (/^咦[？?]/u.test(sentence)) return sentence.replace(/^咦[？?]\s*/u,"[question-yi] ");
   if (/^哇[！!]/u.test(sentence)) return sentence.replace(/^哇[！!]\s*/u,"[surprise-wa] ");
+
+  const cue = String(expression || "").toLowerCase();
+  const emo = String(emotion || "").toLowerCase();
+  if (cue === "chuckle" || emo === "amused" || emo === "playful" || emo === "happy") {
+    if (/^(?:哈{2,}|呵{2,}|嘿{2,}|嘻{2,})[，,。！!\s]*/u.test(sentence)) {
+      return sentence.replace(/^(?:哈{2,}|呵{2,}|嘿{2,}|嘻{2,})[，,。！!\s]*/u,"[laughter] ").trimEnd();
+    }
+    if (cue === "chuckle") return `[laughter] ${sentence}`.trimEnd();
+  }
+  if (cue === "somber" || emo === "somber" || emo === "empathetic") {
+    if (/^[唉哎嗯呃][，,。！!\s]+/u.test(sentence)) {
+      return sentence.replace(/^[唉哎嗯呃][，,。！!\s]+/u,"[sigh] ").trimEnd();
+    }
+    if (cue === "somber") return `[sigh] ${sentence}`.trimEnd();
+  }
+  if (cue === "curious" || emo === "curious") {
+    if (/^(?:咦|嗯|哦)[？?，,\s]+/u.test(sentence)) {
+      return sentence.replace(/^(?:咦|嗯|哦)[？?，,\s]+/u,"[question-yi] ").trimEnd();
+    }
+    if (cue === "curious") return `[question-yi] ${sentence}`.trimEnd();
+  }
+  if (cue === "gasp" || cue === "awe" || cue === "surprised" || emo === "awe" || emo === "surprised") {
+    if (/^(?:哇|天哪|嘶|啊)[，,！!\s]+/u.test(sentence)) {
+      return sentence.replace(/^(?:哇|天哪|嘶|啊)[，,！!\s]+/u,"[surprise-wa] ").trimEnd();
+    }
+    if (cue === "gasp" || cue === "awe" || cue === "surprised") return `[surprise-wa] ${sentence}`.trimEnd();
+  }
   return sentence;
 }

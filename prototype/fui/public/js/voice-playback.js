@@ -32,6 +32,7 @@ export function createVoicePlayback(deps) {
   async function speakText(text, {
     category = 'reply', turnId = null, optional = false, signal,
     space = getRoomAmount(), useGreetingCache = false, expression = undefined,
+    emotion = undefined, emotionMeta = null,
     narration = undefined, allowEdgeTrim = true, replaying = false,
   } = {}) {
     if (category === 'greeting') { category = 'reply'; optional = true; }
@@ -52,7 +53,7 @@ export function createVoicePlayback(deps) {
     const { sentences: plannedSentences, finalPause } = playbackPlan(text, category, narration);
     if (!plannedSentences.length) return 'unavailable';
     const { sentences, firstSpoken, lead } = resolvePreparedLead(plannedSentences, tts.prepared, {
-      turnId, category, space, expression, narration, replaying, useGreetingCache,
+      turnId, category, space, expression, emotion, narration, replaying, useGreetingCache,
     });
     const trim = allowEdgeTrim && ['reply', 'warm'].includes(category) && !expression &&
       sentences.length > 1 && firstSpoken === sentences[0].spoken;
@@ -70,7 +71,7 @@ export function createVoicePlayback(deps) {
     tts.abort = controller;
     tts.active = true;
     signal?.addEventListener('abort', cancel, { once: true });
-    emitSpeech('pending', { id });
+    emitSpeech('pending', emotion ? { id, emotion } : { id });
     onStatus?.('voice.preparing');
 
     const ducked = new Map();
@@ -120,7 +121,7 @@ export function createVoicePlayback(deps) {
 
       async function prepareOne(index) {
         const { spoken, caption } = sentences[index];
-        const voiceText = index === 0 && !isVerseCategory(category) ? expressiveText(spoken, expression) : spoken;
+        const voiceText = index === 0 && !isVerseCategory(category) ? expressiveText(spoken, expression, emotion) : spoken;
         if (savedGreeting?.[index]) {
           const audio = await tts.ctx.decodeAudioData(await savedGreeting[index].arrayBuffer());
           return { audio, caption, shortCue: false };
@@ -128,7 +129,7 @@ export function createVoicePlayback(deps) {
         const automatic = category === 'media' && !replaying && sentences.length === 1;
         const earlyResp = index === 0 ? await lead?.response : null;
         if (controller.signal.aborted) throw controller.signal.reason;
-        const resp = earlyResp ?? await fetchWavResponse(voiceText, category, space, controller.signal, automatic);
+        const resp = earlyResp ?? await fetchWavResponse(voiceText, category, space, controller.signal, automatic, emotion);
         batchAvailable = allowsPair && resp.headers.get('X-MOSS-Batch-Capable') === '1';
         const shortCue = resp.headers.get('X-MOSS-Announcement') === 'short';
         if (shortCue && turnId) {
@@ -141,7 +142,7 @@ export function createVoicePlayback(deps) {
             window.removeEventListener('moss-media-start', warm);
             void finishedPromise.then(() => {
               if (outcome === true) {
-                return requestVoice(voiceText, category, false, undefined, space)
+                return requestVoice(voiceText, category, false, undefined, space, emotion)
                   .then((r) => r.body?.cancel()).catch(() => {});
               }
             }).catch(() => {});
@@ -160,7 +161,7 @@ export function createVoicePlayback(deps) {
       async function preparePair(index) {
         const parts = sentences.slice(index, index + 2);
         const res = await fetchSpeakBatch(parts, {
-          category, space, signal: controller.signal, decodeAudioData: (buf) => tts.ctx.decodeAudioData(buf),
+          category, space, emotion, signal: controller.signal, decodeAudioData: (buf) => tts.ctx.decodeAudioData(buf),
         });
         if (!res.ok) {
           batchFailed = true;
@@ -235,6 +236,7 @@ export function createVoicePlayback(deps) {
         let lastMetaAt = -1;
         const timing = {
           id, text: fullCaption, category, sentence: index + 1, count: sentences.length, seconds: duration, shortCue,
+          ...(emotion ? { emotion } : {}),
         };
         const buildCaptionMeta = (pos) => {
           const cue = cues[cueIdx];
@@ -327,8 +329,9 @@ export function createVoicePlayback(deps) {
           }
           tts.audioEnd = audioEnd;
           tts.spokenText = fullCaption;
-          onSpeechState?.({ active: true, turnId: id });
-          onStatus?.('voice.speaking');
+          const activeEmo = emotionMeta || (emotion ? { id: emotion } : null);
+          onSpeechState?.({ active: true, turnId: id, ...(activeEmo ? { emotion: activeEmo } : {}) });
+          onStatus?.('voice.speaking', emotion ? String(emotion) : '');
           const startMeta = buildCaptionMeta(0);
           onCaption?.(startMeta.text);
           onCaptionMeta?.(startMeta);

@@ -360,7 +360,8 @@ def test_arch_limits_and_release_gate() -> None:
     _check(rsi_lines <= 850, f"rsi_engine.py exceeds v8.6 850L target: {rsi_lines}L")
 
     _check(release_gate.FILE_LINE_LIMITS.get("rsi_engine.py") == 900, str(release_gate.FILE_LINE_LIMITS))
-    _check(release_gate.FILE_LINE_LIMITS.get("fui/public/js/dialogue.js") == 1150, str(release_gate.FILE_LINE_LIMITS))
+    dlg_lim = release_gate.FILE_LINE_LIMITS.get("fui/public/js/dialogue.js")
+    _check(isinstance(dlg_lim, int) and 0 < dlg_lim <= 1150, str(release_gate.FILE_LINE_LIMITS))
     _check(len(release_gate.FILE_LINE_LIMITS) >= 13, f"Expected >= 13 FILE_LINE_LIMITS, got {len(release_gate.FILE_LINE_LIMITS)}")
     _check("rsi_signals.py" in release_gate.LEAF_NO_BRAIN_MODULES, "rsi_signals.py missing from LEAF_NO_BRAIN_MODULES")
     _check("rsi_engine.py" in release_gate.LEAF_NO_BRAIN_MODULES, "rsi_engine.py missing from LEAF_NO_BRAIN_MODULES")
@@ -399,10 +400,11 @@ def test_arch_limits_and_release_gate() -> None:
         _check(not visitor.hits, f"Blocking time.sleep in async def in {rel}: {visitor.hits}")
 
     # 4. Isolated temp-dir enforcement tests for new release_gate rules
-    for rel, limit, comment in (
-        ("rsi_engine.py", 900, "# line\n"),
-        ("fui/public/js/dialogue.js", 1150, "// line\n"),
+    for rel, comment in (
+        ("rsi_engine.py", "# line\n"),
+        ("fui/public/js/dialogue.js", "// line\n"),
     ):
+        limit = release_gate.FILE_LINE_LIMITS[rel]
         with TemporaryDirectory(prefix="v86-gate-limit-") as td:
             r = Path(td)
             target = r / rel

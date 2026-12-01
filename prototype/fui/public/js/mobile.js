@@ -702,6 +702,8 @@ function render(state) {
       const roleTxt = document.createElement('span');
       roleTxt.textContent = `MOSS · ${String(turn.status || '').toUpperCase()}${msPart}`;
       roleEl.append(roleTxt);
+      const emoChip = tacticalUi.renderEmotionChip(turn);
+      if (emoChip) roleEl.append(emoChip);
       if (jobMeta) roleEl.append(mkBadge(jobMeta.state, jobMeta.code));
       if (job?.status === 'pending') roleEl.append(mkBadge('data', t('turn.delegated_running')));
       else if (job?.late && job.status === 'completed') roleEl.append(mkBadge('ok', t('turn.delegated_late')));
@@ -782,7 +784,7 @@ function render(state) {
         if (cp) actions.append(cp);
         if (sagBtn) actions.append(sagBtn);
         actions.append(
-          mkBtn('朗读', () => void voiceBridge.speakReply(turn.reply, { force: true })),
+          mkBtn('朗读', () => void voiceBridge.speakReply(turn.reply, { force: true, emotion: turn.emotion?.id || '' })),
           mkBtn('重答', () => void sendText(turn.user)),
         );
       } else if ((turn.status === 'error' || turn.status === 'cancelled' || job?.status === 'failed' || job?.status === 'cancelled') && turn.user) {
@@ -806,7 +808,7 @@ function render(state) {
     lastSpokenTurn = latest.id;
   } else if (voiceBridge.shouldAutoSpeak() && latest && latest.status === 'replied' && latest.reply && latest.id !== lastSpokenTurn && !latestJob) {
     lastSpokenTurn = latest.id;
-    void voiceBridge.speakReply(latest.reply);
+    void voiceBridge.speakReply(latest.reply, { emotion: latest.emotion?.id || '' });
   }
 }
 
