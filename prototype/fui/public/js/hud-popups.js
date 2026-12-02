@@ -90,7 +90,28 @@ export function createHudPopupsController({
   let activeKey = null;
   let dockSide = 'left'; // 'left' | 'right' (avoids MOSS 550W in center!)
   let expandedKey = null;
+  let nativeFsKey = null;
   let mediaMini = false;
+
+  function collapseExpanded(key) {
+    if (!key || expandedKey !== key) return;
+    expandedKey = null;
+    syncDockGeometry();
+    const m = mountedCards.get(key), c = registry.get(key);
+    if (m?.el && c) syncCardChrome(m.el, c);
+  }
+  function exitNativeFsIfActive() {
+    nativeFsKey = null;
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') document.exitFullscreen().catch(() => {});
+  }
+  function enterNativeFs(key, el) {
+    if (!el || typeof el.requestFullscreen !== 'function') return;
+    if (document.fullscreenElement === el) { nativeFsKey = key; return; }
+    el.requestFullscreen().then(() => { nativeFsKey = key; }).catch(() => { nativeFsKey = null; });
+  }
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && nativeFsKey) { const k = nativeFsKey; nativeFsKey = null; collapseExpanded(k); }
+  });
   try { mediaMini = localStorage.getItem('moss-fui.media-mini') === '1'; } catch { /* ignore */ }
   const slideIndexMap = new Map();
   const imageViewStates = new Map();
@@ -218,7 +239,7 @@ export function createHudPopupsController({
     hoveredKeys.delete(key);
     openKeys.delete(key);
     pinnedKeys.delete(key);
-    if (expandedKey === key) expandedKey = null;
+    if (expandedKey === key) { expandedKey = null; exitNativeFsIfActive(); }
     if (activeKey === key) activeKey = [...openKeys].at(-1) || null;
   }
 
@@ -605,7 +626,7 @@ export function createHudPopupsController({
       cancelAutoHide(card.key);
       mediaMini = !mediaMini;
       try { localStorage.setItem('moss-fui.media-mini', mediaMini ? '1' : '0'); } catch { /* ignore */ }
-      if (mediaMini && expandedKey === card.key) expandedKey = null;
+      if (mediaMini && expandedKey === card.key) { expandedKey = null; exitNativeFsIfActive(); }
       syncCardChrome(el, card);
       syncDockGeometry();
       requestAnimationFrame(() => { cardDrag.clampAll(layerEl); mediaView.repaintIdle(); }); // fui-lint-ignore: R15 one-shot repaint after resize
@@ -617,6 +638,7 @@ export function createHudPopupsController({
       const previous = mountedCards.get(expandedKey)?.el;
       const previousCard = registry.get(expandedKey);
       expandedKey = null;
+      exitNativeFsIfActive();
       if (previous) syncCardChrome(previous, previousCard);
       syncDockGeometry();
     });
@@ -632,6 +654,8 @@ export function createHudPopupsController({
       syncDockGeometry();
       if (previous && previous !== card.key) syncCardChrome(mountedCards.get(previous).el, registry.get(previous));
       syncCardChrome(el, card);
+      if (expandedKey === card.key) enterNativeFs(card.key, el);
+      else exitNativeFsIfActive();
     });
     head.querySelector('[data-hud-pin]').addEventListener('click', () => {
       if (pinnedKeys.has(card.key)) pinnedKeys.delete(card.key);
@@ -720,6 +744,7 @@ export function createHudPopupsController({
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented &&
         !e.target.closest?.('input, textarea, [contenteditable="true"]') && !document.querySelector('dialog[open]')) {
+      if (expandedKey) { collapseExpanded(expandedKey); exitNativeFsIfActive(); return; }
       const key = pinnedKeys.has(activeKey) ? [...openKeys].findLast((item) => !pinnedKeys.has(item)) : activeKey;
       closeActive(key || null);
     }

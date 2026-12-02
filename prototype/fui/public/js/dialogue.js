@@ -281,9 +281,19 @@ export function createDialogueController({
     slashMenuEl.hidden = false;
   }
 
+  let lastTrackedTurnId = null;
+  let lastTrackedStatus = '';
+  let lastTrackedReplyLen = 0;
+
   function atBottom() {
     if (!logEl) return true;
-    return logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 32;
+    return logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 96;
+  }
+
+  function scrollLogToBottom() {
+    if (!logEl) return;
+    logEl.scrollTop = logEl.scrollHeight;
+    requestAnimationFrame(() => { if (logEl) logEl.scrollTop = logEl.scrollHeight; }); // fui-lint-ignore: R15 one-shot post-layout scroll to bottom on new message
   }
 
   function resizeInput() {
@@ -582,7 +592,19 @@ export function createDialogueController({
         }
         renderedTurns.set(turn.id, { sig, widgetSig: wSig, userLi, aiLi });
       });
-      if (shouldFollow) logEl.scrollTop = logEl.scrollHeight;
+      const newest = turns.at(-1) || null;
+      const newestId = newest?.id || null;
+      const newestStatus = String(newest?.status || '');
+      const newestReplyLen = String(newest?.reply || newest?.partial_reply || newest?.error || '').length;
+      const hasNewActivity = Boolean(
+        fullReset
+        || (newestId && newestId !== lastTrackedTurnId)
+        || (newestId && newestId === lastTrackedTurnId && (newestStatus !== lastTrackedStatus || newestReplyLen > lastTrackedReplyLen))
+      );
+      lastTrackedTurnId = newestId;
+      lastTrackedStatus = newestStatus;
+      lastTrackedReplyLen = newestReplyLen;
+      if (shouldFollow || hasNewActivity) scrollLogToBottom();
     }
     updateComposerState();
   }

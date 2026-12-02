@@ -85,10 +85,12 @@ SONG_TOOL_REQUEST = re.compile(
 )
 MEDIA_CATALOG_TOPIC = re.compile(r"媒体库|多媒体库|曲库|歌库|歌单|歌手|有谁的歌|有什么歌|本地音乐|多少首歌")
 VIDEO_TOOL_TOPIC = re.compile(
-    r"视频|电影|片子|看片|开片|影片|纪录片|解说|动漫|番剧|短片|vlog|b站|哔哩哔哩|bilibili|(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])",
+    r"视频|电影|片子|看片|开片|影片|纪录片|解说|动漫|番剧|短片|vlog|b站|哔哩哔哩|bilibili|(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])|"
+    r"(?:我想|我要|想|要|给我|帮我|来(?:点|个)?)看(?!一下|看|起来|上去|出来|清楚|明白|懂|见|到|着|病|书|天气|时间|日程|日历|便签|记忆|文件|目录|硬件|内存|CPU|GPU|新闻|简报|提醒|电量)[^\s，,。！？?]{1,16}",
     re.I,
 )
 _BILI_EXPLICIT_RE = re.compile(r"b站|哔哩哔哩|bilibili|(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])", re.I)
+_VIDEO_RETRY_RE = re.compile(r"再试试|再试一次|重试|试试看?|放吧|开片|来一个|换一个|放一下|播吧|播一个|怎么没(?:有)?(?:播|放)|播放第", re.I)
 WEB_SEARCH_TOPIC = re.compile(
     r"联网|在线(?:搜|查)|网上(?:搜|查)|搜(?:索|一下|一搜)|查(?:一下|一查).{0,18}(?:新闻|资讯|价格|金价|股价|汇率|比分|攻略|最新|资料|百科|官网)|"
     r"最新(?:消息|新闻|动态|价格|版本|发布|进展)|今天.{0,10}(?:新闻|热搜|金价|股价|油价|大事)|"
@@ -212,7 +214,7 @@ def has_any_tool_topic(colloquial_text: str, weather_text: str, text: str, earli
         return True
     if detect_correction_signal(text, earlier):
         return True
-    if re.search(r"再试试|再试一次|重试|试试看?|放吧|开片|来一个|换一个|放一下|播吧|播一个", colloquial_text):
+    if _VIDEO_RETRY_RE.search(colloquial_text):
         return True
     return False
 
@@ -234,7 +236,7 @@ def _add_shared_packs(
         NEGATION.search(text) and not song_requested
     ):
         bag.extend([SONG, MUSIC_PREF_TOOL, SLEEP_TIMER_TOOL])
-    retry_followup = bool(re.search(r"再试试|再试一次|重试|试试看?|放吧|开片|来一个|换一个|放一下|播吧|播一个", text))
+    retry_followup = bool(_VIDEO_RETRY_RE.search(text))
     if (
         VIDEO_TOOL_TOPIC.search(text)
         or "play_bilibili_video" in earlier_tools
