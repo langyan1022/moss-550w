@@ -982,13 +982,16 @@ body[data-frozen="true"] .moss-strip__live .fui-live__dot {
 .moss-stage__canvas[hidden] { display: none; }
 .moss-stage__canvas:active { cursor: grabbing; }
 
-/* MOSS-Avoiding Smart Stage Shift: smoothly moves 550W aside when a viewer popup docks left/right! */
+/* MOSS-Avoiding Smart Stage Shift: smoothly moves 550W aside when a viewer popup docks or Infinity ∞ thinking activates! */
 @media (min-width: 1101px) {
   .moss-stage__canvas-wrap[data-hud-dock="left"] .moss-stage__canvas {
     transform: translateX(148px);
   }
   .moss-stage__canvas-wrap[data-hud-dock="right"] .moss-stage__canvas {
     transform: translateX(-148px);
+  }
+  .moss-stage__canvas-wrap[data-think-active="true"]:not([data-hud-dock="right"]):not([data-hud-dock="expand"]) .moss-stage__canvas {
+    transform: translateX(182px);
   }
 }
 
@@ -1059,7 +1062,8 @@ body[data-frozen="true"] .moss-strip__live .fui-live__dot {
 .moss-stage-chrono[hidden] { display: none; }
 .moss-stage__canvas-wrap[data-hud-dock="left"] .moss-stage-chrono,
 .moss-stage__canvas-wrap[data-hud-dock="right"] .moss-stage-chrono,
-.moss-stage__canvas-wrap[data-hud-dock="expand"] .moss-stage-chrono {
+.moss-stage__canvas-wrap[data-hud-dock="expand"] .moss-stage-chrono,
+.moss-stage__canvas-wrap[data-think-active="true"] .moss-stage-chrono {
   display: none;
 }
 .moss-stage-chrono__kicker {

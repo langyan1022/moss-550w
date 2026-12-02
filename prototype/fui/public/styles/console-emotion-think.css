@@ -274,7 +274,7 @@
 .moss-think-matrix {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 3;
   width: 100%;
   height: 100%;
   display: block;
@@ -284,7 +284,8 @@
   pointer-events: none;
 }
 .moss-think-matrix[hidden] { display: none; }
-.moss-stage__canvas-wrap[data-hud-dock="expand"] .moss-think-matrix { display: none; }
+.moss-stage__canvas-wrap[data-hud-dock="expand"] .moss-think-matrix,
+.moss-stage__canvas-wrap[data-hud-dock="left"] .moss-think-matrix { display: none; }
 .moss-think-matrix__head {
   position: absolute;
   top: 32px;
@@ -315,15 +316,29 @@
 }
 .moss-think-matrix__canvas {
   position: absolute;
-  inset: 0;
+  top: 28px;
+  left: 0;
+  right: 0;
+  bottom: auto;
   display: block;
   width: 100%;
-  height: 100%;
+  height: 44%;
   border: none;
   background: transparent;
-  pointer-events: auto;
+  pointer-events: none;
   touch-action: none;
   cursor: grab;
+}
+@media (min-width: 1101px) {
+  .moss-think-matrix__canvas {
+    top: 76px;
+    bottom: 88px;
+    left: 12px;
+    right: auto;
+    width: 54%;
+    height: calc(100% - 164px);
+    pointer-events: auto;
+  }
 }
 .moss-think-matrix__canvas:active { cursor: grabbing; }
 .moss-think-matrix__meta {

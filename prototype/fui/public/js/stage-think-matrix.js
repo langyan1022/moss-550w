@@ -138,7 +138,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     if (dragging || frozen || isReduced()) return;
     orbitYaw += yawSpeed * dt; orbitPitch = clampPitch(orbitPitch + pitchSpeed * dt);
     const decay = Math.exp(-dt * 4.5); yawSpeed *= decay; pitchSpeed *= decay;
-    if (nowMs - lastInputAt > 2200) orbitYaw += dt * 0.22;
+    if (nowMs - lastInputAt > 2200) orbitYaw += (0.24 + Math.sin(nowMs / 1000 * 0.42) * 0.34 - orbitYaw) * (1 - Math.exp(-dt * 1.4));
   }
 
   function renderCanvas(state, nowMs) {
@@ -152,10 +152,11 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     });
   }
 
+  function syncLayerThink(on) { const l = layerEl || containerEl?.parentElement; if (l?.dataset) { if (on) l.dataset.thinkActive = 'true'; else delete l.dataset.thinkActive; } }
   function stopRaf() { if (rafId && win?.cancelAnimationFrame) win.cancelAnimationFrame(rafId); rafId = 0; }
   function showMatrixIfNeeded() {
     if (!containerEl) return;
-    containerEl.hidden = false;
+    containerEl.hidden = false; syncLayerThink(true);
     if (!savedApplied) {
       savedApplied = true;
       if (containerEl.dataset?.dragged) delete containerEl.dataset.dragged;
@@ -169,7 +170,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     const nowWall = Date.now(), state = effectiveState(nowWall);
     if (!state || frozen || isDocHidden() || Boolean(doc?.fullscreenElement)) {
       if (containerEl) containerEl.hidden = !state;
-      if (!state) savedApplied = false;
+      if (!state) { savedApplied = false; syncLayerThink(false); }
       if (state && !isDocHidden() && !doc?.fullscreenElement) {
         syncDomReadouts(state, nowWall); renderCanvas(state, perfNow());
       }
@@ -178,24 +179,20 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     showMatrixIfNeeded(); syncDomReadouts(state, nowWall);
     const now = perfNow();
     if (now - lastCanvasDrawAt >= 33) { lastCanvasDrawAt = now; renderCanvas(state, now); }
-    if (!isReduced() && win?.requestAnimationFrame) {
-      rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/fullscreen/frozen/reduced-motion
-    }
+    if (!isReduced() && win?.requestAnimationFrame) rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/fullscreen/frozen/reduced-motion
   }
 
   function syncLoop(forceDom = false) {
     if (destroyed) return;
     const nowWall = Date.now(), state = effectiveState(nowWall);
     if (!state) {
-      stopRaf(); if (containerEl) containerEl.hidden = true;
+      stopRaf(); if (containerEl) containerEl.hidden = true; syncLayerThink(false);
       savedApplied = false; lastDomKey = ''; lastElapsedTxt = ''; hitTargets = []; hoverTarget = null;
       return;
     }
     showMatrixIfNeeded(); syncDomReadouts(state, nowWall, forceDom); renderCanvas(state, perfNow());
     if (frozen || isDocHidden() || isReduced()) { stopRaf(); return; }
-    if (!rafId && win?.requestAnimationFrame) {
-      rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/frozen/reduced-motion
-    }
+    if (!rafId && win?.requestAnimationFrame) rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/frozen/reduced-motion
   }
 
   const clearPreviewTimer = () => { if (previewTimer) { clearTimeout(previewTimer); previewTimer = 0; } };
@@ -287,7 +284,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     resetPosition() { dragCtrl.clearType(CARD_TYPE, containerEl); },
     isVisible() { return Boolean(!destroyed && (containerEl ? !containerEl.hidden : effectiveState(Date.now()))); },
     destroy() {
-      destroyed = true; stopRaf(); clearPreviewTimer(); resizeObs?.disconnect();
+      destroyed = true; stopRaf(); clearPreviewTimer(); resizeObs?.disconnect(); syncLayerThink(false);
       doc?.removeEventListener?.('visibilitychange', onSync);
       doc?.removeEventListener?.('fullscreenchange', onSync);
       reducedQuery?.removeEventListener?.('change', onSync);
