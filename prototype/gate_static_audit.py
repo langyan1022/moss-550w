@@ -47,8 +47,9 @@ LEAF_NO_BRAIN_MODULES = (
 )
 
 FILE_LINE_LIMITS = {
-    "core.py": 1900,
+    "core.py": 1750,
     "core_state_mixin.py": 920,
+    "core_thinking_mixin.py": 300,
     "serve.py": 850,
     "brain/handlers.py": 500,
     "brain/engine.py": 850,
@@ -77,6 +78,8 @@ FILE_LINE_LIMITS = {
     "fui/public/js/telemetry.js": 780,
     "fui/public/js/voice.js": 880,
     "fui/public/styles/console.css": 3500,
+    "fui/public/styles/console-neural.css": 1650,
+    "fui/public/styles/console-emotion-think.css": 850,
 }
 
 

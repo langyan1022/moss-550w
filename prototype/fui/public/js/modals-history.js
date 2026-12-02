@@ -55,6 +55,55 @@ function extractTurnTools(turn) {
   return names;
 }
 
+function summarizeSessionEmotion(validTurns, isZh, useT) {
+  const idCounts = new Map();
+  const emoMeta = new Map();
+  const famCounts = new Map();
+  let count = 0;
+  for (const tr of validTurns) {
+    const emo = tr?.emotion;
+    if (!emo || typeof emo !== 'object') continue;
+    const id = String(emo.id || '').trim().toLowerCase();
+    const fam = String(emo.family || '').trim().toLowerCase();
+    if (!id && !fam) continue;
+    count += 1;
+    if (id) {
+      idCounts.set(id, (idCounts.get(id) || 0) + 1);
+      emoMeta.set(id, emo);
+    }
+    if (fam) famCounts.set(fam, (famCounts.get(fam) || 0) + 1);
+  }
+  if (!count) return '';
+  let domId = '';
+  let domHits = -1;
+  for (const [id, hits] of idCounts) {
+    if (hits >= domHits) { domId = id; domHits = hits; }
+  }
+  const meta = emoMeta.get(domId);
+  const locId = useT && domId ? t(`emotion.${domId}`) : '';
+  const dominant = (locId && locId !== `emotion.${domId}`)
+    ? locId
+    : (isZh ? (meta?.label_zh || meta?.label_en || domId || '—') : (meta?.label_en || meta?.label_zh || domId || '—'));
+  const families = [...famCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 3)
+    .map(([fam, hits]) => {
+      const fLoc = useT ? t(`dialogue.emo_filter_${fam}`) : '';
+      const fLabel = (fLoc && fLoc !== `dialogue.emo_filter_${fam}`) ? fLabelOr(fLoc) : fam.toUpperCase();
+      return `${fLabel} ×${hits}`;
+    })
+    .join(' · ') || '—';
+  const line = useT ? t('history.digest_emotion_line', { dominant, families, count }) : '';
+  if (line && line !== 'history.digest_emotion_line') return line;
+  return isZh
+    ? `- 情绪共振：主导 ${dominant} · 谱系 ${families}（${count} 轮）`
+    : `- Affective Resonance: Dominant ${dominant} · Families ${families} (${count} turns)`;
+}
+
+function fLabelOr(val) {
+  return String(val || '').trim();
+}
+
 export function parseExportedChatMarkdown(md) {
   const text = String(md || '');
   if (!text.trim()) return [];
@@ -106,6 +155,8 @@ export function buildSessionEssenceMarkdown({ title = '', chatId = '', turns = [
       .join(' · ');
     lines.push(isZh ? `- 工具轨：${rail}` : `- Tool Rail: ${rail}`);
   }
+  const emoSummaryLine = summarizeSessionEmotion(validTurns, isZh, !locale || locale === getLocale());
+  if (emoSummaryLine) lines.push(emoSummaryLine);
   lines.push('', isZh ? '## 核心问答要点' : '## Key Q&A Takeaways', '');
 
   if (!selected.length) {

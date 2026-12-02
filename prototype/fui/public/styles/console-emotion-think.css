@@ -1,0 +1,765 @@
+/* MOSS 550W Emotion Resonance, Quantum Thinking Matrix, Trace Matrix & Desktop Shell Chrome.
+ *
+ * Extracted from console-neural.css in v9.8 to keep stylesheets modular and strictly
+ * compliant with Wandering Earth FUI visual discipline (1px hairlines, 0–2px cut corners,
+ * zero blur, zero box-shadow/text-shadow, defined vendor/fui.css tokens only).
+ */
+
+/* ── 1. v8.2-B Dialogue Turn Neural Trace Pill & Expandable Decision Matrix ── */
+.moss-turn-trace {
+  display: grid;
+  gap: var(--fui-space-1);
+  margin-top: var(--fui-space-1);
+}
+.moss-trace-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text-dim);
+  font-size: var(--fui-num-sm);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--fui-dur-fast) var(--fui-ease),
+              background-color var(--fui-dur-fast) var(--fui-ease),
+              color var(--fui-dur-fast) var(--fui-ease);
+}
+.moss-turn-trace[data-state="ok"] .moss-trace-pill { border-left-color: var(--fui-ok); }
+.moss-turn-trace[data-state="warn"] .moss-trace-pill { border-left-color: var(--fui-warn); }
+.moss-trace-pill:hover,
+.moss-trace-pill[aria-expanded="true"] {
+  border-color: var(--fui-line-hi);
+  background: var(--fui-surface-2);
+  color: var(--fui-text-hi);
+}
+.moss-trace-pill__bar {
+  width: 4px;
+  height: 4px;
+  flex: none;
+  background: var(--fui-data);
+}
+.moss-turn-trace[data-state="ok"] .moss-trace-pill__bar { background: var(--fui-ok); }
+.moss-turn-trace[data-state="warn"] .moss-trace-pill__bar { background: var(--fui-warn); }
+.moss-trace-pill__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-trace-pill__chev {
+  flex: none;
+  color: var(--fui-act);
+}
+.moss-trace-matrix {
+  display: grid;
+  gap: var(--fui-space-2);
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-turn-trace[data-state="ok"] .moss-trace-matrix { border-left-color: var(--fui-ok); }
+.moss-turn-trace[data-state="warn"] .moss-trace-matrix { border-left-color: var(--fui-warn); }
+.moss-trace-matrix__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fui-space-2);
+}
+.moss-trace-brain-btn {
+  min-height: 22px;
+  padding: 0 var(--fui-space-2);
+  font-size: var(--fui-text-micro);
+}
+.moss-trace-kv {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  border: 1px solid var(--fui-line-1);
+  background: var(--fui-line-1);
+}
+.moss-trace-kv > div {
+  display: grid;
+  gap: 2px;
+  padding: 4px 6px;
+  background: var(--fui-surface-1);
+  min-width: 0;
+}
+.moss-trace-kv__val {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-hi);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-trace-tools-row {
+  display: grid;
+  gap: 4px;
+}
+.moss-trace-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.moss-trace-chip {
+  padding: 1px 6px;
+  border: 1px solid var(--fui-line-2);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-surface-1);
+  color: var(--fui-text);
+  font-size: var(--fui-num-sm);
+}
+.moss-trace-chip[data-state="ok"] {
+  border-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+.moss-trace-empty {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-faint);
+}
+.moss-trace-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--fui-space-1);
+}
+.moss-trace-cell {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  padding: 5px 6px;
+  border: 1px solid var(--fui-line-1);
+  border-left: 2px solid var(--fui-line-2);
+  background: var(--fui-surface-1);
+  min-width: 0;
+}
+.moss-trace-cell[data-state="data"] { border-left-color: var(--fui-data); }
+.moss-trace-cell[data-state="ok"] { border-left-color: var(--fui-ok); }
+.moss-trace-cell[data-state="warn"] { border-left-color: var(--fui-warn); }
+.moss-trace-cell__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.moss-trace-cell__list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text);
+  overflow-wrap: anywhere;
+}
+
+/* ── 2. v9.4 18-Tag Emotion Badges, VOX Emotion Readout & Settings Emotion Palette ── */
+.moss-emo-tag,
+.m-emo-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-data);
+  font-size: var(--fui-text-micro);
+  line-height: 1.2;
+  letter-spacing: var(--fui-track-label);
+  white-space: nowrap;
+  flex: none;
+}
+.moss-emo-tag__pct {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+}
+.moss-emo-tag[data-state="ok"],
+.m-emo-tag[data-state="ok"],
+.moss-ops-emo[data-state="ok"] {
+  border-color: var(--fui-line-2);
+  border-left-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+.moss-emo-tag[data-state="warn"],
+.m-emo-tag[data-state="warn"],
+.moss-ops-emo[data-state="warn"] {
+  border-color: var(--fui-line-2);
+  border-left-color: var(--fui-warn);
+  color: var(--fui-warn);
+}
+.moss-emo-tag[data-state="crit"],
+.m-emo-tag[data-state="crit"],
+.moss-ops-emo[data-state="crit"] {
+  border-color: var(--fui-crit);
+  border-left-color: var(--fui-crit);
+  color: var(--fui-crit);
+}
+.moss-emo-tag[data-state="idle"],
+.m-emo-tag[data-state="idle"],
+.moss-ops-emo[data-state="idle"] {
+  border-color: var(--fui-line-2);
+  border-left-color: var(--fui-text-dim);
+  color: var(--fui-text-dim);
+}
+.moss-emo-tag[data-state="data"],
+.m-emo-tag[data-state="data"],
+.moss-ops-emo[data-state="data"] {
+  border-color: var(--fui-line-2);
+  border-left-color: var(--fui-data);
+  color: var(--fui-data);
+}
+.moss-ops-emo {
+  border-left-width: 2px;
+  font-size: var(--fui-num-sm);
+  background: var(--fui-void);
+}
+.moss-emo-palette {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: var(--fui-space-1);
+}
+.moss-emo-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fui-space-1);
+  min-height: 28px;
+  padding: 3px var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text);
+  font-size: var(--fui-text-micro);
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--fui-dur-fast) var(--fui-ease),
+              background-color var(--fui-dur-fast) var(--fui-ease),
+              color var(--fui-dur-fast) var(--fui-ease);
+}
+.moss-emo-chip[data-state="ok"] { border-left-color: var(--fui-ok); }
+.moss-emo-chip[data-state="warn"] { border-left-color: var(--fui-warn); }
+.moss-emo-chip[data-state="crit"] { border-left-color: var(--fui-crit); }
+.moss-emo-chip[data-state="idle"] { border-left-color: var(--fui-text-dim); }
+.moss-emo-chip:hover:not(:disabled) {
+  border-color: var(--fui-line-hi);
+  background: var(--fui-surface-2);
+  color: var(--fui-text-hi);
+}
+.moss-emo-chip[aria-pressed="true"],
+.moss-emo-chip[data-selected="true"] {
+  border-color: var(--fui-act);
+  background: var(--fui-surface-3);
+  color: var(--fui-text-hi);
+}
+.moss-emo-chip__code {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+}
+@media (pointer: coarse) {
+  .moss-emo-chip { min-height: 38px; }
+}
+
+/* ── 3. v9.5 Quantum Thinking Matrix, Brain Topology Replay & 6-Stage Strips ── */
+.moss-think-matrix {
+  position: absolute;
+  top: 88px;
+  left: 14px;
+  z-index: 6;
+  width: min(324px, calc(100% - 28px));
+  display: grid;
+  gap: 5px;
+  padding: 6px var(--fui-space-2);
+  border: 1px solid var(--fui-line-3);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-hud-plate);
+  pointer-events: auto;
+}
+.moss-think-matrix[hidden] { display: none; }
+.moss-stage__canvas-wrap[data-hud-dock="left"] .moss-think-matrix {
+  left: auto;
+  right: 14px;
+  top: 32px;
+}
+.moss-stage__canvas-wrap[data-hud-dock="expand"] .moss-think-matrix { display: none; }
+.moss-think-matrix__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--fui-line-1);
+}
+.moss-think-matrix__title {
+  font-size: var(--fui-text-micro);
+  letter-spacing: var(--fui-track-label);
+  color: var(--fui-text-hi);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.moss-think-matrix__phase {
+  margin-left: auto;
+  font-size: var(--fui-num-sm);
+  color: var(--fui-data);
+  white-space: nowrap;
+}
+.moss-think-matrix__elapsed {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  white-space: nowrap;
+}
+.moss-think-matrix__canvas {
+  display: block;
+  width: 100%;
+  height: 108px;
+  border: 1px solid var(--fui-line-1);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-think-matrix__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  min-width: 0;
+}
+.moss-think-matrix__detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fui-text-dim);
+}
+
+.moss-neural-deck {
+  display: grid;
+  gap: var(--fui-space-1);
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-neural-deck__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--fui-space-2);
+}
+.moss-neural-deck__head .moss-card__meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-neural-deck__canvas {
+  display: block;
+  width: 100%;
+  height: 144px;
+  border: 1px solid var(--fui-line-1);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-neural-deck__stages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.moss-neural-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--fui-line-1);
+  border-radius: var(--fui-radius);
+  background: var(--fui-surface-1);
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.moss-neural-stage[data-state="active"] {
+  border-color: var(--fui-data);
+  border-left: 2px solid var(--fui-act);
+  background: var(--fui-surface-2);
+  color: var(--fui-text-hi);
+}
+.moss-neural-stage[data-state="done"] {
+  border-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+.moss-trace-pipe[data-selected="true"] {
+  border-color: var(--fui-act);
+  border-left-color: var(--fui-act);
+  background: var(--fui-surface-2);
+}
+
+.moss-think-strip {
+  display: grid;
+  gap: 5px;
+  margin: 4px 0 6px;
+  padding: 6px var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-think-strip__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fui-space-2);
+  min-width: 0;
+}
+.moss-think-strip__title {
+  font-size: var(--fui-text-micro);
+  letter-spacing: var(--fui-track-label);
+  color: var(--fui-data);
+  white-space: nowrap;
+  flex: none;
+}
+.moss-think-strip__detail {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-think-strip__steps {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.moss-think-strip__seg {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--fui-line-1);
+  border-radius: var(--fui-radius);
+  background: var(--fui-surface-1);
+  font-size: var(--fui-text-micro);
+  color: var(--fui-text-dim);
+}
+.moss-think-strip__code {
+  flex: none;
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-faint);
+}
+.moss-think-strip__lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moss-think-strip__seg[data-state="done"] {
+  border-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+.moss-think-strip__seg[data-state="done"] .moss-think-strip__code { color: var(--fui-ok); }
+.moss-think-strip__seg[data-state="active"] {
+  border-color: var(--fui-data);
+  border-left: 2px solid var(--fui-act);
+  background: var(--fui-surface-2);
+  color: var(--fui-text-hi);
+}
+.moss-think-strip__seg[data-state="active"] .moss-think-strip__code { color: var(--fui-act); }
+
+.m-think-strip {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+  min-width: 0;
+  max-width: 100%;
+}
+.m-think-strip__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.m-think-strip__cur {
+  font-size: var(--fui-text-micro);
+  color: var(--fui-data);
+  white-space: nowrap;
+  flex: none;
+}
+.m-think-strip__detail {
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-think-strip__rail {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 3px;
+  min-width: 0;
+}
+.m-think-strip__seg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 2px 3px;
+  border: 1px solid var(--fui-line-1);
+  border-radius: var(--fui-radius);
+  background: var(--fui-surface-1);
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+}
+.m-think-strip__dot {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  background: var(--fui-text-faint);
+}
+.m-think-strip__seg[data-state="done"] {
+  border-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+.m-think-strip__seg[data-state="done"] .m-think-strip__dot { background: var(--fui-ok); }
+.m-think-strip__seg[data-state="active"] {
+  border-color: var(--fui-data);
+  background: var(--fui-surface-2);
+  color: var(--fui-text-hi);
+}
+.m-think-strip__seg[data-state="active"] .m-think-strip__dot {
+  background: var(--fui-act);
+  animation: fui-beat 1.5s linear infinite;
+}
+
+@media (max-width: 820px) {
+  .moss-think-matrix {
+    top: 72px;
+    left: 10px;
+    width: min(300px, calc(100% - 20px));
+  }
+}
+@media (max-width: 720px) {
+  .moss-trace-kv,
+  .moss-trace-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .moss-think-strip__steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* ── 4. v9.6 Tauri Native Desktop Window Chrome (Hidden in Web Browser) ── */
+.moss-win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fui-space-1);
+  padding-left: var(--fui-space-2);
+  border-left: 1px solid var(--fui-line-2);
+  flex: none;
+}
+.moss-win-badge {
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--fui-data);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-data);
+  font-family: var(--fui-font-mono);
+  font-size: var(--fui-num-sm);
+  letter-spacing: var(--fui-track-label);
+  line-height: 1.2;
+}
+.fui-key.moss-win-btn {
+  width: 26px;
+  min-width: 26px;
+  min-height: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--fui-line-3);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text-hi);
+  font-family: var(--fui-font-mono);
+  font-size: var(--fui-text-label);
+  line-height: 1;
+}
+.fui-key.moss-win-btn:hover {
+  border-color: var(--fui-line-hi);
+  background: var(--fui-surface-2);
+}
+.fui-key.moss-win-btn--close:hover {
+  border-color: var(--fui-crit);
+  background: var(--fui-crit-fill);
+  color: var(--fui-text-hi);
+}
+body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region] { cursor: grab; }
+body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region]:active { cursor: grabbing; }
+
+/* ── 5. v9.7 Brain Emotion Arc Canvas & 3D Stage Family Resonance Accents ── */
+.moss-emotion-arc {
+  display: grid;
+  gap: var(--fui-space-1);
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-emotion-arc__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--fui-space-2);
+}
+.moss-emotion-arc__canvas {
+  display: block;
+  width: 100%;
+  height: 84px;
+  border: 1px solid var(--fui-line-1);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+  cursor: pointer;
+}
+.moss-emotion-arc__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fui-space-2);
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  min-width: 0;
+}
+.moss-stage[data-emotion-family="core"] .fui-stage__plate,
+.fui-stage__plate[data-emotion-family="core"] {
+  border-top: 1px solid var(--fui-data);
+  border-color: var(--fui-data);
+}
+.moss-stage[data-emotion-family="warmth"] .fui-stage__plate,
+.fui-stage__plate[data-emotion-family="warmth"] {
+  border-top: 1px solid var(--fui-warn);
+  border-color: var(--fui-warn);
+}
+.moss-stage[data-emotion-family="joy"] .fui-stage__plate,
+.fui-stage__plate[data-emotion-family="joy"] {
+  border-top: 1px solid var(--fui-ok);
+  border-color: var(--fui-ok);
+}
+.moss-stage[data-emotion-family="wonder"] .fui-stage__plate,
+.fui-stage__plate[data-emotion-family="wonder"] {
+  border-top: 1px solid var(--fui-tint-1);
+  border-color: var(--fui-tint-1);
+}
+.moss-stage[data-emotion-family="gravity"] .fui-stage__plate,
+.fui-stage__plate[data-emotion-family="gravity"] {
+  border-top: 1px solid var(--fui-crit);
+  border-color: var(--fui-crit);
+}
+
+/* ── 6. v9.8 Dialogue Emotion Family Filter Bar (#dialogue-emo-filter) ── */
+.moss-emo-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 3px;
+  padding: 4px var(--fui-space-2);
+  border-bottom: 1px solid var(--fui-line-2);
+  background: var(--fui-void);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: none;
+}
+.moss-emo-filter[hidden] { display: none; }
+.moss-emo-filter::-webkit-scrollbar { display: none; }
+.moss-emo-filter__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--fui-line-2);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text-dim);
+  font-size: var(--fui-text-micro);
+  line-height: 1.2;
+  letter-spacing: var(--fui-track-label);
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+  transition: border-color var(--fui-dur-fast) var(--fui-ease),
+              background-color var(--fui-dur-fast) var(--fui-ease),
+              color var(--fui-dur-fast) var(--fui-ease);
+}
+.moss-emo-filter__btn:hover:not(:disabled):not([aria-pressed="true"]) {
+  border-color: var(--fui-line-hi);
+  background: var(--fui-surface-2);
+  color: var(--fui-text-hi);
+}
+.moss-emo-filter__btn[aria-pressed="true"] {
+  border-color: var(--fui-act);
+  border-left: 2px solid var(--fui-act);
+  background: var(--fui-surface-2);
+  color: var(--fui-act);
+}
+.moss-emo-filter__btn[data-emo-family="core"][aria-pressed="true"] {
+  border-color: var(--fui-data);
+  border-left-color: var(--fui-data);
+  color: var(--fui-data);
+}
+.moss-emo-filter__btn[data-emo-family="warmth"][aria-pressed="true"],
+.moss-emo-filter__btn[data-emo-family="joy"][aria-pressed="true"] {
+  border-color: var(--fui-ok);
+  border-left-color: var(--fui-ok);
+  color: var(--fui-ok);
+}
+.moss-emo-filter__btn[data-emo-family="wonder"][aria-pressed="true"] {
+  border-color: var(--fui-tint-1);
+  border-left-color: var(--fui-tint-1);
+  color: var(--fui-tint-1);
+}
+.moss-emo-filter__btn[data-emo-family="gravity"][aria-pressed="true"] {
+  border-color: var(--fui-warn);
+  border-left-color: var(--fui-warn);
+  color: var(--fui-warn);
+}
+.moss-emo-filter__count {
+  margin-left: auto;
+  padding-left: 6px;
+  font-family: var(--fui-font-mono);
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  white-space: nowrap;
+  flex: none;
+}

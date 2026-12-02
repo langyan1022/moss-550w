@@ -17,24 +17,32 @@ export function createSettingsVoicePanel({
   let vbData = null, vbLoading = false, vbSaving = false, vbProbing = false;
   let vbLoaded = false, vbDirty = false, lastProbeResult = null;
   let emoItems = [], emoSelectedId = '', emoLoading = false, emoLoaded = false, emoErrorMsg = '';
-  let auditionInFlight = false, auditionAbort = null, auditionAudio = null, auditionAudioUrl = '';
+  let auditionState = 'idle', auditionSeq = 0, auditionAbort = null, auditionAudio = null, auditionAudioUrl = '';
 
   function syncAuditionButton() {
     if (!emoAuditionBtn) return;
-    emoAuditionBtn.disabled = !isLiveBackend?.() || auditionInFlight || emoLoading;
-    emoAuditionBtn.textContent = t(auditionInFlight ? 'settings.emotion_auditioning' : 'settings.emotion_audition');
-    if (auditionInFlight) emoAuditionBtn.dataset.state = 'data';
-    else emoAuditionBtn.removeAttribute('data-state');
+    const playing = auditionState === 'playing', fetching = auditionState === 'fetching';
+    emoAuditionBtn.disabled = !isLiveBackend?.() || fetching || emoLoading;
+    emoAuditionBtn.textContent = t(
+      playing ? 'settings.emotion_audition_stop' : (fetching ? 'settings.emotion_auditioning' : 'settings.emotion_audition'),
+    );
+    if (playing) { emoAuditionBtn.dataset.state = 'crit'; emoAuditionBtn.dataset.playing = 'true'; }
+    else {
+      delete emoAuditionBtn.dataset.playing;
+      if (fetching) emoAuditionBtn.dataset.state = 'data';
+      else emoAuditionBtn.removeAttribute('data-state');
+    }
   }
 
   function stopAudition() {
+    auditionSeq++;
     if (auditionAbort) { auditionAbort.abort(); auditionAbort = null; }
     if (auditionAudio) {
       try { auditionAudio.pause(); auditionAudio.src = ''; } catch { /* ignore cleanup errors */ }
       auditionAudio = null;
     }
     if (auditionAudioUrl) { URL.revokeObjectURL(auditionAudioUrl); auditionAudioUrl = ''; }
-    auditionInFlight = false;
+    auditionState = 'idle';
     syncAuditionButton();
   }
 
@@ -298,8 +306,9 @@ export function createSettingsVoicePanel({
     if (!emoCard) return;
     if (emoCountEl) emoCountEl.textContent = String(emoItems.length);
     if (emoPaletteEl) {
+      const doc = emoPaletteEl.ownerDocument || document;
       emoPaletteEl.replaceChildren(...emoItems.map((item) => {
-        const btn = document.createElement('button');
+        const btn = doc.createElement('button');
         btn.type = 'button';
         btn.className = 'moss-emo-chip';
         btn.dataset.emotion = String(item.id || '');
@@ -329,7 +338,8 @@ export function createSettingsVoicePanel({
   }
 
   async function auditionEmotion() {
-    if (auditionInFlight || !emoAuditionBtn) return;
+    if (auditionState === 'playing') { stopAudition(); return; }
+    if (auditionState === 'fetching' || !emoAuditionBtn) return;
     if (!isLiveBackend?.()) {
       emoErrorMsg = t('settings.emotion_audition_err', { reason: t('console.offline') });
       renderEmotionPreviewStatus();
@@ -341,8 +351,9 @@ export function createSettingsVoicePanel({
     emoErrorMsg = '';
     renderEmotionPreviewStatus();
     const ctrl = new AbortController();
+    const seq = ++auditionSeq;
     auditionAbort = ctrl;
-    auditionInFlight = true;
+    auditionState = 'fetching';
     syncAuditionButton();
     try {
       const resp = await fetch('/api/speak', {
@@ -350,27 +361,27 @@ export function createSettingsVoicePanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: t('settings.emotion_audition_phrase'), category: selected.voice_category || 'reply', emotion: selected.id }),
       });
-      if (!resp.ok) {
-        const errData = await resp.json().catch(() => ({}));
-        throw new Error(errData.error || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok) { const errData = await resp.json().catch(() => ({})); throw new Error(errData.error || `HTTP ${resp.status}`); }
       const blob = await resp.blob();
-      if (auditionAbort !== ctrl || ctrl.signal.aborted) return;
+      if (seq !== auditionSeq || auditionAbort !== ctrl || ctrl.signal.aborted) return;
       auditionAbort = null;
       const url = URL.createObjectURL(blob);
       auditionAudioUrl = url;
       const audio = new Audio(url);
       auditionAudio = audio;
-      audio.addEventListener('ended', () => { if (auditionAudio === audio) stopAudition(); }, { once: true });
+      const markPlaying = () => { if (seq === auditionSeq && auditionAudio === audio && auditionState === 'fetching') { auditionState = 'playing'; syncAuditionButton(); } };
+      audio.addEventListener('playing', markPlaying, { once: true });
+      audio.addEventListener('ended', () => { if (seq === auditionSeq && auditionAudio === audio) stopAudition(); }, { once: true });
       audio.addEventListener('error', () => {
-        if (auditionAudio !== audio) return;
+        if (seq !== auditionSeq || auditionAudio !== audio) return;
         stopAudition();
         emoErrorMsg = t('settings.emotion_audition_err', { reason: t('voice.unavailable') });
         renderEmotionPreviewStatus();
       }, { once: true });
       await audio.play();
+      markPlaying();
     } catch (err) {
-      if (ctrl.signal.aborted) return;
+      if (seq !== auditionSeq || ctrl.signal.aborted) return;
       stopAudition();
       emoErrorMsg = t('settings.emotion_audition_err', { reason: err?.message || 'error' });
       renderEmotionPreviewStatus();
@@ -387,7 +398,7 @@ export function createSettingsVoicePanel({
     renderEmotionPreviewStatus();
     onPreviewEmotion?.(item);
   });
-  emoAuditionBtn?.addEventListener('click', () => { void auditionEmotion(); });
+  emoAuditionBtn?.addEventListener('click', () => { if (auditionState === 'playing') stopAudition(); else void auditionEmotion(); });
 
   function resetOnAuthSwitch() {
     vbLoaded = false; vbDirty = false; lastProbeResult = null;

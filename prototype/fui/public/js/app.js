@@ -246,6 +246,24 @@ const cmdkPalette = createCmdkPaletteController({
     modals.open('settings', { tab: 'audio' });
     setTimeout(() => document.getElementById('set-emotion-palette-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   },
+  onOpenEmotionTimeline: () => {
+    if (document.body.dataset.authRole === 'C') {
+      modals.open('settings', { tab: 'audio' });
+      setTimeout(() => document.getElementById('set-emotion-palette-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('moss-open-brain', { detail: { tab: 'rsi' } }));
+    setTimeout(() => document.getElementById('brain-emotion-arc')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+  },
+  onAuditionEmotion: () => {
+    modals.open('settings', { tab: 'audio' });
+    setTimeout(() => {
+      document.getElementById('set-emotion-palette-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const btn = document.getElementById('set-emotion-audition');
+      if (btn && !btn.disabled) btn.click();
+      else setTimeout(() => { const b = document.getElementById('set-emotion-audition'); if (b && !b.disabled) b.click(); }, 250);
+    }, 60);
+  },
   onPreviewThinking: () => stageThinkMatrix.preview(5200),
   onToggleDrawer: () => commsDrawer?.toggle(),
   onToggleDetach: () => commsDrawer?.toggleDetach(),
@@ -665,6 +683,7 @@ function cancelDelegatedTurn(turn) {
 }
 
 const dialogue = createDialogueController({
+  emoFilterEl: document.getElementById('dialogue-emo-filter'),
   onSendMessage: sendDialogueMessage,
   onMediaIntent(text) {
     const { snapshot } = hudPopups.player(api.getState().chat_id);

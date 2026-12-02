@@ -32,6 +32,7 @@ import { submitWindowReplyByVoice } from '/static/context-tools.js';
 export { renderSafeMarkdown };
 
 const ACTIVE_STATES = new Set(['thinking', 'pending', 'saving']);
+const EMO_FILTER_FAMILIES = ['all', 'core', 'warmth', 'joy', 'wonder', 'gravity'];
 const MEDIA_INTENT_RE = /(?:来|放|播|点|听|选|唱).*?歌(?:儿)?|(?<!谷)歌(?:曲|单|词|谱)|播放|音乐|视频|曲库|媒体|mv|music|play\s|曲儿/i;
 const PLAYBACK_TARGET = '(?:(?:当前(?:的)?|这(?:首|段|个))?(?:音乐|歌曲|歌|音频|视频|影片|短片|电影|播放器)|这(?:一)?首)';
 const PLAYBACK_CONTROL = '(?:暂停|停一下|停一停|停下|停止|关掉|关闭|继续|恢复|接着)';
@@ -95,6 +96,7 @@ function readDecision(text, turn, spoken) {
 }
 
 export function createDialogueController({
+  emoFilterEl,
   onSendMessage,
   onMediaIntent,
   onApprove,
@@ -151,6 +153,7 @@ export function createDialogueController({
   let renderedChatId = null;
   let renderEpoch = 0;
   let lastRenderEpoch = 0;
+  let activeEmoFamily = 'all';
   let showCloudCounts = false;
   try {
     showCloudCounts = (localStorage.getItem('moss-fui.cloud-counts') ?? localStorage.getItem('moss.cloud.requests')) === 'on';
@@ -405,21 +408,56 @@ export function createDialogueController({
   const INITIAL_VISIBLE_TURNS = 40;
   let visibleTurnLimit = INITIAL_VISIBLE_TURNS;
 
+  function syncEmoFilter(hasTags, shown, total) {
+    if (!emoFilterEl) return;
+    if (!hasTags) { emoFilterEl.hidden = true; return; }
+    emoFilterEl.hidden = false;
+    if (!emoFilterEl.querySelector('[data-emo-family]')) {
+      const doc = emoFilterEl.ownerDocument || document;
+      const btns = EMO_FILTER_FAMILIES.map((key) => {
+        const b = Object.assign(doc.createElement('button'), { type: 'button', className: 'moss-emo-filter__btn' });
+        b.dataset.emoFamily = key;
+        return b;
+      });
+      emoFilterEl.replaceChildren(...btns, Object.assign(doc.createElement('span'), { className: 'moss-emo-filter__count fui-num' }));
+    }
+    for (const b of emoFilterEl.querySelectorAll('[data-emo-family]')) {
+      const key = b.dataset.emoFamily, lbl = t(`dialogue.emo_filter_${key}`);
+      b.textContent = lbl === `dialogue.emo_filter_${key}` ? key.toUpperCase() : lbl;
+      b.setAttribute('aria-pressed', String(key === activeEmoFamily));
+    }
+    const cntEl = emoFilterEl.querySelector('.moss-emo-filter__count');
+    if (cntEl) {
+      const filtered = activeEmoFamily !== 'all';
+      cntEl.hidden = !filtered;
+      cntEl.textContent = filtered ? t('dialogue.emo_filter_count', { shown, total }) : '';
+    }
+  }
+
   function renderState(state) {
     const shouldFollow = atBottom();
-    if (inputEl && latestState.chat_id && latestState.chat_id !== state?.chat_id) {
-      drafts.set(latestState.chat_id, inputEl.value);
-      inputEl.value = drafts.get(state?.chat_id) || '';
-      editRevision++;
-      resizeInput();
+    if (latestState.chat_id && latestState.chat_id !== state?.chat_id) {
+      activeEmoFamily = 'all';
       visibleTurnLimit = INITIAL_VISIBLE_TURNS;
+      if (inputEl) {
+        drafts.set(latestState.chat_id, inputEl.value);
+        inputEl.value = drafts.get(state?.chat_id) || '';
+        editRevision++;
+        resizeInput();
+      }
     }
     latestState = state || { turns: [] };
     const allTurns = latestState.turns || [];
+    const hasEmotionTags = allTurns.some((tr) => Boolean(tr?.emotion?.family));
+    if (!hasEmotionTags && activeEmoFamily !== 'all') activeEmoFamily = 'all';
+    const filteredTurns = activeEmoFamily === 'all'
+      ? allTurns
+      : allTurns.filter((tr) => tr?.emotion?.family === activeEmoFamily || ACTIVE_STATES.has(tr?.status));
+    syncEmoFilter(hasEmotionTags, filteredTurns.length, allTurns.length);
     if (emptyEl) emptyEl.hidden = allTurns.length > 0;
     if (logEl) {
-      const sliceStart = Math.max(0, allTurns.length - visibleTurnLimit);
-      const turns = sliceStart > 0 ? allTurns.slice(sliceStart) : allTurns;
+      const sliceStart = Math.max(0, filteredTurns.length - visibleTurnLimit);
+      const turns = sliceStart > 0 ? filteredTurns.slice(sliceStart) : filteredTurns;
       const fullReset = renderedChatId !== (latestState.chat_id || null) ||
         renderEpoch !== lastRenderEpoch || turns.length === 0;
       const savedWidgets = new Map();
@@ -463,7 +501,7 @@ export function createDialogueController({
       const prevLoader = logEl.querySelector('.moss-load-older');
       let cursor = prevLoader ? prevLoader.nextElementSibling : (emptyEl ? emptyEl.nextElementSibling : logEl.firstElementChild);
       turns.forEach((turn, relIdx) => {
-        const idx = sliceStart + relIdx;
+        const idx = activeEmoFamily === 'all' ? sliceStart + relIdx : allTurns.indexOf(turn);
         const isLatestTurn = idx === allTurns.length - 1;
         const wSig = widgetSignature(turn.fui_widget);
         const sig = turnSignature(turn, idx, isLatestTurn, {
@@ -731,7 +769,14 @@ export function createDialogueController({
   });
   micBtn?.addEventListener('click', () => onToggleMic?.());
   interruptBtn?.addEventListener('click', () => onInterrupt?.());
-  newChatBtn?.addEventListener('click', () => onNewChat?.());
+  newChatBtn?.addEventListener('click', () => { activeEmoFamily = 'all'; onNewChat?.(); });
+  emoFilterEl?.addEventListener('click', (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest('[data-emo-family]') : null;
+    const fam = btn?.dataset.emoFamily;
+    if (!fam || fam === activeEmoFamily) return;
+    activeEmoFamily = fam;
+    renderState(latestState);
+  });
 
   for (const btn of document.querySelectorAll('[data-open-modal]')) {
     btn.addEventListener('click', () => onOpenModal?.(btn.dataset.openModal));
@@ -754,7 +799,9 @@ export function createDialogueController({
     submitText,
     focusInput: () => inputEl?.focus(),
     scrollToTurn(turnId) {
-      const target = logEl?.querySelector(`[data-turn-id="${CSS.escape(turnId)}"]`);
+      const find = () => logEl?.querySelector(`[data-turn-id="${CSS.escape(turnId)}"]`);
+      let target = find();
+      if (!target && activeEmoFamily !== 'all') { activeEmoFamily = 'all'; renderState(latestState); target = find(); }
       target?.scrollIntoView({ block: 'center' });
     },
     setShowCloudCounts(on) {

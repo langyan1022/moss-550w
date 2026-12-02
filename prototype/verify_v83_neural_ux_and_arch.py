@@ -78,7 +78,11 @@ def test_mixin_arch_and_line_limits() -> None:
     # 2. Line count & release_gate limits
     core_lines = len((ROOT / "core.py").read_text(encoding="utf-8").splitlines())
     _check(core_lines <= 1850, f"core.py exceeds v8.3 1850L target: {core_lines}L")
-    _check(release_gate.FILE_LINE_LIMITS.get("core.py") == 1900, f"Expected core.py limit 1900: {release_gate.FILE_LINE_LIMITS}")
+    core_limit = release_gate.FILE_LINE_LIMITS.get("core.py")
+    _check(
+        isinstance(core_limit, int) and 0 < core_limit <= 1900,
+        f"Expected core.py limit in (0, 1900]: {release_gate.FILE_LINE_LIMITS}",
+    )
     deck_limit = release_gate.FILE_LINE_LIMITS.get("fui/public/js/brain-deck.js")
     _check(
         isinstance(deck_limit, int) and 0 < deck_limit <= 1150,
@@ -111,13 +115,13 @@ def test_mixin_arch_and_line_limits() -> None:
     # 4. Isolated temp-dir enforcement of new release_gate limits & turn_suggestions leaf rule
     with tempfile.TemporaryDirectory(prefix="v83-gate-check-") as td:
         r = Path(td)
-        (r / "core.py").write_text("# line\n" * 1901, encoding="utf-8")
+        (r / "core.py").write_text("# line\n" * (core_limit + 1), encoding="utf-8")
         try:
             release_gate.audit_python_architecture(root=r, check_line_limits=True)
         except RuntimeError as exc:
-            _check("core.py:1901 exceeds line limit (1901 > 1900)" in str(exc), str(exc))
+            _check(f"core.py:{core_limit + 1} exceeds line limit ({core_limit + 1} > {core_limit})" in str(exc), str(exc))
         else:
-            raise AssertionError("Expected core.py > 1900 limit failure")
+            raise AssertionError(f"Expected core.py > {core_limit} limit failure")
 
     with tempfile.TemporaryDirectory(prefix="v83-gate-deck-") as td:
         r = Path(td)
