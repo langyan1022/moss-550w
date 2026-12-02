@@ -62,7 +62,6 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   const plateTitle = document.getElementById('plate-title');
   const plateMeta = document.getElementById('plate-meta');
   const plateDataTag = document.getElementById('plate-datatag');
-  const plateDataTextEl = plateDataTag?.querySelector('[data-i18n="plate.datatag"]') || plateDataTag?.firstElementChild || null;
   let plateFlipTimer = 0;
   let currentLiveOps = null;
   let lastLiveOpsSig = '';
@@ -98,7 +97,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
 
   function syncChronoVisibility() {
     if (!stageChrono) return;
-    const showPlate = !currentBannerActive && currentPhase !== 'standby';
+    const showPlate = !currentBannerActive && currentPhase === 'listening';
     stageChrono.hidden = showPlate || CLOSEUP_CAMERAS.has(activeCamera);
   }
 
@@ -335,27 +334,18 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     }
 
     currentBannerActive = Boolean(bannerActive);
-    const showPlate = !currentBannerActive && currentPhase !== 'standby';
+    const showPlate = !currentBannerActive && currentPhase === 'listening';
     syncChronoVisibility();
     if (plateEl) {
       plateEl.hidden = !showPlate;
       if (showPlate) {
-        plateEl.dataset.state = currentPhase === 'speaking' ? 'ok' : currentPhase === 'listening' ? 'crit' : 'warn';
+        plateEl.dataset.state = 'crit';
         plateKicker.textContent = t('plate.kicker');
-        if (currentPhase === 'listening') {
-          plateTitle.textContent = t('plate.listening');
-          plateMeta.textContent = t('plate.listening_meta');
-        } else if (currentPhase === 'thinking') {
-          plateTitle.textContent = t('plate.thinking');
-          plateMeta.textContent = t('plate.thinking_meta', { model: currentModelLabel.toUpperCase() });
-        } else if (currentPhase === 'speaking') {
-          plateTitle.textContent = t('plate.speaking');
-          plateMeta.textContent = t('plate.speaking_meta');
-        }
+        plateTitle.textContent = t('plate.listening');
+        plateMeta.textContent = t('plate.listening_meta');
         if (plateDataTag) {
-          plateDataTag.hidden = currentPhase !== 'thinking';
+          plateDataTag.hidden = true;
         }
-        syncThinkingPlateOps();
         if (prevPhase !== currentPhase && !frozen && !reduced.matches) {
           plateEl.removeAttribute('data-flip');
           void plateEl.offsetWidth;
@@ -387,48 +377,12 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     return currentPhase === 'thinking' ? 0.24 : 0;
   }
 
-  function syncThinkingPlateOps() {
-    if (currentPhase !== 'thinking' || !plateEl || plateEl.hidden) return;
-    const ops = currentLiveOps && typeof currentLiveOps === 'object' ? currentLiveOps : null;
-    const tools = Array.isArray(ops?.active_tools) ? ops.active_tools : [];
-    const delegations = Array.isArray(ops?.active_delegations) ? ops.active_delegations : [];
-    const failover = ops?.failover && typeof ops.failover === 'object' && (ops.failover.to || ops.failover.from)
-      ? ops.failover
-      : null;
-    const runningTool = [...tools].reverse().find((item) => item?.status === 'running') || tools.at(-1) || null;
-    if (plateDataTextEl) {
-      if (runningTool && (runningTool.label || runningTool.name)) {
-        plateDataTextEl.textContent = t('stage_ops.plate_tool', { tool: runningTool.label || runningTool.name });
-      } else if (failover?.to) {
-        plateDataTextEl.textContent = t('stage_ops.plate_failover', { to: String(failover.to).toUpperCase() });
-      } else if (delegations.length > 0) {
-        const limit = Number.isFinite(Number(ops?.delegation_limit)) && Number(ops.delegation_limit) > 0
-          ? Math.round(Number(ops.delegation_limit))
-          : 4;
-        plateDataTextEl.textContent = t('stage_ops.plate_delegating', { n: delegations.length, limit });
-      } else {
-        plateDataTextEl.textContent = t('plate.datatag');
-      }
-    }
-    if (plateMeta) {
-      if (failover?.to) {
-        plateMeta.textContent = t('stage_ops.plate_failover_meta', {
-          from: String(failover.from || currentModelLabel).toUpperCase(),
-          to: String(failover.to).toUpperCase(),
-        });
-      } else {
-        plateMeta.textContent = t('plate.thinking_meta', { model: currentModelLabel.toUpperCase() });
-      }
-    }
-  }
-
   function updateLiveOps(liveOps) {
     const nextOps = liveOps && typeof liveOps === 'object' ? liveOps : null;
     const sig = nextOps ? JSON.stringify(nextOps) : '';
     if (sig === lastLiveOpsSig) return;
     lastLiveOpsSig = sig;
     currentLiveOps = nextOps;
-    syncThinkingPlateOps();
     if (activeBands === silentBands) {
       dispatchLensSignal(currentPhase, null);
     }
@@ -679,6 +633,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
 
   let activeVoxCaption = null;
   let activeMusicLyric = null;
+  let mediaCardVisible = false;
   let lastCaptionKey = '';
 
   function renderStageCaption() {
@@ -718,7 +673,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
         + `<span class="moss-caption__rail" aria-hidden="true"><span class="moss-caption__bar" style="width: ${pct}"></span></span>`;
       return;
     }
-    if (activeMusicLyric?.active) {
+    if (activeMusicLyric?.active && (activeMusicLyric.line || !mediaCardVisible)) {
       const { title, artist, line, nextLine, progress } = activeMusicLyric;
       const pct = `${(progress * 100).toFixed(1)}%`;
       const key = `aud\0${title}\0${artist}\0${line}\0${nextLine}`;
@@ -803,6 +758,13 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     renderStageCaption();
   }
 
+  function setMediaCardVisible(visible) {
+    const next = Boolean(visible);
+    if (next === mediaCardVisible) return;
+    mediaCardVisible = next;
+    renderStageCaption();
+  }
+
   function setFrozen(next) {
     frozen = Boolean(next);
     updateOrbitLabel();
@@ -858,6 +820,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     stopMediaTap,
     setCaption,
     setMusicLyric,
+    setMediaCardVisible,
     setFrozen,
     setAudioStyle,
     getAudioStyle,

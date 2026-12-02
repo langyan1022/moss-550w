@@ -46,11 +46,13 @@ export function createHudCardDrag({ storageKey = HUD_POS_STORAGE_KEY, storage = 
     try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch { return null; }
   };
 
-  function loadPositions() {
+  function loadPositions(fallback = {}) {
     const store = getStore();
-    if (!store?.getItem) return {};
+    if (!store?.getItem) return fallback;
+    let raw;
+    try { raw = store.getItem(storageKey); } catch { return fallback; }
     try {
-      const parsed = JSON.parse(store.getItem(storageKey) || 'null');
+      const parsed = JSON.parse(raw || 'null');
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
       const out = {};
       for (const [k, v] of Object.entries(parsed)) {
@@ -86,6 +88,7 @@ export function createHudCardDrag({ storageKey = HUD_POS_STORAGE_KEY, storage = 
   function applySaved(cardEl, layerEl, cardType) {
     if (!cardEl) return false;
     if (cardEl.dataset?.expanded === 'true') { clearInlinePos(cardEl); return false; }
+    positions = loadPositions(positions);
     const type = cardType || cardEl.dataset?.hudType || '';
     const saved = type ? positions[type] : null;
     if (!saved) return false;
@@ -95,6 +98,7 @@ export function createHudCardDrag({ storageKey = HUD_POS_STORAGE_KEY, storage = 
   }
 
   function clearType(cardType, cardEl) {
+    positions = loadPositions(positions);
     const type = cardType || cardEl?.dataset?.hudType || '';
     if (type && Object.prototype.hasOwnProperty.call(positions, type)) { delete positions[type]; savePositions(positions); }
     if (cardEl) clearInlinePos(cardEl);
@@ -108,6 +112,7 @@ export function createHudCardDrag({ storageKey = HUD_POS_STORAGE_KEY, storage = 
   }
 
   function clampAll(layerEl) {
+    positions = loadPositions(positions);
     let dirty = false;
     for (const cardEl of collectCards(layerEl)) {
       if (cardEl.dataset?.dragged !== 'true' || cardEl.dataset?.expanded === 'true') continue;
@@ -150,7 +155,7 @@ export function createHudCardDrag({ storageKey = HUD_POS_STORAGE_KEY, storage = 
       stopWin();
       try { if (fin.id != null) headEl.releasePointerCapture?.(fin.id); } catch { /* ignore */ }
       if (cardEl.dataset) delete cardEl.dataset.dragging;
-      if (fin.moved) { if (type) { positions[type] = { x: fin.x, y: fin.y }; savePositions(positions); } }
+      if (fin.moved) { if (type) { positions = loadPositions(positions); positions[type] = { x: fin.x, y: fin.y }; savePositions(positions); } }
       else if (!fin.wasDragged) clearInlinePos(cardEl);
     }
 

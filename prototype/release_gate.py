@@ -370,6 +370,9 @@ def run_stage_unit():
     results["v101_hud_drag_and_media_polish"] = run_cmd([sys.executable, "verify_v101_hud_drag_and_media_polish.py"], label="verify_v101_hud_drag_and_media_polish.py")
     print(f"  [PASS] verify_v101_hud_drag_and_media_polish ({results['v101_hud_drag_and_media_polish']['seconds']}s, {results['v101_hud_drag_and_media_polish']['tail']})")
 
+    results["v102_stage_simplification"] = run_cmd([sys.executable, "verify_v102_stage_simplification.py"], label="verify_v102_stage_simplification.py")
+    print(f"  [PASS] verify_v102_stage_simplification ({results['v102_stage_simplification']['seconds']}s, {results['v102_stage_simplification']['tail']})")
+
     results["duplex_policy"] = run_cmd(["node", "fui/scripts/verify-duplex-policy.cjs"], label="verify-duplex-policy.cjs")
     print(f"  [PASS] verify-duplex-policy ({results['duplex_policy']['seconds']}s, {results['duplex_policy']['tail']})")
     return results

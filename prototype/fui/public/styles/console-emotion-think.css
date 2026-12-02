@@ -276,7 +276,7 @@
   top: 88px;
   left: 14px;
   z-index: 6;
-  width: min(324px, calc(100% - 28px));
+  width: min(352px, calc(100% - 28px));
   display: grid;
   gap: 5px;
   padding: 6px var(--fui-space-2);
@@ -287,10 +287,17 @@
   pointer-events: auto;
 }
 .moss-think-matrix[hidden] { display: none; }
+.moss-think-matrix[data-dragging="true"] { border-color: var(--fui-text-hi); }
 .moss-stage__canvas-wrap[data-hud-dock="left"] .moss-think-matrix {
   left: auto;
   right: 14px;
   top: 32px;
+}
+.moss-think-matrix[data-dragged="true"],
+.moss-stage__canvas-wrap[data-hud-dock="left"] .moss-think-matrix[data-dragged="true"] {
+  right: auto;
+  bottom: auto;
+  z-index: 12;
 }
 .moss-stage__canvas-wrap[data-hud-dock="expand"] .moss-think-matrix { display: none; }
 .moss-think-matrix__head {
@@ -300,30 +307,28 @@
   min-width: 0;
   padding-bottom: 4px;
   border-bottom: 1px solid var(--fui-line-1);
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
 }
-.moss-think-matrix__title {
-  font-size: var(--fui-text-micro);
-  letter-spacing: var(--fui-track-label);
-  color: var(--fui-text-hi);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.moss-think-matrix[data-dragging="true"] .moss-think-matrix__head { cursor: grabbing; }
 .moss-think-matrix__phase {
   margin-left: auto;
   font-size: var(--fui-num-sm);
   color: var(--fui-data);
   white-space: nowrap;
+  flex: none;
 }
 .moss-think-matrix__elapsed {
   font-size: var(--fui-num-sm);
   color: var(--fui-text-dim);
   white-space: nowrap;
+  flex: none;
 }
 .moss-think-matrix__canvas {
   display: block;
   width: 100%;
-  height: 108px;
+  height: 124px;
   border: 1px solid var(--fui-line-1);
   border-radius: var(--fui-radius);
   background: var(--fui-void);

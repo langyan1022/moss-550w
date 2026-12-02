@@ -217,6 +217,8 @@ const stageOpsHud = createStageOpsHudController({
 
 const stageThinkMatrix = createStageThinkMatrix({
   containerEl: document.getElementById('stage-think-matrix'),
+  layerEl: document.getElementById('stage-canvas-wrap'),
+  headEl: document.getElementById('stage-think-head'),
   canvasEl: document.getElementById('stage-think-canvas'),
   phaseEl: document.getElementById('stage-think-phase'),
   elapsedEl: document.getElementById('stage-think-elapsed'),
@@ -279,14 +281,25 @@ const api = createMossApi({
     if (tagTurnCodeEl) tagTurnCodeEl.textContent = String(lastTurnCount).padStart(2, '0');
 
     dialogue.renderState(state);
-    stageOpsHud.update(state.live_ops || null);
     const activeThink = [...(state.turns || [])].reverse().find((tr) => tr?.status === 'thinking');
     const ts = activeThink?.thinking_stage;
-    const thinkPayload = state.live_ops?.thinking || (activeThink ? {
+    const rawThink = state.live_ops?.thinking || (activeThink ? {
       turn_id: activeThink.id, phase: ts?.phase || 'perceive', started_at: ts?.started_at || activeThink.created_at,
       route: ts?.route || '', model: ts?.model || currentModelName, active_tools: ts?.active_tools || [],
       memory_hits: ts?.memory_hits || 0, detail: ts?.detail || '',
     } : null);
+    const liveTools = Array.isArray(state.live_ops?.active_tools) ? state.live_ops.active_tools : [];
+    let thinkPayload = rawThink;
+    if (rawThink && liveTools.length) {
+      const seen = new Set(liveTools.map((x) => (typeof x === 'string' ? x : (x?.name || x?.label || ''))).filter(Boolean));
+      const extra = (Array.isArray(rawThink.active_tools) ? rawThink.active_tools : []).filter((x) => {
+        const k = typeof x === 'string' ? x : (x?.name || x?.label || '');
+        return k && !seen.has(k);
+      });
+      thinkPayload = { ...rawThink, active_tools: [...liveTools, ...extra] };
+    }
+    stageOpsHud.setThinkingActive?.(Boolean(thinkPayload));
+    stageOpsHud.update(state.live_ops || null);
     stageThinkMatrix.update(thinkPayload);
     stage.updateLiveOps(state.live_ops || null);
     mcpElicitations.render(state.mcp_elicitations || [], state.mcp_tasks || []);

@@ -185,7 +185,7 @@ export function createAppShortcuts({
       onToggleDrawer: () => getCommsDrawer?.()?.toggle?.(),
       onToggleDetach: () => getCommsDrawer?.()?.toggleDetach?.(),
       onToggleZen: () => toggleZenMode(),
-      onResetLayout: () => { getRailLayout?.()?.reset?.(); getCommsDrawer?.()?.resetLayout?.(); hudPopups?.resetPositions?.(); },
+      onResetLayout: () => { getRailLayout?.()?.reset?.(); getCommsDrawer?.()?.resetLayout?.(); hudPopups?.resetPositions?.(); stageThinkMatrix?.resetPosition?.(); },
       onToggleMute: () => voiceCoord?.toggleMeetingMute?.(),
       onToggleVoiceLive: () => { void voiceCoord?.toggleRealtimeLive?.(); },
       onSelectVoiceBackend: (mode) => { void voiceCoord?.selectVoiceBackend?.(mode); },

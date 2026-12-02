@@ -487,16 +487,15 @@
             <!-- v8.3 Live Neural Telemetry & Concurrent Delegation Radar Overlay (hidden while idle) -->
             <aside class="moss-stage-ops" id="stage-ops-hud" role="status" aria-live="polite" aria-label="实时神经遥测中枢" data-i18n-label="stage_ops.label" hidden></aside>
 
-            <!-- v9.5 550W Quantum Thinking Matrix HUD (hidden while idle) -->
+            <!-- v10.2 Unified Draggable 550W Quantum Thinking Matrix HUD (hidden while idle) -->
             <aside class="moss-think-matrix" id="stage-think-matrix" role="status" aria-live="polite" aria-label="量子思维矩阵" data-i18n-label="think.title" hidden>
-              <header class="moss-think-matrix__head">
+              <header class="moss-think-matrix__head" id="stage-think-head" data-i18n-title="hud.drag_hint">
                 <span class="fui-badge fui-badge--solid" data-state="data">550W · THINK</span>
-                <span class="moss-think-matrix__title" data-i18n="think.title">量子思维矩阵</span>
                 <span class="moss-think-matrix__phase fui-num" id="stage-think-phase">01 PERCEIVE</span>
                 <time class="moss-think-matrix__elapsed fui-num" id="stage-think-elapsed">0.0s</time>
                 <button class="moss-hud-ctrl" id="stage-think-close" type="button" aria-label="关闭思维矩阵" data-i18n-label="think.close">×</button>
               </header>
-              <canvas class="moss-think-matrix__canvas" id="stage-think-canvas" width="320" height="108" aria-hidden="true"></canvas>
+              <canvas class="moss-think-matrix__canvas" id="stage-think-canvas" width="336" height="124" aria-hidden="true"></canvas>
               <p class="moss-think-matrix__meta fui-num" id="stage-think-meta"></p>
             </aside>
 

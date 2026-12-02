@@ -125,10 +125,12 @@ export function createHudPopupsController({
 
   /* ── Sync MOSS-Avoiding Stage Offset ── */
   function syncDockGeometry() {
+    const mediaOpen = [...openKeys].some((key) => registry.get(key)?.type === 'media');
     if (layerEl) {
       layerEl.dataset.hudCount = String(openKeys.size);
-      layerEl.toggleAttribute('data-hud-media', [...openKeys].some((key) => registry.get(key)?.type === 'media'));
+      layerEl.toggleAttribute('data-hud-media', mediaOpen);
     }
+    stage?.setMediaCardVisible?.(mediaOpen);
     if (!stageWrapEl) return;
     if (!openKeys.size) {
       delete stageWrapEl.dataset.hudDock;
@@ -136,6 +138,7 @@ export function createHudPopupsController({
       stageWrapEl.dataset.hudDock = expandedKey ? 'expand' : dockSide;
     }
   }
+  stage?.setMediaCardVisible?.(false);
 
   const mediaView = createMediaPlayerView({
     stage,
@@ -477,7 +480,10 @@ export function createHudPopupsController({
 
   /* ── Render Active MOSS-Avoiding Floating HUD Card ── */
   function renderOpenCards({ autoplayKey = null, refreshKey = null, refreshInfo = false } = {}) {
-    if (!layerEl) return;
+    if (!layerEl) {
+      stage?.setMediaCardVisible?.(false);
+      return;
+    }
     for (const [key, mounted] of mountedCards) {
       const card = registry.get(key);
       if (openKeys.has(key) && key !== autoplayKey && key !== refreshKey &&

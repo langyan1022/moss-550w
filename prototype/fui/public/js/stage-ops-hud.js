@@ -166,6 +166,7 @@ export function createStageOpsHudController({
 } = {}) {
   let latestOps = null;
   let latestVox = null;
+  let thinkingActive = false;
   let lastSig = '';
   const cancellingIds = new Set();
 
@@ -174,12 +175,13 @@ export function createStageOpsHudController({
     const ops = normalizeLiveOps(latestOps);
     const vox = normalizeVoiceTelemetry(latestVox);
     const hasTools = ops.active_tools.length > 0;
+    const showTools = hasTools && !thinkingActive;
     const hasDelegations = ops.active_delegations.length > 0;
     const hasFailover = Boolean(ops.failover);
     const hasVox = Boolean(vox.active);
-    const active = hasTools || hasDelegations || hasFailover || hasVox;
+    const active = showTools || hasDelegations || hasFailover || hasVox;
 
-    const sig = active ? `${getLocale()}|${JSON.stringify(ops)}|${JSON.stringify(vox)}` : 'idle';
+    const sig = active ? `${getLocale()}|${thinkingActive ? 1 : 0}|${JSON.stringify(ops)}|${JSON.stringify(vox)}` : 'idle';
     if (!force && sig === lastSig) return;
     lastSig = sig;
 
@@ -196,8 +198,8 @@ export function createStageOpsHudController({
       if (!activeTurnIds.has(id)) cancellingIds.delete(id);
     }
 
-    const hasError = ops.active_tools.some((item) => item.status === 'error');
-    const hasRunning = ops.active_tools.some((item) => item.status === 'running');
+    const hasError = showTools && ops.active_tools.some((item) => item.status === 'error');
+    const hasRunning = showTools && ops.active_tools.some((item) => item.status === 'running');
     containerEl.dataset.state = hasError
       ? 'crit'
       : (hasFailover || hasRunning || vox.bargeIn || vox.paused ? 'warn' : (hasVox && (vox.live || vox.speaking) ? 'ok' : 'data'));
@@ -311,7 +313,7 @@ export function createStageOpsHudController({
     }
 
     // 2. Live Tool Pipeline Capsules
-    if (hasTools) {
+    if (showTools) {
       const row = document.createElement('div');
       row.className = 'moss-ops-row moss-ops-tools';
       const kicker = document.createElement('span');
@@ -405,8 +407,16 @@ export function createStageOpsHudController({
     containerEl.hidden = false;
   }
 
-  function update(liveOps) {
+  function update(liveOps, opts) {
     latestOps = liveOps && typeof liveOps === 'object' ? liveOps : null;
+    if (opts && typeof opts.thinkingActive === 'boolean') thinkingActive = opts.thinkingActive;
+    render(false);
+  }
+
+  function setThinkingActive(active) {
+    const next = Boolean(active);
+    if (next === thinkingActive) return;
+    thinkingActive = next;
     render(false);
   }
 
@@ -421,6 +431,7 @@ export function createStageOpsHudController({
 
   return {
     update,
+    setThinkingActive,
     setVoiceTelemetry,
     refreshI18n,
   };
