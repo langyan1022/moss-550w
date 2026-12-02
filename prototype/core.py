@@ -50,6 +50,7 @@ from sleep_consolidator import SleepConsolidator
 from soul_memory import SoulEngine
 from recurring_tasks import RecurringTaskStore
 from music_prefs import MusicPrefsStore, parse_sleep_timer_minutes
+from online_bilibili import BilibiliVideoClient
 from online_music import OnlineMusicHub, parse_online_music_request
 from window_question import answer_window, window_excerpt
 from window_image import WindowImageError, answer_image
@@ -186,6 +187,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.routines = RecurringTaskStore(self.db)
         self.music_prefs = MusicPrefsStore(self.db)
         self.online_music = OnlineMusicHub(self.drafts.parent)
+        self.bilibili = BilibiliVideoClient(is_isolated=self.online_music.is_isolated)
         self.mcp_broker = McpElicitationBroker(on_change=self._notify)
         self.mcp_progress = McpProgressRegistry(on_change=self._notify)
         self.webpush = WebPushService(self.db, db_lock=self._db_lock)
@@ -1623,10 +1625,11 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
                 await asyncio.gather(slot.job, return_exceptions=True)
         for client in self.clients.values():
             await client.close()
-        try:
-            await self.online_music.close()
-        except Exception:
-            pass
+        for svc in (self.online_music, self.bilibili):
+            try:
+                await svc.close()
+            except Exception:
+                pass
         for t in (*list(getattr(self.iot, "_webhook_tasks", ())), *list(getattr(self, "_push_tasks", ()))):
             await _cancel_task(t)
         self.db.close()

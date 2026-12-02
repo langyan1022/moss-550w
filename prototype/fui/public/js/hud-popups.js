@@ -181,7 +181,11 @@ export function createHudPopupsController({
     if (!card || card.local) return false;
     if (card.type === 'context') return false;
     if (card.turn?.status === 'pending' || card.turn?.status === 'thinking' || card.turn?.status === 'saving') return false;
-    if (card.type === 'media' && (card.pendingQuery || isMediaActive())) return false;
+    if (card.type === 'media') {
+      const m = card.customMedia || card.turn?.media;
+      const isBili = Boolean(card.biliSearchOpen || m?.provider === 'bilibili' || m?.selected?.embed_kind === 'bilibili' || m?.selected?.provider === 'bilibili');
+      if (card.pendingQuery || isMediaActive() || isBili) return false;
+    }
     return true;
   }
 
@@ -308,6 +312,11 @@ export function createHudPopupsController({
         if (prev?.customMedia && prev.turn?.media?.selected?.media_id === turn.media?.selected?.media_id) {
           c.customMedia = prev.customMedia;
         }
+        if (prev) {
+          if (prev.biliDanmaku !== undefined) c.biliDanmaku = prev.biliDanmaku;
+          if (prev.biliHd !== undefined) c.biliHd = prev.biliHd;
+          if (prev.biliSearchOpen !== undefined) c.biliSearchOpen = prev.biliSearchOpen;
+        }
         seenKeys.add(c.key);
         registry.set(c.key, c);
       }
@@ -417,6 +426,31 @@ export function createHudPopupsController({
 
   function openDossier(dossierId) {
     registerCard(buildDossierCard(dossierId), { open: true });
+  }
+
+  function openBilibiliSearch(initialQuery = '') {
+    const query = String(initialQuery || '').trim();
+    const key = 'media:bilibili-search';
+    const existing = registry.get(key);
+    const card = existing && !query
+      ? Object.assign(existing, { biliSearchOpen: true })
+      : {
+        key,
+        type: 'media',
+        code: 'VID-02',
+        state: 'data',
+        local: true,
+        biliSearchOpen: true,
+        customMedia: {
+          title: query || t('hud.bili_title'),
+          query,
+          items: [],
+          selected: null,
+          provider: 'bilibili',
+        },
+        chipLabel: () => t('hud.bili_title'),
+      };
+    registerCard(card, { open: true, refresh: true });
   }
 
   function closeActive(key = activeKey) {
@@ -548,6 +582,7 @@ export function createHudPopupsController({
     const el = document.createElement('article');
     el.className = 'moss-hud-card fui-bracket';
     el.dataset.hudType = card.type;
+    el.dataset.hudCode = card.code || '';
     el.dataset.state = card.state || 'data';
 
     const head = document.createElement('header');
@@ -699,6 +734,7 @@ export function createHudPopupsController({
     openCurrentForecast,
     openByType,
     openDossier,
+    openBilibiliSearch,
     openLocalFile,
     closeActive,
     isAutoPopEnabled: () => autoPop,

@@ -199,6 +199,7 @@ export function createAppShortcuts({
       onSendPrompt: (prompt) => { getCommsDrawer?.()?.open?.(); void dialogue?.fillComposer?.(prompt, { submit: true }); },
       onSetSleepTimer: (minutes) => { setModeArmedSleep?.(false); hudPopups?.setSleepTimer?.(minutes); },
       onOpenBrain: () => els.brainStripBtn?.click?.(),
+      onOpenBilibiliSearch: () => hudPopups?.openBilibiliSearch?.(),
     };
   }
 

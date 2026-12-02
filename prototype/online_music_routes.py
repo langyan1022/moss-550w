@@ -277,11 +277,32 @@ def install_online_music_routes(app, moss):
                 return resp
             raise web.HTTPBadGateway(text=f"在线音频流连接中断：{type(exc).__name__}") from None
 
+    async def bilibili_video_search(request):
+        if moss.online_music.is_isolated():
+            return web.json_response({"error": "当前处于离线隔离模式，B站视频检索已禁用。"}, status=503, headers={"Cache-Control": "no-store"})
+        q = str(request.query.get("q") or "").strip()
+        if not q or len(q) > 120:
+            return web.json_response({"error": "参数 q 必填且长度须在 1 到 120 字符之间。"}, status=400, headers={"Cache-Control": "no-store"})
+        try:
+            limit = max(1, min(12, int(request.query.get("limit") or 6)))
+        except ValueError:
+            limit = 6
+        try:
+            res = await moss.bilibili.search_videos(q, limit=limit)
+            return web.json_response(res, headers={"Cache-Control": "no-store"})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400, headers={"Cache-Control": "no-store"})
+        except RuntimeError as exc:
+            return web.json_response({"error": str(exc)}, status=503, headers={"Cache-Control": "no-store"})
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            return web.json_response({"error": f"B站视频检索失败：{type(exc).__name__}"}, status=502, headers={"Cache-Control": "no-store"})
+
     app.add_routes([
         web.get("/api/music/prefs", music_prefs_handler),
         web.post("/api/music/prefs", music_prefs_handler),
         web.get("/api/online-music/browse", online_music_browse),
         web.post("/api/online-music/scrobble", online_music_scrobble),
+        web.get("/api/video/bilibili/search", bilibili_video_search),
         web.get(r"/api/media/online-cover/{media_id:[A-Za-z0-9_-]{1,64}}", online_media_cover),
         web.get(r"/api/media/online-stream/{media_id:[A-Za-z0-9_-]{1,64}}", online_media_stream),
         web.get(r"/api/media/{media_id:[A-Za-z0-9_-]{1,64}}/lyrics", media_lyrics),

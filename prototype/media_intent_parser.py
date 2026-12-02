@@ -492,6 +492,50 @@ def context_summary(text, context, focused=True):
             + json.dumps(state, ensure_ascii=False, separators=(",", ":")))
 
 
+BILI_URL_RE = re.compile(r"(?i:https?://(?:www\.|m\.)?bilibili\.com/video/)(BV[0-9A-Za-z]{10})(?:[^\s<>]*)")
+BILI_BVID_RE = re.compile(r"(?<![0-9A-Za-z])(BV[0-9A-Za-z]{10})(?![0-9A-Za-z])")
+BILI_SITE_RE = re.compile(
+    r"(?:(?:去|在|到|从)\s*)?(?:(?<![A-Za-z])[Bb]站|哔哩哔哩|(?<![A-Za-z])bilibili(?![A-Za-z]))(?:上|里(?:面)?|中)?(?:的)?",
+    re.IGNORECASE,
+)
+BILI_VERB_RE = re.compile(r"(?:搜(?:索|一下)?|找(?:一下|找)?|查(?:找|一下)?|看(?:一下|看)?|放(?:一下)?|播(?:放|一下)?|打开|来(?:一?个)?)")
+BILI_SEARCH_ONLY_RE = re.compile(r"只(?:搜(?:索)?|查(?:找)?|找|看(?:看)?|列(?:出)?)")
+
+
+def parse_bilibili_request(text: str) -> dict | None:
+    raw = unicodedata.normalize("NFKC", str(text or "")).strip()
+    if not raw or len(raw) > 240:
+        return None
+    if url_m := BILI_URL_RE.search(raw):
+        rest = (raw[:url_m.start()] + " " + raw[url_m.end():]).strip()
+        if NEGATION.search(rest) or QUESTION.search(rest):
+            return None
+        return {"action": "bilibili_video", "bvid": url_m.group(1), "kind": "video", "online": True, "online_only": True, "play": True}
+    if bvid_m := BILI_BVID_RE.search(raw):
+        rest = (raw[:bvid_m.start()] + " " + raw[bvid_m.end():]).strip().rstrip("。！!").strip()
+        if NEGATION.search(rest) or QUESTION.search(rest):
+            return None
+        if not rest or re.search(r"播(?:放)?|放|看|打开|搜(?:索)?|查(?:找)?|找|视频|b站|哔哩哔哩|bilibili", rest, re.IGNORECASE):
+            return {"action": "bilibili_video", "bvid": bvid_m.group(1), "kind": "video", "online": True, "online_only": True, "play": True}
+    value = raw.rstrip("。！!？?").strip()
+    if NEGATION.search(value) or QUESTION.search(raw):
+        return None
+    if not BILI_SITE_RE.search(value) or not BILI_VERB_RE.search(value):
+        return None
+    search_only = bool(BILI_SEARCH_ONLY_RE.search(value))
+    cleaned = BILI_SITE_RE.sub(" ", value).strip()
+    cleaned = re.sub(r"^(?:(?:请(?:你|您)?|帮我|麻烦(?:你)?|给我|替我|我想|我要|想|要|去|在|到|从|只)\s*)*", "", cleaned)
+    cleaned = re.sub(r"^(?:(?:只)?(?:搜索|检索|查找|搜一下|找一下|查一下|找找|看一下|看看|播放|播一下|放一下|打开|搜|找|查|看|播|放|来)\s*)+", "", cleaned)
+    cleaned = re.sub(r"^(?:(?:一?[个条部段]|个|关于|有关)\s*)*", "", cleaned)
+    cleaned = re.sub(r"(?:[，,\s]*(?:放一下|播一下|播放一下|播放|放|播|看看|看一下|只看看|吧|呗|啊|呀|好了))+$", "", cleaned)
+    cleaned = re.sub(r"(?:相关的?|的)?(?:视频|影片|短视频)$", "", cleaned).strip(" ：:、，,\"' ")
+    if cleaned.startswith("《") and cleaned.endswith("》"):
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned:
+        return None
+    return {"action": "bilibili_search", "query": cleaned, "kind": "video", "online": True, "online_only": True, "play": not search_only}
+
+
 def polite_audio_request(value, *, asked=False):
     polite = POLITE_AUDIO_REQUEST.fullmatch(value)
     if not polite:
@@ -529,6 +573,8 @@ def _classify(text, value, context, focused):
     dialogue = subtitle_query(value)
     if dialogue:
         return {"action": "search_subtitles", "query": dialogue}
+    if bili := parse_bilibili_request(text):
+        return bili
     video_page = re.fullmatch(r"(?:(?:请|帮我)\s*)?(?:打开|播放|观看|我想看)\s*(?:这个)?(?:视频|片源)?\s*(https?://[^\s<>]+)", value)
     if video_page:
         url = video_page[1]
@@ -543,10 +589,13 @@ def _classify(text, value, context, focused):
     if (watch or named_video) and not (QUESTION.search(text) or NEGATION.search(text)):
         return {"action": "watch", "kind": "video", "query": (watch or named_video)[1].strip(" 《》"), "online": False}
     videos = focused and context and any(item.get("kind") == "video" for item in context.get("items", []))
-    if videos and not QUESTION.search(text):
+    if videos and not QUESTION.search(text) and not NEGATION.search(value):
         pick = re.fullmatch(r"(?:请)?(?:播放|打开|看)?\s*第\s*(\d{1,3}|[零一二两三四五六七八九十]{1,3})\s*(?:个|条|部)(?:视频|影片|电影)?", value)
         if pick:
             return {"action": "select", "index": ordinal_number(pick[1]), "play": True, "mode": "track"}
+        step = re.fullmatch(r"(?:请|帮我)?(?:播放|打开|看|切(?:换)?(?:到)?|换(?:成|到)?)?\s*(上|下)\s*一?\s*(?:个|条|部)\s*(?:视频|影片|电影)?", value)
+        if step:
+            return {"action": "select", "offset": -1 if step[1] == "上" else 1, "play": True, "mode": "video"}
     pick = SONG_PICK.fullmatch(value)
     any_song = (re.fullmatch(r"(?:(?:请|那就|帮我|给我|播放|放|来)\s*)*" + ANY_SONG + r"(?:吧|呗|好了)?", value)
                 or pick or SONG_BACKGROUND.fullmatch(value))
@@ -654,10 +703,16 @@ def _classify(text, value, context, focused):
         segment = search[1].strip() if search else segment
         kind = next((kind for name, kind in KINDS.items() if name in segment), None)
         if kind or "媒体" in segment or "多媒体" in segment:
-            segment = re.sub(r"^(?:(?:一下|本地|库里|关于|我的|有没有|与)\s*)+", "", segment)
+            play_tail = kind == "video" and bool(re.search(r"(?:放一下|播一下|播放一下|播放|看看|看一下)$", segment))
+            if play_tail:
+                segment = re.sub(r"(?:放一下|播一下|播放一下|播放|看看|看一下)$", "", segment).strip()
+            segment = re.sub(r"^(?:(?:一下|本地|库里|关于|我的|有没有|与|一?个)\s*)+", "", segment)
             segment = re.sub(r"^(?:多媒体|媒体|" + FILTER + r")\s*[：:、，,]?\s*", "", segment)
             segment = re.sub(r"(?:相关的|相关|的)?(?:多媒体|媒体|" + FILTER + r")$", "", segment)
             segment = segment.strip(" ：:、，,《》「」“”")
             online = bool(re.match(r"^(?:(?:请|麻烦|帮我|替我)\s*)*(?:允许联网|联网)(?:搜索|检索|查找|搜|找)", value)) and not local_only
-            return {"action": "search", "query": segment, "kind": kind, "online": online}
+            out = {"action": "search", "query": segment, "kind": kind, "online": online}
+            if play_tail:
+                out["play"] = True
+            return out
     return None

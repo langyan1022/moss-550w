@@ -372,16 +372,17 @@ class _MossMediaMixin:
                 (index is None or n == index)
                 and item.get("media_id") == media_id
                 and media_id
-                and item.get("kind") == "audio"
+                and item.get("kind") in {"audio", "video"}
                 and item.get("source_kind") == "online"
             ):
+                is_video = item.get("kind") == "video"
                 updated = {
                     **context,
                     "selected": item,
                     "autoplay": True,
-                    "play_mode": "track",
+                    "play_mode": "video" if is_video else "track",
                     "playback": None,
-                    "show_audio": True,
+                    "show_audio": not is_video,
                 }
                 self._update(source, media=updated)
                 return source["id"]
@@ -484,12 +485,65 @@ class _MossMediaMixin:
         }
         return reply, view
 
+    async def _run_bilibili_video(self, intent, context, *, reason="explicit"):
+        """Query Bilibili public video search or BV lookup and return standard VID-02 media view."""
+        action = intent.get("action") or "bilibili_search"
+        bvid = str(intent.get("bvid") or "").strip()
+        query = bvid or str(intent.get("query") or "").strip()
+        empty_view = {
+            "action": action, "kind": "video", "query": query, "items": [], "selected": None,
+            "autoplay": False, "play_mode": None, "playback": None, "show_audio": False,
+            "online": True, "provider": "bilibili", "online_calls": 0,
+            "consulted_sources": [], "unavailable_sources": [],
+        }
+        if self.online_music.is_isolated() or self.bilibili.is_isolated():
+            return "当前处于离线隔离模式，B站视频检索已禁用。", {**empty_view, "unavailable_sources": ["bilibili"]}
+        try:
+            res = await (self.bilibili.lookup_bvid(bvid) if (action == "bilibili_video" or bvid)
+                         else self.bilibili.search_videos(query, limit=6))
+        except RuntimeError as exc:
+            return str(exc), {**empty_view, "unavailable_sources": ["bilibili"]}
+        except Exception as exc:
+            return (
+                f"B站视频检索暂时不可用（{type(exc).__name__}），请稍后重试或检查网络连接。",
+                {**empty_view, "online_calls": 1, "consulted_sources": ["bilibili"], "unavailable_sources": ["bilibili"]},
+            )
+        items = res.get("items") or []
+        if not items:
+            return (
+                "在 B 站暂时没有找到相关视频，请换个关键词试试。",
+                {**empty_view, "online_calls": 1, "consulted_sources": ["bilibili"]},
+            )
+        should_play = bool(intent.get("play", True))
+        top = items[0]
+        if action == "bilibili_video" and len(items) == 1:
+            meta = " · ".join(p for p in (top.get("artist"), top.get("duration_text")) if p)
+            reply = f"已为你打开 B 站视频《{top['title']}》（{meta or top['bvid']}）。"
+        else:
+            lines = []
+            for idx, it in enumerate(items[:6], 1):
+                meta = " · ".join(p for p in (it.get("artist"), it.get("duration_text")) if p)
+                lines.append(f"{idx}. 《{it['title']}》" + (f"（{meta}）" if meta else ""))
+            lead = (
+                f"本地视频库暂无匹配，已在 B 站找到 {len(items)} 个相关视频"
+                if reason == "empty"
+                else f"已在 B 站找到 {len(items)} 个视频"
+            ) + ("，正在加载第 1 个：" if should_play else "：")
+            reply = lead + "\n" + "\n".join(lines)
+        view = {
+            **empty_view, "items": items, "selected": top, "autoplay": should_play,
+            "play_mode": "video", "online_calls": 1, "consulted_sources": ["bilibili"],
+        }
+        return reply, view
+
     async def resolve_media_execution(self, intent, context, turn, *, user_text=""):
-        """Fused local-first + Navidrome + open-catalog online music router (hermetic under test isolation)."""
+        """Fused local-first + Navidrome + open-catalog online music & Bilibili video router."""
         action = intent.get("action")
         turn_owner = (turn or {}).get("owner_code") or (
             self.chat_owner((turn or {}).get("chat_id") or "") or self.DEFAULT_OWNER
         )
+        if action in {"bilibili_video", "bilibili_search"}:
+            return await self._run_bilibili_video(intent, context, reason="explicit")
         if action == "select" and isinstance(context, dict):
             online_items = [it for it in (context.get("items") or []) if it.get("source_kind") == "online"]
             if online_items and len(online_items) == len(context.get("items") or []):
@@ -510,7 +564,7 @@ class _MossMediaMixin:
                     or intent.get("require_different")
                 ):
                     chosen_idx = (cur_idx + 1) % len(online_items)
-                elif len(online_items) == 1 and (
+                elif len(online_items) == 1 and online_items[0].get("kind") == "audio" and (
                     intent.get("change_track") or intent.get("require_different")
                 ) and self.online_music.is_active():
                     more = await self._run_online_music(
@@ -532,17 +586,18 @@ class _MossMediaMixin:
                 else:
                     chosen_idx = cur_idx
                 chosen = online_items[chosen_idx]
+                is_video = chosen.get("kind") == "video"
                 artist_note = f"（{chosen['artist']}）" if chosen.get("artist") else ""
                 verb = "已切换到" if should_play else "已选中"
-                prefix = "在线电台" if chosen.get("live") else f"第 {chosen_idx + 1} 首"
+                prefix = f"第 {chosen_idx + 1} 个视频" if is_video else ("在线电台" if chosen.get("live") else f"第 {chosen_idx + 1} 首")
                 reply = f"{verb}{prefix}《{chosen['title']}》{artist_note}。"
                 return reply, {
                     **context,
                     "selected": chosen,
                     "autoplay": should_play,
-                    "play_mode": "track" if should_play else None,
+                    "play_mode": "video" if is_video else ("track" if should_play else None),
                     "playback": None,
-                    "show_audio": True,
+                    "show_audio": not is_video,
                     "online": True,
                 }
 
@@ -630,6 +685,17 @@ class _MossMediaMixin:
                 )
                 if online_res is not None:
                     return online_res
+        if (
+            not local_only
+            and action in {"watch", "search"}
+            and intent.get("kind") == "video"
+            and not (view.get("items") or [])
+            and not self.online_music.is_isolated()
+            and str(intent.get("query") or "").strip()
+        ):
+            bili_res = await self._run_bilibili_video(intent, context, reason="empty")
+            if bili_res[1].get("items"):
+                return bili_res
         return reply, view
 
     def finish_transport(self, report, *, owner_code=None):

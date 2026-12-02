@@ -5,6 +5,7 @@ import { createOrbit, pushEnvelope, toBands } from '../../vendor/fui-audio.js';
 import { t } from '../i18n.js';
 import { safeUuid } from '../safe-web.js';
 import { bindScrubRail, drawMediaPlayerViz, findLrcLine, formatMmSs, parseLrc } from './media-lrc-and-viz.js';
+import { isTrustedBilibiliEmbed, mountBilibiliEmbedDeck } from './media-embed-deck.js';
 import { escapeHtml, safePopupUrl } from './utils.js';
 
 const SLEEP_STEPS = [0, 15, 30, 60];
@@ -543,7 +544,11 @@ export function createMediaPlayerView({
     const items = m.items || [];
     const selected = m.selected || items[0] || null;
     const selIdx = selected ? items.findIndex((x) => x.media_id === selected.media_id) : -1;
-    titleEl.textContent = selected?.title || m.title || t('hud.media_title');
+    const isBili = Boolean(
+      card.biliSearchOpen || m.provider === 'bilibili' || selected?.embed_kind === 'bilibili'
+      || selected?.provider === 'bilibili' || isTrustedBilibiliEmbed(selected?.embed_url),
+    );
+    titleEl.textContent = selected?.title || m.title || t(isBili ? 'hud.bili_title' : 'hud.media_title');
 
     const isSimTrack = Boolean(selected?.simulated || String(selected?.media_id || '').startsWith('sim-media'));
     const kind = selected?.kind || 'audio';
@@ -557,7 +562,33 @@ export function createMediaPlayerView({
 
     const mediaStage = document.createElement('div');
     mediaStage.className = 'moss-hud-media-stage';
-    if (selected && !isSimTrack && mediaSrc) {
+    if (isBili) {
+      if (selected) releasePlayer();
+      mountBilibiliEmbedDeck({
+        card,
+        mediaStage,
+        selected,
+        items,
+        selIdx,
+        m,
+        autoplay: Boolean(autoplay),
+        onSelectQueueItem,
+        onSearchResults: (data) => {
+          card.biliSearchOpen = false;
+          card.customMedia = {
+            ...m,
+            title: data.query || m.title,
+            query: data.query || m.query || '',
+            items: data.items,
+            selected: data.items[0],
+            autoplay: true,
+            online: true,
+            provider: 'bilibili',
+          };
+          onRenderOpenCards?.({ autoplayKey: card.key });
+        },
+      });
+    } else if (selected && !isSimTrack && mediaSrc) {
       mountRealDeck({ card, mediaStage, selected, items, selIdx, m, autoplay, mediaSrc, coverSrc, hasClip, clip, clipStart, clipEnd });
     } else if (selected) {
       mountSimDeck({ mediaStage, selected, items, selIdx, m });
