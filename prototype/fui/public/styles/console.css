@@ -1443,8 +1443,6 @@ body[data-frozen="true"] .moss-audio-channels .fui-voice__wave--none::after {
 /* Turn sequence index & color-coded HUD recall triggers inside chat log */
 .moss-comms-panel .fui-chat__item {
   animation: moss-turn-in var(--fui-dur-fast) var(--fui-ease) both;
-  content-visibility: auto;
-  contain-intrinsic-size: 96px;
 }
 @keyframes moss-turn-in {
   from { opacity: 0; transform: translateX(6px); }

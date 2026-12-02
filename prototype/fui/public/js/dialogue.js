@@ -284,6 +284,7 @@ export function createDialogueController({
   let lastTrackedTurnId = null;
   let lastTrackedStatus = '';
   let lastTrackedReplyLen = 0;
+  let pendingScrollToBottom = false;
 
   function atBottom() {
     if (!logEl) return true;
@@ -292,8 +293,20 @@ export function createDialogueController({
 
   function scrollLogToBottom() {
     if (!logEl) return;
+    if (logEl.clientHeight === 0) { pendingScrollToBottom = true; return; }
+    pendingScrollToBottom = false;
     logEl.scrollTop = logEl.scrollHeight;
-    requestAnimationFrame(() => { if (logEl) logEl.scrollTop = logEl.scrollHeight; }); // fui-lint-ignore: R15 one-shot post-layout scroll to bottom on new message
+    requestAnimationFrame(() => {
+      if (!logEl) return;
+      logEl.scrollTop = logEl.scrollHeight;
+      logEl.lastElementChild?.scrollIntoView?.({ block: 'end' });
+    }); // fui-lint-ignore: R15 one-shot post-layout scroll to bottom on new message
+  }
+
+  if (logEl && typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (pendingScrollToBottom && logEl.clientHeight > 0) scrollLogToBottom();
+    }).observe(logEl);
   }
 
   function resizeInput() {

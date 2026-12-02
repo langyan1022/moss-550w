@@ -31,7 +31,11 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
+        // Windows 11 blocks SetForegroundWindow from background processes;
+        // brief topmost toggle guarantees raising the window on double-click / tray / hotkey.
+        let _ = window.set_always_on_top(true);
         let _ = window.set_focus();
+        let _ = window.set_always_on_top(false);
     }
 }
 
@@ -169,6 +173,7 @@ pub fn run() {
                 let _ = startup_handle.emit("moss-backend-status", status);
             });
 
+            show_main_window(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

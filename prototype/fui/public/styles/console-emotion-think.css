@@ -617,8 +617,13 @@
   background: var(--fui-crit-fill);
   color: var(--fui-text-hi);
 }
+body[data-desktop-shell="tauri"] .moss-strip { gap: var(--fui-space-1); }
+body[data-desktop-shell="tauri"] .moss-strip__group { gap: var(--fui-space-1); }
 body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region] { cursor: grab; }
 body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region]:active { cursor: grabbing; }
+@media (max-width: 1560px) {
+  body[data-desktop-shell="tauri"] .moss-win-badge { display: none; }
+}
 
 /* ── 5. v9.7 Brain Emotion Arc Canvas & 3D Stage Family Resonance Accents ── */
 .moss-emotion-arc {
