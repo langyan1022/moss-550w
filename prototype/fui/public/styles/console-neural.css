@@ -368,7 +368,7 @@ button.moss-lex-cell:hover {
 .moss-stage-ops {
   position: absolute;
   left: 50%;
-  bottom: 64px;
+  bottom: 128px;
   transform: translateX(-50%);
   z-index: 6;
   width: max-content;
@@ -1224,7 +1224,7 @@ body[data-zen="true"] .moss-tagstrip-bottom {
 @media (max-width: 820px) {
   .moss-stage-ops {
     max-width: calc(100% - 28px);
-    bottom: 58px;
+    bottom: 120px;
   }
   .moss-stage-zen-bar {
     max-width: calc(100% - 16px);

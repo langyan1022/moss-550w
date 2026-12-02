@@ -138,13 +138,14 @@ async def _h_list_capabilities(ctx: BrainTurnContext, args: dict) -> str:
     moss = ctx.moss
     if not ctx.is_host_owner:
         base_caps = (
-            "可以播放开放曲库、中文与国际音乐电台以及公共曲库媒体、实时联网搜索公开资讯、读指定公网网页、"
+            "可以播放开放曲库、中文与国际音乐电台、公共曲库媒体，以及 B站视频检索与 VID-02 站内播放（支持电影解说、纪录片、科普与 BV 链接）、"
+            "实时联网搜索公开资讯、读指定公网网页、"
             "查时间、区县天气与日历换算、精确数学计算、管理你自己的长期个人记忆，以及生成交互式 FUI 计算器/对比看板组件。"
             "当前为 C 级普通操作员权限，主机管理员便签、提醒、本机日程、本机文件、智能家居与系统控制已按安全隔离规则禁用。"
         )
     else:
         base_caps = (
-            "可以播放本机或 NAS 的音乐和视频，以及在线开源曲库（Audius、Internet Archive）、中文与国际音乐电台及私有 Navidrome 曲库、查看曲库分类和歌手、实时联网搜索公开资讯、查时间、区县天气，设置、查询或取消提醒与本机日程。"
+            "可以播放本机或 NAS 的音乐和视频、在线开源曲库（Audius、Internet Archive）、中文与国际音乐电台、私有 Navidrome 曲库，以及 B站视频检索与 VID-02 站内播放（支持电影解说、纪录片、科普与 BV 分P选集）、查看曲库分类和歌手、实时联网搜索公开资讯、查时间、区县天气，设置、查询或取消提醒与本机日程。"
             "也可以打开应用和网页、用浏览器搜索、调整系统音量和静音状态、查看硬件遥测与目录、预览文件分类、读写便签、保存草稿和长期记忆。"
             "窗口识别和剪贴板里的文字可以编辑后拟回复。你还可以让我朗诵诗词，用停顿标记控制节奏。"
             "可以查询和控制 Windows 当前系统播放器。"
@@ -169,11 +170,16 @@ async def _h_list_capabilities(ctx: BrainTurnContext, args: dict) -> str:
             )
         else:
             cog_s = f"当前授权身份 {ctx.turn_owner} 独立记忆 {cog.get('memories', 0)} 条（已与管理员数据完全隔离）"
+        bili_isolated = bool(
+            sub.get("online_music_isolated")
+            or (hasattr(moss, "bilibili") and callable(getattr(moss.bilibili, "is_isolated", None)) and moss.bilibili.is_isolated())
+        )
+        bili_s = "已关闭（离线隔离）" if bili_isolated else "B站（bilibili.com，支持检索、分P选集与 VID-02 站内播放）"
         self_line = (
             f"\n当前 550W 自感知状态：主脑模型 {br.get('active_model')}（{br.get('active_provider')}，"
             f"{'在线可用' if br.get('provider_available') else '凭据未就绪'}），"
             f"健康热备 {backups}，记忆后端 {br.get('memory_backend')}，{cog_s}；"
-            f"在线曲库：{om_srcs}；Home Assistant：{sub.get('home_assistant_mode')}；本机状态：{hw_s}。"
+            f"在线曲库：{om_srcs}；在线视频源：{bili_s}；Home Assistant：{sub.get('home_assistant_mode')}；本机状态：{hw_s}。"
         )
         return base_caps + self_line
     except Exception:

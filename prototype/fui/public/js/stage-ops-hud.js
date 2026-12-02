@@ -178,7 +178,7 @@ export function createStageOpsHudController({
     const showTools = hasTools && !thinkingActive;
     const hasDelegations = ops.active_delegations.length > 0;
     const hasFailover = Boolean(ops.failover);
-    const hasVox = Boolean(vox.active);
+    const hasVox = Boolean(vox.live || vox.paused || vox.bargeIn || vox.listening || vox.backchannel || vox.queueCount > 0);
     const active = showTools || hasDelegations || hasFailover || hasVox;
 
     const sig = active ? `${getLocale()}|${thinkingActive ? 1 : 0}|${JSON.stringify(ops)}|${JSON.stringify(vox)}` : 'idle';

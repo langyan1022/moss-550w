@@ -382,6 +382,9 @@ def run_stage_unit():
     results["v105_bili_multip_and_vision"] = run_cmd([sys.executable, "verify_v105_bili_multip_and_vision.py"], label="verify_v105_bili_multip_and_vision.py")
     print(f"  [PASS] verify_v105_bili_multip_and_vision ({results['v105_bili_multip_and_vision']['seconds']}s, {results['v105_bili_multip_and_vision']['tail']})")
 
+    results["v106_brain_bili_and_holo_stage"] = run_cmd([sys.executable, "verify_v106_brain_bili_and_holo_stage.py"], label="verify_v106_brain_bili_and_holo_stage.py")
+    print(f"  [PASS] verify_v106_brain_bili_and_holo_stage ({results['v106_brain_bili_and_holo_stage']['seconds']}s, {results['v106_brain_bili_and_holo_stage']['tail']})")
+
     results["duplex_policy"] = run_cmd(["node", "fui/scripts/verify-duplex-policy.cjs"], label="verify-duplex-policy.cjs")
     print(f"  [PASS] verify-duplex-policy ({results['duplex_policy']['seconds']}s, {results['duplex_policy']['tail']})")
     return results

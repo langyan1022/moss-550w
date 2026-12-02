@@ -1,4 +1,4 @@
-"""Domain-grouped Brain tool dispatchers — re-export facade & 52-tool registry."""
+"""Domain-grouped Brain tool dispatchers — re-export facade & 53-tool registry."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -31,6 +31,7 @@ from brain.handler_iot_media import (
     _h_manage_music_pref,
     _h_mcp_call_tool,
     _h_perform_ui_action,
+    _h_play_bilibili_video,
     _h_play_song,
     _h_set_music_sleep_timer,
 )
@@ -161,6 +162,7 @@ TOOL_HANDLERS: dict[str, Callable[[BrainTurnContext, dict], Any]] = {
     "get_device_status": _h_get_device_status,
     "draft_chat_reply": _h_draft_chat_reply,
     "play_song": _h_play_song,
+    "play_bilibili_video": _h_play_bilibili_video,
 }
 
 __all__ = [
@@ -204,6 +206,7 @@ __all__ = [
     "_h_manage_note",
     "_h_mcp_call_tool",
     "_h_perform_ui_action",
+    "_h_play_bilibili_video",
     "_h_play_song",
     "_h_query_calendar",
     "_h_read_local_file",

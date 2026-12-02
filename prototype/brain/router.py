@@ -11,6 +11,7 @@ from sag_knowledge import embed_text_local
 from brain.registry import (
     ALL_TOOL_SPECS,
     BG_JOB_TOOL,
+    BILIBILI_VIDEO_TOOL,
     BRIEFING_TOOL,
     CALC_DATE_TOOL,
     CALC_MATH_TOOL,
@@ -83,6 +84,11 @@ SONG_TOOL_REQUEST = re.compile(
     re.IGNORECASE,
 )
 MEDIA_CATALOG_TOPIC = re.compile(r"媒体库|多媒体库|曲库|歌库|歌单|歌手|有谁的歌|有什么歌|本地音乐|多少首歌")
+VIDEO_TOOL_TOPIC = re.compile(
+    r"视频|电影|片子|看片|开片|影片|纪录片|解说|动漫|番剧|短片|vlog|b站|哔哩哔哩|bilibili|(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])",
+    re.I,
+)
+_BILI_EXPLICIT_RE = re.compile(r"b站|哔哩哔哩|bilibili|(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])", re.I)
 WEB_SEARCH_TOPIC = re.compile(
     r"联网|在线(?:搜|查)|网上(?:搜|查)|搜(?:索|一下|一搜)|查(?:一下|一查).{0,18}(?:新闻|资讯|价格|金价|股价|汇率|比分|攻略|最新|资料|百科|官网)|"
     r"最新(?:消息|新闻|动态|价格|版本|发布|进展)|今天.{0,10}(?:新闻|热搜|金价|股价|油价|大事)|"
@@ -198,7 +204,7 @@ def has_any_tool_topic(colloquial_text: str, weather_text: str, text: str, earli
             WORLD_CLOCK_TOPIC, MEMORY_TOPIC, CAPABILITY_QUERY, FILE_READ_TOPIC, MATH_TOPIC, NOTE_TOPIC, SAG_TOPIC,
             BRIEFING_TOPIC, DREAM_TOPIC, BG_JOB_TOPIC, FUI_WIDGET_TOPIC, SKILL_TOPIC, ROUTINE_TOPIC,
             TIMER_TOPIC, MUSIC_PREF_TOPIC, HA_TOPIC, HW_MOSS_TOPIC, MCP_TOPIC, DESKTOP_UI_TOPIC, DEVICE_TOPIC, SONG_TOOL_REQUEST,
-            MEDIA_CATALOG_TOPIC, CORRECTION_SIGNAL, EXPLICIT_TEACH_SIGNAL, SELF_ITERATE_QUERY,
+            MEDIA_CATALOG_TOPIC, VIDEO_TOOL_TOPIC, CORRECTION_SIGNAL, EXPLICIT_TEACH_SIGNAL, SELF_ITERATE_QUERY,
         )
     ):
         return True
@@ -226,6 +232,10 @@ def _add_shared_packs(
         NEGATION.search(text) and not song_requested
     ):
         bag.extend([SONG, MUSIC_PREF_TOOL, SLEEP_TIMER_TOOL])
+    if (VIDEO_TOOL_TOPIC.search(text) or "play_bilibili_video" in earlier_tools) and not (
+        NEGATION.search(text) and not _BILI_EXPLICIT_RE.search(text)
+    ):
+        bag.append(BILIBILI_VIDEO_TOOL)
     if (MEDIA_CATALOG_TOPIC.search(text) and not conceptual_music) or "list_media_catalog" in earlier_tools:
         bag.append(CATALOG)
     if NEWS_TOPIC.search(text) or "get_news_headlines" in earlier_tools:

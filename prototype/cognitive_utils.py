@@ -64,6 +64,7 @@ TOOL_DISPLAY_NAMES: dict[str, str] = {
     "list_recurring_tasks": "查看周期任务",
     "delete_recurring_task": "删除周期任务",
     "play_song": "媒体播放",
+    "play_bilibili_video": "B站视频检索播放",
     "list_media_catalog": "媒体目录",
     "manage_music_pref": "音乐偏好管理",
     "set_music_sleep_timer": "音乐定时停播",

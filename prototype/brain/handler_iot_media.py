@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from brain.math_date_tools import _safe_int
 from media_chat import CALM_EXCLUDE_KEYWORDS, CALM_PREFER_KEYWORDS, MOOD_CATEGORIES, track_key
+from online_bilibili import extract_bvid
 from online_music import parse_online_music_request
 
 if TYPE_CHECKING:
@@ -320,4 +321,50 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
         if not moss.closing:
             moss._update(moss._get(ctx.turn["id"]), media_in_flight=False)
     moss._update(ctx.current_row(), source="media", media=view, media_actions=[intent["action"]])
+    return reply
+
+
+async def _h_play_bilibili_video(ctx: BrainTurnContext, args: dict) -> str:
+    bvid = (
+        extract_bvid(str(args.get("bvid") or ""))
+        or extract_bvid(str(args.get("query") or ""))
+        or extract_bvid(ctx.text)
+    )
+    query = str(args.get("query") or "").strip().strip("《》")[:120]
+    page = max(1, _safe_int(args.get("page"), 1))
+    start_s = max(0, _safe_int(args.get("start_s"), 0))
+    play = args.get("play", True) is not False
+    if bvid:
+        intent = {
+            "action": "bilibili_video",
+            "bvid": bvid,
+            "page": page,
+            "start_s": start_s,
+            "play": play,
+            "kind": "video",
+            "online": True,
+            "online_only": True,
+        }
+    elif query:
+        intent = {
+            "action": "bilibili_search",
+            "query": query,
+            "play": play,
+            "kind": "video",
+            "online": True,
+            "online_only": True,
+        }
+    else:
+        return "请提供想看的 B 站视频关键词或 BV 号。"
+    moss = ctx.moss
+    moss._update(ctx.current_row(), media_in_flight=True)
+    try:
+        reply, view = await moss.resolve_media_execution(
+            intent, moss._media_context(ctx.turn.get("chat_id")), ctx.turn, user_text=ctx.text,
+        )
+    finally:
+        if not moss.closing:
+            moss._update(moss._get(ctx.turn["id"]), media_in_flight=False)
+    if isinstance(view, dict) and view.get("items"):
+        moss._update(ctx.current_row(), source="media", media=view, media_actions=[intent["action"]])
     return reply

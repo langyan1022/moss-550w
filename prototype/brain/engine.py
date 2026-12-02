@@ -638,7 +638,7 @@ async def answer(
         moss._update(current(), conversation_replaceable=True)
     terminal = set()
     if not compound_request:
-        terminal = {"play_song", "draft_chat_reply"}
+        terminal = {"play_song", "play_bilibili_video", "draft_chat_reply"}
         if required is CAPABILITIES:
             terminal.add("list_capabilities")
 
@@ -740,4 +740,8 @@ async def answer(
             moss.rsi.compile_skill_from_trace(text, compiled_tools, getattr(moss, "jobs", None), owner_code=turn_owner)
         except Exception:
             pass
-    return answer_text if ("play_song" in used and bool((row.get("media") or {}).get("items"))) else filter_unverified_media_reply(answer_text, row.get("media"))
+    return (
+        answer_text
+        if (bool({"play_song", "play_bilibili_video"} & set(used)) and bool((row.get("media") or {}).get("items") or (row.get("media") or {}).get("selected")))
+        else filter_unverified_media_reply(answer_text, row.get("media"))
+    )

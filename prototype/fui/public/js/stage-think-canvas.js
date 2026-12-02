@@ -1,6 +1,6 @@
 /**
  * MOSS 550W Quantum Particle Pulse Circuits & Information Stream Canvas Renderer.
- * Pure 2D Canvas module: zero bare DOM queries, crisp 1px Wandering Earth FUI on #010305 void.
+ * Pure 2D Canvas module: zero bare DOM queries, crisp 1px Wandering Earth FUI on transparent holo-layer.
  */
 
 export const THINK_STAGES = [
@@ -13,11 +13,11 @@ export const THINK_STAGES = [
 ];
 
 const PAL = {
-  bg: '#010305', grid: 'rgba(92, 230, 255, 0.065)', tick: 'rgba(92, 230, 255, 0.16)',
-  sCyan: 'rgba(92, 230, 255, 0.24)', sGreen: 'rgba(82, 229, 140, 0.22)', sDim: 'rgba(92, 230, 255, 0.16)',
-  bDone: 'rgba(82, 229, 140, 0.32)', bAct: 'rgba(255, 180, 68, 0.36)', bIdle: 'rgba(36, 73, 91, 0.55)',
+  nodeBg: 'rgba(1, 3, 5, 0.72)', tick: 'rgba(92, 230, 255, 0.16)',
+  sCyan: 'rgba(92, 230, 255, 0.28)', sGreen: 'rgba(82, 229, 140, 0.24)', sDim: 'rgba(92, 230, 255, 0.2)',
+  bDone: 'rgba(82, 229, 140, 0.34)', bAct: 'rgba(255, 180, 68, 0.4)', bIdle: 'rgba(36, 73, 91, 0.55)',
   rail: '#173240', dim: '#24495b', textDim: '#7fa1b2', hi: '#dfeaf0',
-  cyan: '#5ce6ff', amber: '#ffb444', green: '#52e58c', crit: '#ff5c4d', labelBg: 'rgba(1, 3, 5, 0.82)',
+  cyan: '#5ce6ff', amber: '#ffb444', green: '#52e58c', crit: '#ff5c4d', labelBg: 'rgba(1, 3, 5, 0.72)',
 };
 const HEX_FRAMES = ['0x5F', '::PKT', '0xA4', '1011·01', '0x7E', 'Q-BUS'];
 
@@ -76,15 +76,12 @@ function drawReticle(ctx, x, y, r, angle, color, dash) {
 }
 
 function drawSubstrate(ctx, w, h, stage, state, frozen, reduced) {
-  ctx.fillStyle = PAL.bg; ctx.fillRect(0, 0, w, h);
-  ctx.strokeStyle = PAL.grid; ctx.lineWidth = 1;
-  for (let gx = 16; gx < w; gx += 24) { ctx.beginPath(); ctx.moveTo(gx + 0.5, 15); ctx.lineTo(gx + 0.5, h - 14); ctx.stroke(); }
-  for (let gy = 26; gy < h - 16; gy += 22) { ctx.beginPath(); ctx.moveTo(6, gy + 0.5); ctx.lineTo(w - 6, gy + 0.5); ctx.stroke(); }
+  ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = PAL.tick;
   for (let gx = 16; gx < w; gx += 48) {
     for (let gy = 26; gy < h - 16; gy += 22) { ctx.fillRect(gx - 1, gy, 3, 1); ctx.fillRect(gx, gy - 1, 1, 3); }
   }
-  ctx.strokeStyle = PAL.rail;
+  ctx.strokeStyle = PAL.rail; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(6, 14.5); ctx.lineTo(w - 6, 14.5); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(6, h - 14.5); ctx.lineTo(w - 6, h - 14.5); ctx.stroke();
   ctx.font = '600 8.5px "JetBrains Mono", ui-monospace, monospace';
@@ -158,7 +155,7 @@ function drawCircuits(ctx, nodes, state, sec) {
     ctx.stroke();
     ctx.restore();
     for (const [vx, vy] of [[mx, a.y], [mx, b.y]]) {
-      ctx.fillStyle = PAL.bg; ctx.fillRect(vx - 1.5, vy - 1.5, 3, 3);
+      ctx.fillStyle = PAL.nodeBg; ctx.fillRect(vx - 1.5, vy - 1.5, 3, 3);
       ctx.strokeStyle = done ? tone : PAL.dim; ctx.lineWidth = 1; ctx.strokeRect(vx - 1.5, vy - 1.5, 3, 3);
     }
     if (done) {
@@ -200,7 +197,7 @@ function drawNodes(ctx, nodes, state, sec) {
       drawReticle(ctx, nd.x, nd.y, 11.5, sec * 1.5, state.isError ? PAL.crit : PAL.cyan, [4, 3]);
       drawReticle(ctx, nd.x, nd.y, 15, -sec * 0.95, PAL.amber, [2, 4]);
     }
-    ctx.fillStyle = PAL.bg; ctx.fillRect(nd.x - 5, nd.y - 5, 10, 10);
+    ctx.fillStyle = PAL.nodeBg; ctx.fillRect(nd.x - 5, nd.y - 5, 10, 10);
     ctx.strokeStyle = tone; ctx.lineWidth = active ? 1.5 : 1; ctx.strokeRect(nd.x - 5.5, nd.y - 5.5, 11, 11);
     if (done || active) { ctx.fillStyle = active ? PAL.hi : tone; ctx.fillRect(nd.x - 2, nd.y - 2, 4, 4); }
     const ly = nd.idx % 2 === 0 ? nd.y - 9 : nd.y + 9;
