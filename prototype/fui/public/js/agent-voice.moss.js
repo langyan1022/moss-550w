@@ -5,7 +5,7 @@ import {admitsConversationSpeech, newSpeechInPlayback, normalizeSpoken, speechSt
 
 const ECHO_TAIL_MS = 400;
 const PLAYBACK_CLIP_TAIL = .16;
-const RECOGNITION_PREVIEW_PAUSE = .94;
+const RECOGNITION_PREVIEW_PAUSE = .62;
 const RECOGNITION_PREVIEW_CONTINUATION = .18;
 const MAX_CAPTURE_BLOCKS = 750; // ~30s hard memory cap at 48kHz/1920 (~5.7 MB max)
 const MAX_WS_BUFFERED_BYTES = 262144; // 256 KB backpressure guard
@@ -420,8 +420,8 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     const background = session.kind === "wake";
     if (background || speaking || session.busy || session.probing || !owns(session)) return;
     const timing = session.endpoint?.speechTiming;
-    if (!timing?.lastVoice || session.endpoint.voicedSeconds < .26) return;
-    if (session.endpoint.silenceSeconds < .42 || session.smartTurnInFlight) return;
+    if (!timing?.lastVoice || session.endpoint.voicedSeconds < .22) return;
+    if (session.endpoint.silenceSeconds < .24 || session.smartTurnInFlight) return;
     if (session.smartTurnProbedAt === timing.lastVoice) return;
     session.smartTurnProbedAt = timing.lastVoice;
     session.smartTurnInFlight = true;
@@ -809,7 +809,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
               session.flushingDone = true;
               session.phase = "flushing";
               void new Promise((resolve) => {
-                const timer = setTimeout(resolve, 100);
+                const timer = setTimeout(resolve, 45);
                 session.flush = () => { clearTimeout(timer); resolve(); };
                 try { session.node?.port.postMessage("flush"); } catch { clearTimeout(timer); resolve(); }
               }).then(() => {

@@ -41,6 +41,8 @@ from voice_cache_utils import (
 SPEECH_RATES = {"reply": 1.15, "media": 1.18, "confirm": 1.10, "notice": 1.08,
                 "warm": 1.05, "verse": 0.90, "verse-warm": 0.90}
 SPEECH_STEPS = 12
+SPEECH_STEPS_FAST = 8
+_FAST_STEP_CATEGORIES = frozenset({"reply", "media", "confirm", "notice"})
 LINE_CACHE_LIMIT = 36
 MIC_WARM_SECONDS = 25
 MIC_ACTIVITY_MIN_AVAILABLE = 12 * GIB
@@ -678,8 +680,9 @@ class MossSpeech:
                         cancel = Path(folder) / "request.cancel"
                     cancel_event = asyncio.Event()
                     self._active_cancel_event = cancel_event
+                    render_steps = SPEECH_STEPS_FAST if category in _FAST_STEP_CATEGORIES else SPEECH_STEPS
                     req = {"request_id": uuid4().hex, "cancel_file": str(cancel),
-                           "device": "auto", "steps": SPEECH_STEPS, "room": room_amount > 0, "room_amount": room_amount,
+                           "device": "auto", "steps": render_steps, "room": room_amount > 0, "room_amount": room_amount,
                            "speed": prosody["speed"], "warm_voice": prosody["warm_voice"],
                            "flow_smooth": category not in ("verse", "verse-warm"),
                            **({"emotion": emo_id} if emo_id else {})}

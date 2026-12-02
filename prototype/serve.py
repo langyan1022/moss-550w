@@ -762,7 +762,8 @@ async def run(args):
                           qwen_backend=args.qwen_backend, vulkan_device=args.vulkan_device, allow_cpu=args.allow_cpu,
                           default_mic_warm_mode="activity", default_session_warm="0" if isolated_fui else "1",
                           fui_public=new_frontend,
-                          speech_standby_seconds=0 if isolated_fui else (90 if os.environ.get("MOSS_SPEECH_STANDBY", "1") == "1" else 0),
+                          speech_idle_seconds=420,
+        speech_standby_seconds=0 if isolated_fui else (300 if os.environ.get("MOSS_SPEECH_STANDBY", "1") == "1" else 0),
                           lan_hosts=lan_hosts, tls_port=tls_port)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=1)
         await runner.setup()

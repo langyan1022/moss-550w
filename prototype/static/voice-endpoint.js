@@ -11,7 +11,7 @@ export function voiceEndpoint({silence = 1.55, limit = 25, limitFromVoice = fals
     get speechTiming() { return {elapsed, firstVoice, lastVoice}; },
     setAdaptiveSilence(nextSilence) {
       if (typeof nextSilence === "number" && Number.isFinite(nextSilence)) {
-        adaptiveSilence = Math.max(0.35, Math.min(2.35, nextSilence));
+        adaptiveSilence = Math.max(0.26, Math.min(2.35, nextSilence));
       }
       return adaptiveSilence;
     },

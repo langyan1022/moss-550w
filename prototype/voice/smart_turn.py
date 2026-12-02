@@ -142,12 +142,12 @@ def _get_session():
 def suggest_silence_ms(prob: float, *, threshold: float = DEFAULT_THRESHOLD) -> int:
     """Map Smart-Turn completion probability to an adaptive endpointing silence budget (ms)."""
     if prob >= 0.72:
-        return 380
+        return 280
     if prob >= threshold:
-        return 480
+        return 380
     if prob >= 0.42:
-        return 1200
-    return 2200
+        return 1100
+    return 2000
 
 
 def predict_turn_completion(pcm_or_samples: bytes | bytearray | np.ndarray, *, threshold: float | None = None) -> dict:

@@ -269,11 +269,15 @@ export function createVoicePlayback(deps) {
         await new Promise((resolve, reject) => {
           const freq = new Uint8Array(tts.analyser.frequencyBinCount);
           const time = new Float32Array(tts.analyser.fftSize);
-          const pump = () => {
+          let lastSpeechFrameAt = 0;
+          const pump = (now) => {
             if (!tts.active || tts.source !== src || !tts.analyser) return;
-            tts.analyser.getByteFrequencyData(freq);
-            tts.analyser.getFloatTimeDomainData(time);
-            onSpeechFrame?.({ freq, time, sampleRate: tts.ctx.sampleRate });
+            if (!document.hidden && now - lastSpeechFrameAt >= 42) {
+              lastSpeechFrameAt = now;
+              tts.analyser.getByteFrequencyData(freq);
+              tts.analyser.getFloatTimeDomainData(time);
+              onSpeechFrame?.({ freq, time, sampleRate: tts.ctx.sampleRate });
+            }
             const position = Math.min(timing.seconds, Math.max(0, tts.ctx.currentTime - clock));
             const prevCue = cueIdx;
             while (cueIdx + 1 < cues.length && position >= cues[cueIdx + 1].at) cueIdx++;
@@ -339,7 +343,7 @@ export function createVoicePlayback(deps) {
             ...timing, epoch: myEpoch, statement: isStatementSpeech(fullCaption), position: 0,
             progress: startMeta.progress, cueIndex: startMeta.cueIndex, cueCount: startMeta.cueCount, caption: startMeta.text,
           });
-          pump();
+          pump(performance.now());
         });
         if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
       }

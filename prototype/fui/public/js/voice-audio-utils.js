@@ -371,8 +371,8 @@ export function prefetchSlot(promise) {
 
 export function canBatchSentencePair(parts, playingSeconds) {
   return parts.length === 2 && playingSeconds >= 2.5 &&
-    parts.every((p) => p.spoken.length <= 160) &&
-    parts[0].spoken.length + parts[1].spoken.length <= 240;
+    parts.every((p) => p.spoken.length <= 120) &&
+    parts[0].spoken.length + parts[1].spoken.length <= 160;
 }
 
 export function selectLeadingSpeechCandidate(turn, reading) {
@@ -386,14 +386,14 @@ export function selectLeadingSpeechCandidate(turn, reading) {
   let leading = segments[0];
   let sentenceLead = false;
   if (!closedParagraph && segments.length < 2 && !reading) {
-    // Single-paragraph early sentence pre-synthesis: start OmniVoice as soon as sentence 1 closes (>= 14 chars)
-    // while the LLM is still streaming sentence 2, cutting spoken first-audio wait by ~0.8-1.5s.
+    // Early sentence pre-synthesis: start OmniVoice as soon as sentence 1 closes (>= 8 chars)
+    // while the LLM is still streaming, cutting spoken first-audio wait by ~1.0-2.0s.
     const raw = (turn.partial_reply || '').trim();
-    if (raw.length >= 14 && !raw.includes('\n') && !/^\s*\d+[.、]/u.test(raw)) {
-      const m = raw.match(/^([^。！？!?\n]{12,58}[。！？!?]["”’」』）】》]*)/u);
+    if (raw.length >= 8 && !/^\s*\d+[.、]/u.test(raw)) {
+      const m = raw.match(/^([^。！？!?\n]{6,72}[。！？!?]["”’」』）】》]*)/u);
       if (m) {
         const firstSeg = speechSegments(m[1], category)[0];
-        if (firstSeg && firstSeg.spoken.length >= 12) {
+        if (firstSeg && firstSeg.spoken.length >= 6) {
           leading = firstSeg;
           sentenceLead = true;
         }
@@ -410,13 +410,18 @@ export function resolvePreparedLead(plannedSentences, prepared, {
 }) {
   const sentences = [...plannedSentences];
   let firstSpoken = expressiveText(sentences[0].spoken, expression, emotion);
-  const sameEmotion = !prepared?.emotion && !emotion ? true : prepared?.emotion === emotion;
+  // Pre-synthesis during `thinking` often runs before final emotion classification arrives;
+  // reuse that freshly rendered WAV instead of discarding and re-rendering Sentence 1 from scratch.
+  const sameEmotion = !prepared?.emotion || !emotion || prepared.emotion === emotion;
   const canReusePrepared = !narration && !replaying && !useGreetingCache && prepared?.id && prepared.id === turnId &&
     prepared.category === category && prepared.roomAmount === space && sameEmotion;
-  let lead = canReusePrepared && prepared.first === firstSpoken ? prepared : null;
+  const rawFirst = sentences[0].spoken;
+  let lead = canReusePrepared && (prepared.first === firstSpoken || (!prepared.emotion && prepared.first === rawFirst))
+    ? prepared : null;
+  const matchTarget = firstSpoken.startsWith(prepared?.first || '\0') ? firstSpoken : rawFirst;
   if (!lead && canReusePrepared && prepared.sentenceLead && sentences.length === 1 && !expression &&
-      firstSpoken.startsWith(prepared.first) && firstSpoken.length > prepared.first.length) {
-    const tail = firstSpoken.slice(prepared.first.length).trim();
+      matchTarget.startsWith(prepared.first) && matchTarget.length > prepared.first.length) {
+    const tail = matchTarget.slice(prepared.first.length).trim();
     if (tail.length >= 2) {
       sentences.splice(0, 1,
         { ...sentences[0], spoken: prepared.first, caption: prepared.first },

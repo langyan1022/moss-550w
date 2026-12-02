@@ -237,6 +237,10 @@ export function speechDelivery(turn) {
   }
   if (turn.media?.announcement) return finish({category:"media", text:turn.media.announcement});
   const text = turn.reply || "";
+  if (turn.media?.selected && /\n\s*1\.\s+/u.test(text)) {
+    const lead = text.split(/\n\s*1\.\s+/u)[0].trim().replace(/[：:]\s*$/u, "");
+    if (lead) return finish({category:"media", text:/[。！？!?]$/u.test(lead) ? lead : `${lead}。`});
+  }
   if (turn.status === "replied" && turn.source === "holo" && turn.holo_tools?.length === 1 &&
       turn.holo_tools[0] === "get_time" && standaloneTimeQuestion.test((turn.user || "").trim()))
     return finish({category:"reply", text:clockReading(text, true)});
