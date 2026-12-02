@@ -199,6 +199,8 @@ export function createCmdkPaletteController({
   onOpenDiagnostics,
   onApplyPreset,
   onOpenBilibiliSearch,
+  onScreenVision,
+  onCamVision,
 }) {
   let filtered = [];
   let activeIdx = 0;
@@ -489,6 +491,8 @@ export function createCmdkPaletteController({
         ]),
       { id: 'cmd:music', scope: 'cmd', group: L('快捷指令', 'ACTION'), kw: 'music song play 音乐 放歌 点歌', label: L('先来首歌吧', 'Play Local Music'), run: () => onSendPrompt?.('先来首歌吧') },
       { id: 'cmd:bilibili-search', scope: 'cmd', group: L('快捷指令', 'ACTION'), badgeState: 'data', kw: 'bilibili b站 bv video search 视频 检索 播放 哔哩哔哩 vid-02', label: t('cmd.bilibili_search'), run: () => onOpenBilibiliSearch?.() },
+      { id: 'cmd:screen-vision', scope: 'cmd', group: L('快捷指令', 'ACTION'), badgeState: 'ok', kw: 'screen capture screenshot vision ask moss 识屏 截图 屏幕 识图 看图 alt+s', label: t('cmd.screen_vision'), run: () => onScreenVision?.() },
+      { id: 'cmd:cam-vision', scope: 'cmd', group: L('快捷指令', 'ACTION'), badgeState: 'data', kw: 'camera cam frame vision ask moss 摄像头 镜头 识图 看图 拍照', label: t('cmd.cam_vision'), run: () => onCamVision?.() },
       { id: 'cmd:sleep30', scope: 'cmd', group: L('快捷指令', 'ACTION'), kw: 'sleep timer music 30 睡眠 定时 停歌', label: L('音乐 30 分钟后睡眠停播', 'Set 30m Music Sleep Timer'), run: () => onSetSleepTimer?.(30) },
     );
 

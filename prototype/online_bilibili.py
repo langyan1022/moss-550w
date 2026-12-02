@@ -92,13 +92,14 @@ def normalize_cover_url(raw: str) -> str:
     return parts.geturl()
 
 
-def build_embed_url(bvid: str, *, page: int = 1, autoplay: bool = True, danmaku: bool = False, high_quality: bool = True) -> str:
+def build_embed_url(bvid: str, *, page: int = 1, start_s: int = 0, autoplay: bool = True, danmaku: bool = False, high_quality: bool = True) -> str:
     bid = str(bvid or "").strip()
     if not BVID_RE.fullmatch(bid):
         raise ValueError(f"无效的 Bilibili BV 号: {bvid!r}")
-    p = max(1, _safe_int(page) or 1)
-    query = urlencode({"bvid": bid, "p": p, "autoplay": int(bool(autoplay)), "danmaku": int(bool(danmaku)), "high_quality": int(bool(high_quality)), "as_wide": 1})
-    return f"https://player.bilibili.com/player.html?{query}"
+    params: dict[str, Any] = {"bvid": bid, "p": max(1, _safe_int(page) or 1), "autoplay": int(bool(autoplay)), "danmaku": int(bool(danmaku)), "high_quality": int(bool(high_quality)), "as_wide": 1}
+    if (start := _safe_int(start_s)) > 0:
+        params["t"] = start
+    return f"https://player.bilibili.com/player.html?{urlencode(params)}"
 
 
 def _make_video_item(
@@ -146,8 +147,10 @@ class BilibiliVideoClient:
     SPI_URL = "https://api.bilibili.com/x/frontend/finger/spi"
     SEARCH_URL = "https://api.bilibili.com/x/web-interface/search/type"
     VIEW_URL = "https://api.bilibili.com/x/web-interface/view"
+    PAGELIST_URL = "https://api.bilibili.com/x/player/pagelist"
     COOKIE_TTL_S = 7200.0
     CACHE_TTL_S = 300.0
+    PAGELIST_TTL_S = 600.0
     CACHE_MAX_ENTRIES = 64
 
     def __init__(self, *, is_isolated: Callable[[], bool] | None = None, timeout_s: float = 8.0, session: Any = None) -> None:
@@ -159,6 +162,7 @@ class BilibiliVideoClient:
         self._cookies: dict[str, str] = {}
         self._cookies_at: float = 0.0
         self._cache: OrderedDict[tuple[str, int], tuple[float, list[dict[str, Any]]]] = OrderedDict()
+        self._pagelist_cache: OrderedDict[str, tuple[float, list[dict[str, Any]]]] = OrderedDict()
 
     def is_isolated(self) -> bool:
         if callable(self._is_isolated):
@@ -204,24 +208,65 @@ class BilibiliVideoClient:
             pass
         return dict(self._cookies)
 
-    async def lookup_bvid(self, bvid: str) -> dict[str, Any]:
+    async def _fetch_bili_json(self, url: str, params: dict[str, Any], label: str) -> dict[str, Any]:
+        session = self._get_session()
+        cookies = await self._ensure_cookies(session)
+        async with session.get(url, params=params, headers=self._build_headers(cookies)) as resp:
+            if (status := getattr(resp, "status", 200)) >= 400:
+                raise aiohttp.ClientError(f"Bilibili {label} HTTP {status}")
+            payload = await _read_json(resp)
+        if not isinstance(payload, dict) or payload.get("code") != 0:
+            if isinstance(payload, dict) and payload.get("code") == -412:
+                self._cookies.clear()
+                self._cookies_at = 0.0
+            raise aiohttp.ClientError(f"Bilibili {label} error code={payload.get('code') if isinstance(payload, dict) else 'bad_json'}")
+        return payload
+
+    async def get_pagelist(self, bvid: str) -> dict[str, Any]:
         bid = str(bvid or "").strip()
         if not BVID_RE.fullmatch(bid):
             raise ValueError("无效的 B 站 BV 号。")
         if self.is_isolated():
             raise RuntimeError("当前处于离线隔离模式，B站视频检索已禁用。")
-        item: dict[str, Any] | None = None
+        now_t = monotonic()
+        if cached := self._pagelist_cache.get(bid):
+            ts, cached_pages = cached
+            if (now_t - ts) < self.PAGELIST_TTL_S:
+                self._pagelist_cache.move_to_end(bid)
+                pages_copy = [dict(pg) for pg in cached_pages]
+                return {"ok": True, "bvid": bid, "pages": pages_copy, "count": len(pages_copy), "cached": True}
+            self._pagelist_cache.pop(bid, None)
+        payload = await self._fetch_bili_json(self.PAGELIST_URL, {"bvid": bid}, "pagelist")
+        pages: list[dict[str, Any]] = []
+        for idx, entry in enumerate(payload.get("data") or (), 1):
+            if not isinstance(entry, dict):
+                continue
+            p_num, dur_s = max(1, _safe_int(entry.get("page")) or idx), _safe_int(entry.get("duration"))
+            dim = entry.get("dimension") if isinstance(entry.get("dimension"), dict) else {}
+            pages.append({
+                "page": p_num, "cid": _safe_int(entry.get("cid")), "part": strip_em_tags(entry.get("part") or "") or f"P{p_num}",
+                "duration_s": dur_s, "duration_text": format_duration_text(dur_s),
+                "width": _safe_int(dim.get("width")), "height": _safe_int(dim.get("height")),
+            })
+        self._pagelist_cache[bid] = (now_t, [dict(pg) for pg in pages])
+        while len(self._pagelist_cache) > self.CACHE_MAX_ENTRIES:
+            self._pagelist_cache.popitem(last=False)
+        return {"ok": True, "bvid": bid, "pages": pages, "count": len(pages), "cached": False}
+
+    async def lookup_bvid(self, bvid: str, *, page: int = 1, start_s: int = 0) -> dict[str, Any]:
+        bid = str(bvid or "").strip()
+        if not BVID_RE.fullmatch(bid):
+            raise ValueError("无效的 B 站 BV 号。")
+        if self.is_isolated():
+            raise RuntimeError("当前处于离线隔离模式，B站视频检索已禁用。")
+        p, t0 = max(1, _safe_int(page) or 1), _safe_int(start_s)
         try:
-            session = self._get_session()
-            cookies = await self._ensure_cookies(session)
-            async with session.get(self.VIEW_URL, params={"bvid": bid}, headers=self._build_headers(cookies)) as resp:
-                if getattr(resp, "status", 200) == 200:
-                    payload = await _read_json(resp)
-                    if isinstance(payload, dict) and payload.get("code") == 0 and isinstance(payload.get("data"), dict):
-                        item = normalize_search_item(payload["data"])
+            pages = (await self.get_pagelist(bid)).get("pages") or []
         except Exception:
-            item = None
-        final_item = item or _make_video_item(bid)
+            pages = []
+        cur_pg = next((pg for pg in pages if pg["page"] == p), pages[0] if pages else None)
+        final_item = _make_video_item(bid, title=(cur_pg or {}).get("part") or "", duration_s=(cur_pg or {}).get("duration_s") or 0)
+        final_item.update(page=p, start_s=t0, pages=pages, embed_url=build_embed_url(bid, page=p, start_s=t0))
         return {"ok": True, "provider": "bilibili", "query": bid, "items": [final_item], "count": 1, "cached": False}
 
     async def search_videos(self, query: str, *, limit: int = 6) -> dict[str, Any]:
@@ -232,9 +277,7 @@ class BilibiliVideoClient:
             raise ValueError("请输入 1 至 120 字的视频检索关键词。")
         if bvid := extract_bvid(q):
             return await self.lookup_bvid(bvid)
-        lim = max(1, min(12, int(limit or 6)))
-        cache_key = (q.casefold(), lim)
-        now_t = monotonic()
+        lim, cache_key, now_t = max(1, min(12, int(limit or 6))), (q.casefold(), max(1, min(12, int(limit or 6)))), monotonic()
         if cached := self._cache.get(cache_key):
             ts, cached_items = cached
             if (now_t - ts) < self.CACHE_TTL_S:
@@ -242,19 +285,7 @@ class BilibiliVideoClient:
                 items_copy = [dict(it) for it in cached_items]
                 return {"ok": True, "provider": "bilibili", "query": q, "items": items_copy, "count": len(items_copy), "cached": True}
             self._cache.pop(cache_key, None)
-        session = self._get_session()
-        cookies = await self._ensure_cookies(session)
-        params = {"search_type": "video", "keyword": q, "page": 1}
-        async with session.get(self.SEARCH_URL, params=params, headers=self._build_headers(cookies)) as resp:
-            status = getattr(resp, "status", 200)
-            if status >= 400:
-                raise aiohttp.ClientError(f"Bilibili search HTTP {status}")
-            payload = await _read_json(resp)
-        if not isinstance(payload, dict) or payload.get("code") != 0:
-            if isinstance(payload, dict) and payload.get("code") == -412:
-                self._cookies.clear()
-                self._cookies_at = 0.0
-            raise aiohttp.ClientError(f"Bilibili search error code={payload.get('code') if isinstance(payload, dict) else 'bad_json'}")
+        payload = await self._fetch_bili_json(self.SEARCH_URL, {"search_type": "video", "keyword": q, "page": 1}, "search")
         items, seen = [], set()
         for entry in (payload.get("data") or {}).get("result") or []:
             normalized = normalize_search_item(entry)

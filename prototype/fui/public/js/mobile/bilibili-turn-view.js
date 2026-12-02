@@ -6,6 +6,14 @@ import { buildBilibiliEmbedSrc, isTrustedBilibiliEmbed } from '../hud/media-embe
 import { t } from '../i18n.js';
 
 const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
+const danmakuByTurn = new Map();
+
+function saveTurnDanmaku(key, val) {
+  if (!key) return;
+  if (danmakuByTurn.has(key)) danmakuByTurn.delete(key);
+  danmakuByTurn.set(key, Boolean(val));
+  if (danmakuByTurn.size > 64) danmakuByTurn.delete(danmakuByTurn.keys().next().value);
+}
 
 function resolveBvid(item) {
   if (!item || typeof item !== 'object') return '';
@@ -47,9 +55,11 @@ export function renderMobileBilibiliTurn(turn, { doc = null, onSelectItem } = {}
   let activeBvid = resolveBvid(activeItem);
   if (!activeBvid) return null;
 
-  let danmaku = false;
+  const turnKey = String(turn?.id || '');
+  let danmaku = Boolean(turnKey && danmakuByTurn.get(turnKey));
   let activePage = Number(activeItem?.page || 1);
-  if (!buildBilibiliEmbedSrc(activeBvid, { autoplay: false, danmaku, highQuality: true, page: activePage })) return null;
+  let activeStartS = Number(activeItem?.start_s || 0);
+  if (!buildBilibiliEmbedSrc(activeBvid, { autoplay: false, danmaku, highQuality: true, page: activePage, startS: activeStartS })) return null;
 
   const mk = (tag, props = {}) => Object.assign(d.createElement(tag), props);
   const root = mk('div', { className: 'm-bili' });
@@ -67,32 +77,30 @@ export function renderMobileBilibiliTurn(turn, { doc = null, onSelectItem } = {}
   const meta = mk('span', { className: 'm-bili__meta' });
   const dmBtn = mk('button', { type: 'button', className: 'fui-btn m-bili__btn', textContent: t('hud.bili_danmaku') });
   dmBtn.setAttribute('data-m-bili-danmaku', '');
-  dmBtn.setAttribute('aria-pressed', 'false');
-  const openLink = mk('a', {
-    className: 'fui-btn m-bili__btn', target: '_blank', rel: 'noopener noreferrer', textContent: t('hud.bili_open'),
-  });
+  dmBtn.setAttribute('aria-pressed', String(danmaku));
+  const openLink = mk('a', { className: 'fui-btn m-bili__btn', target: '_blank', rel: 'noopener noreferrer', textContent: t('hud.bili_open') });
   openLink.setAttribute('data-m-bili-open', '');
 
   const syncFrame = () => {
-    const nextSrc = buildBilibiliEmbedSrc(activeBvid, { autoplay: false, danmaku, highQuality: true, page: activePage });
+    const nextSrc = buildBilibiliEmbedSrc(activeBvid, { autoplay: false, danmaku, highQuality: true, page: activePage, startS: activeStartS });
     if (nextSrc) iframe.src = nextSrc;
   };
   const applyActive = (item, bvid) => {
     activeItem = item;
     activeBvid = bvid;
     activePage = Number(item?.page || 1);
+    activeStartS = Number(item?.start_s || 0);
     root.setAttribute('data-bvid', activeBvid);
     root.dataset.bvid = activeBvid;
     iframe.title = item?.title || `Bilibili ${activeBvid}`;
-    const metaText = formatMeta(item, activeBvid);
-    meta.textContent = metaText;
-    meta.title = metaText;
+    meta.textContent = meta.title = formatMeta(item, activeBvid);
     openLink.href = `https://www.bilibili.com/video/${encodeURIComponent(activeBvid)}`;
     syncFrame();
   };
   applyActive(activeItem, activeBvid);
   dmBtn.addEventListener('click', () => {
     danmaku = !danmaku;
+    saveTurnDanmaku(turnKey, danmaku);
     dmBtn.setAttribute('aria-pressed', String(danmaku));
     syncFrame();
   });

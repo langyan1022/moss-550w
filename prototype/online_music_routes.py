@@ -7,6 +7,7 @@ import aiohttp
 from aiohttp import web
 
 from music_prefs import load_lrc_for_media_path
+from online_bilibili import extract_bvid
 from online_music import make_pinned_connector, resolve_public_url
 
 
@@ -297,12 +298,29 @@ def install_online_music_routes(app, moss):
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             return web.json_response({"error": f"B站视频检索失败：{type(exc).__name__}"}, status=502, headers={"Cache-Control": "no-store"})
 
+    async def bilibili_video_pages(request):
+        bvid = extract_bvid(str(request.query.get("bvid") or "").strip())
+        if not bvid:
+            return web.json_response({"error": "参数 bvid 无效或缺失。"}, status=400, headers={"Cache-Control": "no-store"})
+        if moss.online_music.is_isolated():
+            return web.json_response({"error": "当前处于离线隔离模式，B站视频检索已禁用。"}, status=503, headers={"Cache-Control": "no-store"})
+        try:
+            res = await moss.bilibili.get_pagelist(bvid)
+            return web.json_response(res, headers={"Cache-Control": "no-store"})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400, headers={"Cache-Control": "no-store"})
+        except RuntimeError as exc:
+            return web.json_response({"error": str(exc)}, status=503, headers={"Cache-Control": "no-store"})
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            return web.json_response({"error": f"B站分P加载失败：{type(exc).__name__}"}, status=502, headers={"Cache-Control": "no-store"})
+
     app.add_routes([
         web.get("/api/music/prefs", music_prefs_handler),
         web.post("/api/music/prefs", music_prefs_handler),
         web.get("/api/online-music/browse", online_music_browse),
         web.post("/api/online-music/scrobble", online_music_scrobble),
         web.get("/api/video/bilibili/search", bilibili_video_search),
+        web.get("/api/video/bilibili/pages", bilibili_video_pages),
         web.get(r"/api/media/online-cover/{media_id:[A-Za-z0-9_-]{1,64}}", online_media_cover),
         web.get(r"/api/media/online-stream/{media_id:[A-Za-z0-9_-]{1,64}}", online_media_stream),
         web.get(r"/api/media/{media_id:[A-Za-z0-9_-]{1,64}}/lyrics", media_lyrics),

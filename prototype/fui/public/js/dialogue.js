@@ -27,6 +27,7 @@ import {
   turnSignature,
   widgetSignature,
 } from './dialogue-turn-meta.js';
+import { captureScreenPng, captureVideoFramePng, extractClipboardImageFile } from './vision-capture.js';
 import { submitWindowReplyByVoice } from '/static/context-tools.js';
 
 export { renderSafeMarkdown };
@@ -133,6 +134,7 @@ export function createDialogueController({
   const errorEl = document.getElementById('comms-error');
   const newChatBtn = document.getElementById('comms-new');
   const attachBtn = document.getElementById('comms-attach-btn');
+  const screenBtn = document.getElementById('comms-screen-btn');
   const attachInput = document.getElementById('comms-attach-input');
   const attachPill = document.getElementById('comms-attach-pill');
   const attachThumb = document.getElementById('comms-attach-thumb');
@@ -167,6 +169,7 @@ export function createDialogueController({
     { cmd: '/routines', label: '查看周期任务', prompt: '列出我所有的周期例行任务' },
     { cmd: '/favs', label: '查看收藏歌单', prompt: '列出我收藏的歌曲' },
     { cmd: '/gesture', label: '开启/关闭手势交互 (Alt+G)', action: 'toggle-gesture' },
+    { cmd: '/screen', label: '一键识屏问 MOSS', action: 'screen-vision' },
     { cmd: '/zen', label: '550W 沉浸舱全屏 (Alt+Z)', action: 'toggle-zen' },
     { cmd: '/mute', label: '切换会议静默', action: 'toggle-mute' },
     { cmd: '/float', label: '切换独立浮窗', action: 'toggle-float' },
@@ -183,44 +186,67 @@ export function createDialogueController({
     updateComposerState();
   }
 
+  const MAX_ATTACH_BYTES = 11.5 * 1024 * 1024;
+  const tr = (key, fallback) => { const v = t(key); return v === key ? fallback : v; };
+
+  function queueDataUrlAttachment({ name, mime = 'image/png', size = 0, data_b64, isImage = true, defaultPrompt = '' } = {}) {
+    const payload = typeof data_b64 === 'string' ? data_b64.trim() : '';
+    if (!payload) { showError('读取附件失败，请重试。'); return false; }
+    const byteSize = Number(size) > 0 ? Number(size) : Math.max(1, Math.floor((payload.length * 3) / 4));
+    if (byteSize > MAX_ATTACH_BYTES) { showError('附件超出 11.5 MB 上限。'); return false; }
+    ++attachmentSeq;
+    const isImg = Boolean(isImage ?? (mime || '').startsWith('image/'));
+    pendingAttachment = {
+      name: name || (isImg ? `screenshot-${Date.now()}.png` : 'document.txt'),
+      mime: mime || (isImg ? 'image/png' : 'application/octet-stream'),
+      size: byteSize, data_b64: payload, isImage: isImg,
+    };
+    if (attachNameEl) attachNameEl.textContent = pendingAttachment.name;
+    if (attachMetaEl) attachMetaEl.textContent = byteSize >= 1024 * 1024
+      ? `${(byteSize / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(byteSize / 1024))} KB`;
+    if (attachThumb) {
+      if (isImg) { attachThumb.src = payload; attachThumb.hidden = false; }
+      else { attachThumb.hidden = true; attachThumb.removeAttribute('src'); }
+    }
+    if (attachPill) attachPill.hidden = false;
+    if (defaultPrompt && inputEl && !inputEl.value.trim()) { inputEl.value = defaultPrompt; editRevision++; resizeInput(); }
+    showError('');
+    updateComposerState();
+    inputEl?.focus();
+    return true;
+  }
+
   function queueFileAttachment(file) {
     if (!file) return;
     // Account for ~34% Data URL base64 overhead against the 16 MiB server JSON limit.
-    if (file.size > 11.5 * 1024 * 1024) {
-      showError('附件超出 11.5 MB 上限。');
-      return;
-    }
+    if (file.size > MAX_ATTACH_BYTES) { showError('附件超出 11.5 MB 上限。'); return; }
     const seq = ++attachmentSeq;
     const reader = new FileReader();
-    reader.onerror = () => {
-      if (seq !== attachmentSeq) return;
-      showError('读取附件失败，请重试。');
-    };
+    reader.onerror = () => { if (seq === attachmentSeq) showError('读取附件失败，请重试。'); };
     reader.onload = () => {
       if (seq !== attachmentSeq) return;
-      const dataUrl = String(reader.result || '');
       const isImg = (file.type || '').startsWith('image/');
-      pendingAttachment = {
+      queueDataUrlAttachment({
         name: file.name || (isImg ? `screenshot-${Date.now()}.png` : 'document.txt'),
         mime: file.type || (isImg ? 'image/png' : 'application/octet-stream'),
-        size: file.size,
-        data_b64: dataUrl,
-        isImage: isImg,
-      };
-      if (attachNameEl) attachNameEl.textContent = pendingAttachment.name;
-      if (attachMetaEl) attachMetaEl.textContent = file.size >= 1024 * 1024
-        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
-        : `${Math.max(1, Math.round(file.size / 1024))} KB`;
-      if (attachThumb) {
-        if (isImg) { attachThumb.src = dataUrl; attachThumb.hidden = false; }
-        else { attachThumb.hidden = true; attachThumb.removeAttribute('src'); }
-      }
-      if (attachPill) attachPill.hidden = false;
-      showError('');
-      updateComposerState();
-      inputEl?.focus();
+        size: file.size, data_b64: String(reader.result || ''), isImage: isImg,
+      });
     };
     reader.readAsDataURL(file);
+  }
+
+  async function captureScreenToComposer({ defaultPrompt } = {}) {
+    try {
+      const shot = await captureScreenPng({ doc: document });
+      return queueDataUrlAttachment({ ...shot, isImage: true, defaultPrompt: defaultPrompt ?? tr('comms.screen_prompt', '帮我分析这张屏幕截图的关键内容，如果有报错或重点请直接给出建议。') });
+    } catch { showError(tr('comms.screen_denied', '已取消截屏或当前浏览器不支持屏幕采集。')); return false; }
+  }
+
+  function captureCameraToComposer(videoEl, { defaultPrompt } = {}) {
+    try {
+      const shot = captureVideoFramePng(videoEl, { doc: document });
+      return queueDataUrlAttachment({ ...shot, isImage: true, defaultPrompt: defaultPrompt ?? tr('comms.cam_prompt', '帮我看看镜头里的画面内容。') });
+    } catch { showError(tr('comms.cam_inactive', '请先开启左侧光学摄像头（CAM-IN），再让 MOSS 识图。')); return false; }
   }
 
   function renderSlashMenu() {
@@ -723,20 +749,14 @@ export function createDialogueController({
     renderSlashMenu();
   });
   inputEl?.addEventListener('paste', (ev) => {
-    const items = ev.clipboardData?.items;
-    if (!items) return;
-    for (const item of items) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
-        const file = item.getAsFile();
-        if (file) {
-          ev.preventDefault();
-          queueFileAttachment(file);
-          return;
-        }
-      }
+    const file = extractClipboardImageFile(ev.clipboardData);
+    if (file) {
+      ev.preventDefault();
+      queueFileAttachment(file);
     }
   });
   attachBtn?.addEventListener('click', () => attachInput?.click());
+  screenBtn?.addEventListener('click', () => void captureScreenToComposer());
   attachInput?.addEventListener('change', () => {
     const file = attachInput.files?.[0];
     if (file) queueFileAttachment(file);
@@ -797,6 +817,9 @@ export function createDialogueController({
     setVoiceUi,
     fillComposer,
     submitText,
+    queueDataUrlAttachment,
+    captureScreenToComposer,
+    captureCameraToComposer,
     focusInput: () => inputEl?.focus(),
     scrollToTurn(turnId) {
       const find = () => logEl?.querySelector(`[data-turn-id="${CSS.escape(turnId)}"]`);

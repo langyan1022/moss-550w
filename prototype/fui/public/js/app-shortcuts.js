@@ -17,6 +17,7 @@ export function createAppShortcuts({
   stageThinkMatrix, tacticalModes, telemetry, voiceCoord,
   getBenBen, getCmdkPalette, getCommsDrawer, getRailLayout,
   setModeArmedSleep, reportFailure, hasOpenDialog,
+  onScreenVision, onCamVision,
   keyTarget = typeof document !== 'undefined' ? document : null,
   eventTarget = typeof window !== 'undefined' ? window : null,
 } = {}) {
@@ -139,6 +140,7 @@ export function createAppShortcuts({
     else if (action === 'open-cmdk') getCmdkPalette?.()?.open?.();
     else if (action === 'open-history') modals?.open?.('history');
     else if (action === 'toggle-gesture') toggleGesture();
+    else if (action === 'screen-vision') onScreenVision?.();
   }
 
   function handleTrayAction(action) {
@@ -200,6 +202,8 @@ export function createAppShortcuts({
       onSetSleepTimer: (minutes) => { setModeArmedSleep?.(false); hudPopups?.setSleepTimer?.(minutes); },
       onOpenBrain: () => els.brainStripBtn?.click?.(),
       onOpenBilibiliSearch: () => hudPopups?.openBilibiliSearch?.(),
+      onScreenVision: () => onScreenVision?.(),
+      onCamVision: () => onCamVision?.(),
     };
   }
 
@@ -209,6 +213,7 @@ export function createAppShortcuts({
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'm') { e.preventDefault(); voiceCoord?.toggleMeetingMute?.(); return; }
     if (e.altKey && key === 'c') { e.preventDefault(); getCommsDrawer?.()?.toggle?.(); return; }
     if (e.altKey && key === 'z') { e.preventDefault(); toggleZenMode(); return; }
+    if (e.altKey && key === 's') { e.preventDefault(); onScreenVision?.(); return; }
     if (e.key === 'Escape' && zenMode && !hasOpenDialog?.()) { e.preventDefault(); toggleZenMode(false); return; }
     if (e.altKey && key === 'm') { e.preventDefault(); getCommsDrawer?.()?.open?.(); voiceCoord?.toggleMic?.(); return; }
     if ((e.altKey && key === 'g') || ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'g')) { e.preventDefault(); toggleGesture(); return; }

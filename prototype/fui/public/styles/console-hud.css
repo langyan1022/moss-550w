@@ -632,3 +632,8 @@
 .moss-hud-bili-input { min-width: 0; min-height: 26px; padding: 2px var(--fui-space-2); font-size: var(--fui-text-micro); }
 .moss-hud-bili-search .fui-btn { min-height: 26px; padding: 0 var(--fui-space-2); font-size: var(--fui-text-micro); }
 .moss-hud-bili-status { grid-column: 1 / -1; font-size: var(--fui-text-micro); color: var(--fui-text-dim); }
+.moss-hud-bili-pages { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; padding: 4px; border: 1px solid var(--fui-line-2); border-radius: var(--fui-radius); background: var(--fui-void); scrollbar-width: thin; scrollbar-color: var(--fui-line-3) transparent; }
+.moss-hud-bili-pages[hidden] { display: none; }
+.moss-hud-bili-page { flex: none; min-height: 22px; padding: 0 7px; border: 1px solid var(--fui-line-2); border-radius: var(--fui-radius-control); background: transparent; color: var(--fui-text); font: 600 var(--fui-text-micro) / 1 var(--fui-font-mono); cursor: pointer; white-space: nowrap; }
+.moss-hud-bili-page:hover:not([aria-current="true"]) { border-color: var(--fui-line-hi); background: var(--fui-surface-2); color: var(--fui-text-hi); }
+.moss-hud-bili-page[aria-current="true"] { border-color: var(--fui-act); background: var(--fui-surface-2); color: var(--fui-act); }

@@ -499,7 +499,9 @@ class _MossMediaMixin:
         if self.online_music.is_isolated() or self.bilibili.is_isolated():
             return "当前处于离线隔离模式，B站视频检索已禁用。", {**empty_view, "unavailable_sources": ["bilibili"]}
         try:
-            res = await (self.bilibili.lookup_bvid(bvid) if (action == "bilibili_video" or bvid)
+            page = max(1, int(intent.get("page") or 1))
+            start_s = max(0, int(intent.get("start_s") or 0))
+            res = await (self.bilibili.lookup_bvid(bvid, page=page, start_s=start_s) if (action == "bilibili_video" or bvid)
                          else self.bilibili.search_videos(query, limit=6))
         except RuntimeError as exc:
             return str(exc), {**empty_view, "unavailable_sources": ["bilibili"]}

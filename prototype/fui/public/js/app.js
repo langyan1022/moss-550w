@@ -803,6 +803,8 @@ appShortcuts = createAppShortcuts({
   getBenBen: () => benben, getCmdkPalette: () => cmdkPalette, getCommsDrawer: () => commsDrawer,
   getRailLayout: () => railLayout, setModeArmedSleep: (v) => { modeArmedSleep = Boolean(v); },
   reportFailure, hasOpenDialog: () => Boolean(document.querySelector('dialog[open]')),
+  onScreenVision: () => { commsDrawer?.open?.(); void dialogue.captureScreenToComposer(); },
+  onCamVision: () => { commsDrawer?.open?.(); dialogue.captureCameraToComposer(document.getElementById('rail-cam-video')); },
 });
 
 const cmdkPalette = createCmdkPaletteController({

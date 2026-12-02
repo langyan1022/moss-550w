@@ -14,32 +14,20 @@ export function isTrustedBilibiliEmbed(url) {
   if (!raw) return false;
   try {
     const u = new URL(raw);
-    return (
-      u.protocol === 'https:'
-      && u.hostname === BILI_HOST
-      && u.pathname === BILI_PATH
-      && BVID_RE.test((u.searchParams.get('bvid') || '').trim())
-    );
-  } catch {
-    return false;
-  }
+    return u.protocol === 'https:' && u.hostname === BILI_HOST && u.pathname === BILI_PATH && BVID_RE.test((u.searchParams.get('bvid') || '').trim());
+  } catch { return false; }
 }
 
-export function buildBilibiliEmbedSrc(
-  bvid,
-  { autoplay = true, danmaku = false, highQuality = true, page = 1 } = {},
-) {
+export function buildBilibiliEmbedSrc(bvid, { autoplay = true, danmaku = false, highQuality = true, page = 1, startS = 0 } = {}) {
   const clean = String(bvid || '').trim();
   if (!BVID_RE.test(clean)) return '';
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
+  const safeStart = Math.max(0, Math.floor(Number(startS) || 0));
   const params = new URLSearchParams({
-    bvid: clean,
-    p: String(safePage),
-    autoplay: autoplay ? '1' : '0',
-    danmaku: danmaku ? '1' : '0',
-    high_quality: highQuality ? '1' : '0',
-    as_wide: '1',
+    bvid: clean, p: String(safePage), autoplay: autoplay ? '1' : '0',
+    danmaku: danmaku ? '1' : '0', high_quality: highQuality ? '1' : '0', as_wide: '1',
   });
+  if (safeStart > 0) params.set('t', String(safeStart));
   return `https://${BILI_HOST}${BILI_PATH}?${params.toString()}`;
 }
 
@@ -50,26 +38,20 @@ function resolveBvid(selected) {
   try {
     const fromUrl = (new URL(selected.embed_url).searchParams.get('bvid') || '').trim();
     return BVID_RE.test(fromUrl) ? fromUrl : '';
-  } catch {
-    return '';
-  }
+  } catch { return ''; }
 }
 
-export function mountBilibiliEmbedDeck({
-  card,
-  mediaStage,
-  selected = null,
-  items = [],
-  selIdx = -1,
-  m = {},
-  autoplay = true,
-  onSelectQueueItem,
-  onSearchResults,
-}) {
+export function mountBilibiliEmbedDeck({ card, mediaStage, selected = null, items = [], selIdx = -1, m = {}, autoplay = true, onSelectQueueItem, onSearchResults }) {
   const doc = mediaStage.ownerDocument;
   const bvid = resolveBvid(selected);
   const hasVideo = Boolean(bvid);
-  const page = Number(selected?.page || 1);
+  if (card && card.biliBvid !== bvid) {
+    card.biliBvid = bvid;
+    card.biliPage = undefined;
+    card.biliStartS = undefined;
+  }
+  let curPage = Math.max(1, Math.floor(Number(card?.biliPage || selected?.page || 1)));
+  let curStartS = Math.max(0, Math.floor(Number(card?.biliStartS ?? selected?.start_s ?? 0)));
   let danmaku = Boolean(card?.biliDanmaku);
   let highQuality = card?.biliHd !== false;
   let searchOpen = Boolean(card?.biliSearchOpen || !hasVideo);
@@ -78,7 +60,7 @@ export function mountBilibiliEmbedDeck({
   deck.className = 'moss-hud-media-deck';
 
   const embedSrc = hasVideo
-    ? buildBilibiliEmbedSrc(bvid, { autoplay: Boolean(autoplay), danmaku, highQuality, page })
+    ? buildBilibiliEmbedSrc(bvid, { autoplay: Boolean(autoplay), danmaku, highQuality, page: curPage, startS: curStartS })
     : '';
   const metaText = (hasVideo
     ? [selected?.artist || 'BILIBILI', selected?.duration_text || '', selected?.play_text || ''].filter(Boolean)
@@ -92,6 +74,8 @@ export function mountBilibiliEmbedDeck({
   const videoControls = hasVideo
     ? `<button class="moss-hud-ctrl" type="button" data-bili-danmaku aria-pressed="${String(danmaku)}">${escapeHtml(t('hud.bili_danmaku'))}</button>`
       + `<button class="moss-hud-ctrl" type="button" data-bili-hd aria-pressed="${String(highQuality)}">${escapeHtml(t('hud.bili_hd'))}</button>`
+      + `<button class="moss-hud-ctrl" type="button" data-bili-jump="30">${escapeHtml(t('hud.bili_jump_30'))}</button>`
+      + `<button class="moss-hud-ctrl" type="button" data-bili-jump="0">${escapeHtml(t('hud.bili_jump_0'))}</button>`
       + searchBtnHtml + skipBtns
       + `<a class="moss-hud-ctrl moss-hud-embed-ext" data-bili-ext href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(t('hud.bili_open'))}</a>`
     : searchBtnHtml;
@@ -106,6 +90,7 @@ export function mountBilibiliEmbedDeck({
       <span class="moss-hud-embed-meta" title="${escapeHtml(metaText)}">${escapeHtml(metaText)}</span>
       ${videoControls}
     </div>
+    <div class="moss-hud-bili-pages" data-bili-pages aria-label="${escapeHtml(t('hud.bili_pages'))}" hidden></div>
     <form class="moss-hud-bili-search" data-bili-form ${searchOpen ? '' : 'hidden'}>
       <input class="fui-input moss-hud-bili-input" type="search" data-bili-query value="${escapeHtml(m?.query || '')}" placeholder="${escapeHtml(t('hud.bili_search_ph'))}" aria-label="${escapeHtml(t('hud.bili_search'))}" maxlength="120">
       <button class="fui-btn fui-btn--primary" type="submit" data-bili-go>${escapeHtml(t('hud.bili_search_go'))}</button>
@@ -118,6 +103,7 @@ export function mountBilibiliEmbedDeck({
   const danmakuBtn = qSel('[data-bili-danmaku]');
   const hdBtn = qSel('[data-bili-hd]');
   const searchBtn = qSel('[data-bili-search-toggle]');
+  const pagesEl = qSel('[data-bili-pages]');
   const form = qSel('[data-bili-form]');
   const queryInput = qSel('[data-bili-query]');
   const goBtn = qSel('[data-bili-go]');
@@ -125,8 +111,31 @@ export function mountBilibiliEmbedDeck({
 
   const reloadFrame = () => {
     if (!iframe || !hasVideo) return;
-    const nextSrc = buildBilibiliEmbedSrc(bvid, { autoplay: true, danmaku, highQuality, page });
+    const nextSrc = buildBilibiliEmbedSrc(bvid, { autoplay: true, danmaku, highQuality, page: curPage, startS: curStartS });
     if (nextSrc) iframe.src = nextSrc;
+  };
+  const renderPages = (pages) => {
+    if (!pagesEl || !Array.isArray(pages) || pages.length <= 1) return;
+    pagesEl.replaceChildren();
+    pages.forEach((pg, idx) => {
+      const pNum = Math.max(1, Math.floor(Number(pg?.page || idx + 1)));
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'moss-hud-bili-page';
+      btn.dataset.biliPage = String(pNum);
+      btn.textContent = `P${pNum}`;
+      btn.title = pg?.part ? `P${pNum} · ${pg.part}` : `P${pNum}`;
+      btn.setAttribute('aria-current', String(pNum === curPage));
+      btn.addEventListener('click', () => {
+        curPage = pNum;
+        curStartS = 0;
+        if (card) { card.biliPage = curPage; card.biliStartS = 0; }
+        pagesEl.querySelectorAll('.moss-hud-bili-page').forEach((b) => b.setAttribute('aria-current', String(b === btn)));
+        reloadFrame();
+      });
+      pagesEl.append(btn);
+    });
+    pagesEl.hidden = false;
   };
 
   danmakuBtn?.addEventListener('click', () => {
@@ -135,13 +144,29 @@ export function mountBilibiliEmbedDeck({
     danmakuBtn.setAttribute('aria-pressed', String(danmaku));
     reloadFrame();
   });
-
   hdBtn?.addEventListener('click', () => {
     highQuality = !highQuality;
     if (card) card.biliHd = highQuality;
     hdBtn.setAttribute('aria-pressed', String(highQuality));
     reloadFrame();
   });
+  deck.querySelectorAll('[data-bili-jump]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const delta = Number(btn.getAttribute('data-bili-jump') || 0);
+      curStartS = delta > 0 ? curStartS + delta : 0;
+      if (card) card.biliStartS = curStartS;
+      reloadFrame();
+    });
+  });
+  if (hasVideo) {
+    if (Array.isArray(selected?.pages) && selected.pages.length > 1) renderPages(selected.pages);
+    else if (typeof fetch === 'function') {
+      fetch('/api/video/bilibili/pages?bvid=' + encodeURIComponent(bvid), { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json().catch(() => null) : null))
+        .then((data) => { if (deck.isConnected && data?.pages?.length > 1) renderPages(data.pages); })
+        .catch(() => {});
+    }
+  }
 
   searchBtn?.addEventListener('click', () => {
     searchOpen = !searchOpen;

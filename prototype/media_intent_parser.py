@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import sys
 import unicodedata
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from colloquial_zh import normalize_colloquial_erhua
 from local_media.library import BROWSER_UNSUPPORTED_AUDIO, compact
@@ -502,6 +502,20 @@ BILI_VERB_RE = re.compile(r"(?:搜(?:索|一下)?|找(?:一下|找)?|查(?:找|�
 BILI_SEARCH_ONLY_RE = re.compile(r"只(?:搜(?:索)?|查(?:找)?|找|看(?:看)?|列(?:出)?)")
 
 
+_BILI_TIME_RE = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$")
+
+
+def _parse_bili_time(raw: str) -> int:
+    s = str(raw or "").strip().lower()
+    if not s:
+        return 0
+    try:
+        return max(0, int(float(s)))
+    except ValueError:
+        m = _BILI_TIME_RE.fullmatch(s)
+        return (int(m[1] or 0) * 3600 + int(m[2] or 0) * 60 + int(m[3] or 0)) if (m and any(m.groups())) else 0
+
+
 def parse_bilibili_request(text: str) -> dict | None:
     raw = unicodedata.normalize("NFKC", str(text or "")).strip()
     if not raw or len(raw) > 240:
@@ -510,7 +524,11 @@ def parse_bilibili_request(text: str) -> dict | None:
         rest = (raw[:url_m.start()] + " " + raw[url_m.end():]).strip()
         if NEGATION.search(rest) or QUESTION.search(rest):
             return None
-        return {"action": "bilibili_video", "bvid": url_m.group(1), "kind": "video", "online": True, "online_only": True, "play": True}
+        qs = parse_qs(urlsplit(url_m.group(0).rstrip(".,;!?。，；！？）》」】)")).query)
+        p_raw = (qs.get("p") or [""])[0].strip()
+        page = max(1, int(p_raw)) if p_raw.isdigit() else 1
+        start_s = _parse_bili_time((qs.get("t") or [""])[0])
+        return {"action": "bilibili_video", "bvid": url_m.group(1), "page": page, "start_s": start_s, "kind": "video", "online": True, "online_only": True, "play": True}
     if bvid_m := BILI_BVID_RE.search(raw):
         rest = (raw[:bvid_m.start()] + " " + raw[bvid_m.end():]).strip().rstrip("。！!").strip()
         if NEGATION.search(rest) or QUESTION.search(rest):
