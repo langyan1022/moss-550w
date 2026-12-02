@@ -29,6 +29,7 @@ import {
   cardSignature,
 } from './hud/card-builders.js';
 import { createMediaPlayerView } from './hud/media-player-view.js';
+import { createHudCardDrag } from './hud/card-drag.js';
 import {
   populateActionCard,
   populateContextCard,
@@ -98,6 +99,8 @@ export function createHudPopupsController({
   let playbackRequest = null;
   let recoveringTrack = null;
   let objectUrls = [];
+  const cardDrag = createHudCardDrag();
+  window.addEventListener('resize', () => cardDrag.clampAll(layerEl));
   window.addEventListener('pagehide', () => {
     for (const u of objectUrls) {
       try { URL.revokeObjectURL(u); } catch { /* ignore */ }
@@ -483,6 +486,7 @@ export function createHudPopupsController({
       mounted.el.remove();
       mountedCards.delete(key);
     }
+    const newlyMountedCards = [];
     let infoSlot = 0;
     for (const key of openKeys) {
       const card = registry.get(key);
@@ -490,12 +494,14 @@ export function createHudPopupsController({
         const el = renderCard(card, key === autoplayKey);
         mountedCards.set(key, { el, signature: cardSignature(card), type: card.type });
         layerEl.append(el);
+        newlyMountedCards.push([el, card]);
       }
       const { el } = mountedCards.get(key);
       if (card.type !== 'media') el.dataset.hudSlot = String(++infoSlot);
       if (refreshInfo) syncCardChrome(el, card);
     }
     syncDockGeometry();
+    for (const [el, card] of newlyMountedCards) cardDrag.applySaved(el, layerEl, card.type);
   }
 
   function syncCardChrome(el, card) {
@@ -503,6 +509,9 @@ export function createHudPopupsController({
     el.toggleAttribute('data-expanded', expanded);
     if (expanded) el.dataset.expanded = 'true';
     el.setAttribute('aria-label', card.chipLabel());
+    const headEl = el.querySelector('.moss-hud-card__head');
+    if (headEl) headEl.title = expanded ? '' : t('hud.drag_hint');
+    if (el.isConnected) cardDrag.applySaved(el, layerEl, card.type);
     const miniButton = el.querySelector('[data-hud-mini]');
     if (miniButton && card.type === 'media') {
       const mini = mediaMini && !expanded;
@@ -550,6 +559,7 @@ export function createHudPopupsController({
       </div>`;
 
     const titleEl = head.querySelector('.moss-hud-card__title');
+    cardDrag.attach(el, head, layerEl, card.type, { onDragStart: () => cancelAutoHide(card.key) });
     head.querySelector('[data-hud-mini]')?.addEventListener('click', () => {
       cancelAutoHide(card.key);
       mediaMini = !mediaMini;
@@ -557,11 +567,12 @@ export function createHudPopupsController({
       if (mediaMini && expandedKey === card.key) expandedKey = null;
       syncCardChrome(el, card);
       syncDockGeometry();
-      requestAnimationFrame(() => mediaView.repaintIdle()); // fui-lint-ignore: R15 one-shot repaint after resize
+      requestAnimationFrame(() => { cardDrag.clampAll(layerEl); mediaView.repaintIdle(); }); // fui-lint-ignore: R15 one-shot repaint after resize
     });
     head.querySelector('[data-hud-swap]').addEventListener('click', () => {
       cancelAutoHide(card.key);
       dockSide = dockSide === 'left' ? 'right' : 'left';
+      cardDrag.clearType(card.type, el);
       const previous = mountedCards.get(expandedKey)?.el;
       const previousCard = registry.get(expandedKey);
       expandedKey = null;
@@ -577,9 +588,9 @@ export function createHudPopupsController({
         try { localStorage.setItem('moss-fui.media-mini', '0'); } catch { /* ignore */ }
       }
       activeKey = card.key;
+      syncDockGeometry();
       if (previous && previous !== card.key) syncCardChrome(mountedCards.get(previous).el, registry.get(previous));
       syncCardChrome(el, card);
-      syncDockGeometry();
     });
     head.querySelector('[data-hud-pin]').addEventListener('click', () => {
       if (pinnedKeys.has(card.key)) pinnedKeys.delete(card.key);
@@ -729,6 +740,11 @@ export function createHudPopupsController({
     pauseActiveMedia: () => mediaView.pauseActiveMedia(mountedCards, openKeys),
     setSleepTimer: (minutes) => mediaView.setSleepTimer(minutes),
     setChannelAudioStyle: (style) => mediaView.setChannelAudioStyle(style),
+    resetPositions() {
+      dockSide = 'left';
+      cardDrag.resetAll(layerEl);
+      syncDockGeometry();
+    },
     refreshI18n() {
       renderTray();
       renderOpenCards({ refreshInfo: true });

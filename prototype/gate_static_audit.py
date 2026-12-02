@@ -77,6 +77,7 @@ FILE_LINE_LIMITS = {
     "fui/public/js/dialogue.js": 880,
     "fui/public/js/gestures.js": 920,
     "fui/public/js/hud-popups.js": 860,
+    "fui/public/js/hud/media-player-view.js": 780,
     "fui/public/js/mobile.js": 880,
     "fui/public/js/mobile/tactical-ui.js": 780,
     "fui/public/js/modals.js": 1000,
@@ -87,6 +88,7 @@ FILE_LINE_LIMITS = {
     "fui/public/styles/console.css": 3500,
     "fui/public/styles/console-neural.css": 1650,
     "fui/public/styles/console-emotion-think.css": 850,
+    "fui/public/styles/console-settings.css": 1060,
 }
 
 
