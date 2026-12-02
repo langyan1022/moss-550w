@@ -14,6 +14,7 @@ import tempfile
 from aiohttp import web
 
 from cognitive_utils import is_sensitive_fs_path
+from mission_presets import apply_mission_preset, get_mission_presets_snapshot
 from system_readiness import build_system_readiness
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -34,18 +35,9 @@ async def _default_read_json_dict(request) -> dict:
 
 
 def install_brain_cognition_routes(
-    app,
-    core,
-    *,
-    device_status=None,
-    prepare_window_image=None,
-    recognize_capture=None,
-    image_max_json: int = 8 * 1024 * 1024,
-    window_image_provider: str = "kimi",
-    read_json_dict=None,
-    lan_host_list=(),
-    port: int = 18221,
-    tls_port: int = 0,
+    app, core, *, device_status=None, prepare_window_image=None, recognize_capture=None,
+    image_max_json: int = 8 * 1024 * 1024, window_image_provider: str = "kimi",
+    read_json_dict=None, lan_host_list=(), port: int = 18221, tls_port: int = 0,
 ):
     """Register RSI, SAG, Brain Overview/Traces/Consolidate, Soul, Proactive Pulse, Push, and Vision-to-SAG routes."""
     moss = core
@@ -141,10 +133,7 @@ def install_brain_cognition_routes(
             if not isinstance(body, dict) or not isinstance(body.get("query"), str):
                 raise ValueError("需要 query 字符串")
             res = moss.sag.search(
-                body["query"],
-                limit=int(body.get("limit", 6)),
-                hops=int(body.get("hops", 1)),
-                touch=False,
+                body["query"], limit=int(body.get("limit", 6)), hops=int(body.get("hops", 1)), touch=False,
                 as_of=str(body.get("as_of") or "").strip() or None,
                 as_of_asserted=str(body.get("as_of_asserted") or "").strip() or None,
                 include_invalidated=bool(body.get("include_invalidated", False)),
@@ -242,6 +231,21 @@ def install_brain_cognition_routes(
         ident = request.get("moss_identity") or {}
         sp = getattr(moss, "speech", None) or request.app.get("moss_speech_service")
         return _json(build_system_readiness(moss, speech=sp, is_admin=ident.get("role", "CS") == "CS"))
+
+    async def system_presets_get(request):
+        return _json(get_mission_presets_snapshot(moss, owner_code=_owner(request)))
+
+    async def system_presets_post(request):
+        ident = request.get("moss_identity") or {}
+        try:
+            body = await read_dict(request)
+            raw_pid = body.get("preset_id") if "preset_id" in body else body.get("id")
+            sp = getattr(moss, "speech", None) or request.app.get("moss_speech_service")
+            return _json(await apply_mission_preset(
+                moss, raw_pid, owner_code=_owner(request), is_admin=ident.get("role", "CS") == "CS", speech=sp,
+            ))
+        except (ValueError, TypeError) as exc:
+            return _err(str(exc), 400)
 
     async def brain_traces(request):
         owner = _owner(request)
@@ -364,11 +368,9 @@ def install_brain_cognition_routes(
         sample = await device_status.read() if device_status is not None else {}
         wm_snap = moss.consolidator.latest_snapshot()
         return _json(moss.pulse.generate_briefing(
-            device_sample=sample,
-            timers_count=len(moss.timers.snapshot()),
+            device_sample=sample, timers_count=len(moss.timers.snapshot()),
             notes_count=len((moss.notes.page("", archived=False, before=0, limit=50)).get("items") or []),
-            rsi_active=moss.rsi.status_snapshot()["active_count"],
-            sag_events=moss.sag.status_snapshot()["event_count"],
+            rsi_active=moss.rsi.status_snapshot()["active_count"], sag_events=moss.sag.status_snapshot()["event_count"],
             world_model=(wm_snap or {}).get("world_model"),
         ))
 
@@ -481,17 +483,16 @@ def install_brain_cognition_routes(
         web.get("/api/sag", sag_status), web.post("/api/sag/ingest", sag_ingest),
         web.post("/api/sag/query", sag_query), web.post("/api/sag/invalidate", sag_invalidate),
         web.get("/api/brain/overview", brain_overview), web.get("/api/brain/traces", brain_traces),
-        web.get("/api/brain/emotions/timeline", brain_emotions_timeline), web.get("/api/system/readiness", system_readiness),
+        web.get("/api/brain/emotions/timeline", brain_emotions_timeline),
+        web.get("/api/system/readiness", system_readiness),
+        web.get("/api/system/presets", system_presets_get), web.post("/api/system/presets", system_presets_post),
         web.post("/api/brain/consolidate", brain_consolidate),
         web.get("/api/soul", soul_snapshot), web.post("/api/soul/profile", soul_profile_upsert),
-        web.delete(r"/api/soul/profile/{key:.+}", soul_profile_delete),
-        web.post("/api/soul/beliefs", soul_belief_upsert),
+        web.delete(r"/api/soul/profile/{key:.+}", soul_profile_delete), web.post("/api/soul/beliefs", soul_belief_upsert),
         web.delete(r"/api/soul/beliefs/{belief_id:[0-9]{1,9}}", soul_belief_delete),
         web.post("/api/soul/distill", soul_distill_now), web.get("/api/soul/export", soul_export_md),
-        web.post("/api/proactive/config", proactive_config),
-        web.post("/api/proactive/digest/flush", proactive_digest_flush),
-        web.post("/api/proactive/bandit/reset", proactive_bandit_reset),
-        web.post("/api/proactive/briefing", proactive_briefing),
+        web.post("/api/proactive/config", proactive_config), web.post("/api/proactive/digest/flush", proactive_digest_flush),
+        web.post("/api/proactive/bandit/reset", proactive_bandit_reset), web.post("/api/proactive/briefing", proactive_briefing),
         web.post(r"/api/proactive/alerts/{alert_id:[0-9]{1,9}}/dismiss", proactive_dismiss),
         web.get("/api/push/vapid-key", push_vapid_key), web.post("/api/push/subscribe", push_subscribe),
         web.post("/api/push/unsubscribe", push_unsubscribe), web.post("/api/push/test", push_test),

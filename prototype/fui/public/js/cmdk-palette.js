@@ -197,6 +197,7 @@ export function createCmdkPaletteController({
   onSetSleepTimer,
   onOpenBrain,
   onOpenDiagnostics,
+  onApplyPreset,
 }) {
   let filtered = [];
   let activeIdx = 0;
@@ -313,6 +314,27 @@ export function createCmdkPaletteController({
         tagState: active ? 'ok' : '',
         kw: `mode tactical 情境 模式 ${m.id} ${m.code} ${modeName} ${desc}`,
         run: () => onSelectTacticalMode?.(m.id),
+      });
+    }
+
+    // 2.5 Five One-Click 550W Mission Presets (C & CS safe)
+    const missionPresets = [
+      { id: 'focus', state: 'data', kw: 'preset focus deep work 场景 深潜 研发 专注' },
+      { id: 'cinema', state: 'data', kw: 'preset cinema zen movie 场景 影院 沉浸 电影' },
+      { id: 'duplex', state: 'ok', kw: 'preset duplex live voice 场景 全双工 战备 语音' },
+      { id: 'night', state: 'idle', kw: 'preset night whisper sleep 场景 深夜 守望 轻声' },
+      { id: 'briefing', state: 'ok', kw: 'preset briefing morning diag 场景 晨间 态势 自检' },
+    ];
+    for (const mp of missionPresets) {
+      items.push({
+        id: `cmd:preset-${mp.id}`,
+        scope: 'cmd',
+        group: L('任务场景', 'PRESET'),
+        badgeState: mp.state,
+        label: t(`preset.${mp.id}`),
+        sub: t(`preset.${mp.id}_sub`),
+        kw: mp.kw,
+        run: () => onApplyPreset?.(mp.id),
       });
     }
 

@@ -364,6 +364,9 @@ def run_stage_unit():
     results["v99_readiness_and_arch"] = run_cmd([sys.executable, "verify_v99_readiness_and_arch.py"], label="verify_v99_readiness_and_arch.py")
     print(f"  [PASS] verify_v99_readiness_and_arch ({results['v99_readiness_and_arch']['seconds']}s, {results['v99_readiness_and_arch']['tail']})")
 
+    results["v100_mission_presets_and_arch"] = run_cmd([sys.executable, "verify_v100_mission_presets_and_arch.py"], label="verify_v100_mission_presets_and_arch.py")
+    print(f"  [PASS] verify_v100_mission_presets_and_arch ({results['v100_mission_presets_and_arch']['seconds']}s, {results['v100_mission_presets_and_arch']['tail']})")
+
     results["duplex_policy"] = run_cmd(["node", "fui/scripts/verify-duplex-policy.cjs"], label="verify-duplex-policy.cjs")
     print(f"  [PASS] verify-duplex-policy ({results['duplex_policy']['seconds']}s, {results['duplex_policy']['tail']})")
     return results

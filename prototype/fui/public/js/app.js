@@ -3,6 +3,7 @@
  * Connects Opening Splash, Backend/Sim API, Stage Viewport, Game-FUI Contextual HUD Popups,
  * Telemetry/Geo/Weather, Right Authority & Comms Rail, Voice Coordinator, Alert Banner, and Modals.
  */
+import { createAppShortcuts } from './app-shortcuts.js';
 import { createMossApi } from './api.js';
 import { createAuthPrefsController } from './auth-prefs.js';
 import { createBadgeController } from './badge.js';
@@ -36,10 +37,10 @@ let modeArmedSleep = false;
 let lastNotifiedTurnId = '';
 let pendingDelegated = new Set();
 const weatherSubmissions = createWeatherSubmissions();
-let zenMode = false, preZenDrawerOpen = false;
 let authPrefs = null;
 let commsDrawer = null;
 let railLayout = null;
+let appShortcuts = null;
 
 // Status strip, deck & stage elements
 const modelBadgeEl = document.getElementById('strip-model');
@@ -154,26 +155,12 @@ const statusDeck = createStatusDeckController({
   onSetCaption: (text) => stage.setCaption(text),
   onToggleTts: () => voiceCoord.toggleTts(),
   onToggleHudAuto: () => hudPopups.setAutoPopEnabled(!hudPopups.isAutoPopEnabled()),
-  onOpenSettings: (tab) => {
-    modals.open('settings', tab ? { tab } : undefined);
-    if (!tab && authPrefs?.isAdmin()) void authPrefs.refreshUsersList();
-  },
+  onOpenSettings: (tab) => { modals.open('settings', tab ? { tab } : undefined); if (!tab && authPrefs?.isAdmin()) void authPrefs.refreshUsersList(); },
   onReconnect: () => api.reconnect(),
-  onCycleOrEnableScene: () => {
-    if (stage.getStatus().sceneActive) stage.cycleCamera();
-    else stage.setSceneEnabled(true);
-  },
+  onCycleOrEnableScene: () => (stage.getStatus().sceneActive ? stage.cycleCamera() : stage.setSceneEnabled(true)),
   onOpenBadge: () => badge.open({ mode: 'dual' }),
   onOpenReminders: () => telemetry.setDockTab('reminders'),
-  onToggleFreeze: () => {
-    const next = !api.isPaused();
-    api.setPaused(next);
-    stage.setFrozen(next);
-    stageThinkMatrix.setFrozen(next);
-    miniMoss.setFrozen(next);
-    telemetry.setFrozen(next);
-    benben?.setFrozen(next);
-  },
+  onToggleFreeze: () => appShortcuts?.toggleFreeze(),
   onAckAlert: () => telemetry.addLog({ time: Date.now(), source: 'OP-01', text: 'Alert acknowledged', level: 'info' }),
   onReplayOpening: () => opening.start(true),
 });
@@ -193,100 +180,10 @@ const tacticalModes = createTacticalModeController({
   getMode: () => api.getMode(),
   isAdmin: () => Boolean(authPrefs?.isAdmin()),
   onSelectPersonality: (id) => void api.postAction('select-personality', { id }).catch(() => {}),
-  onSetSleepTimer: (minutes) => {
-    const mins = Number(minutes) || 0;
-    if (mins > 0) { modeArmedSleep = true; hudPopups.setSleepTimer(mins); }
-    else if (modeArmedSleep) { modeArmedSleep = false; hudPopups.setSleepTimer(0); }
-  },
+  onSetSleepTimer: (minutes) => { const mins = Number(minutes) || 0; if (mins > 0) { modeArmedSleep = true; hudPopups.setSleepTimer(mins); } else if (modeArmedSleep) { modeArmedSleep = false; hudPopups.setSleepTimer(0); } },
   onRefreshBrain: () => void brainDeck.refresh(),
   onAddLog: (entry) => telemetry.addLog(entry),
   onError: reportFailure,
-});
-
-const cmdkPalette = createCmdkPaletteController({
-  dlgEl: document.getElementById('dlg-cmdk'),
-  inputEl: document.getElementById('cmdk-input'),
-  listEl: document.getElementById('cmdk-list'),
-  prefixBarEl: document.getElementById('cmdk-prefix-bar'),
-  triggerBtn: document.getElementById('strip-cmdk'),
-  isAdmin: () => Boolean(authPrefs?.isAdmin()),
-  getMode: () => api.getMode(),
-  getState: () => api.getState(),
-  getModels: () => latestModels,
-  getTacticalMode: () => tacticalModes.getCurrent(),
-  getTacticalModes: () => tacticalModes.getModes(),
-  onSelectTacticalMode: (id) => void tacticalModes.apply(id),
-  onRunSkill: (sk) => {
-    const prompt = String(sk?.prompt || sk?.name || '').trim();
-    if (!prompt) return;
-    commsDrawer?.open();
-    void dialogue.fillComposer(prompt, { submit: true });
-    if (api.getMode() === 'live' && authPrefs?.isAdmin() && sk?.id) {
-      void fetch('/api/skills', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mark_used: sk.id }) }).catch(() => {});
-    }
-  },
-  onLocateTurn: (turnId, chatId) => void locateTurnInChat(turnId, chatId),
-  onCancelDelegated: (turn) => void cancelDelegatedTurn(turn).catch(reportFailure),
-  onSwitchChat: async (id) => {
-    try {
-      if (id && id !== api.getState()?.chat_id) await api.postAction('switch-chat', { id });
-      commsDrawer?.open();
-    } catch (error) { reportFailure(error); }
-  },
-  onNewChat: () => {
-    voiceCoord.userAction('new-chat', {}, api.getState());
-    commsDrawer?.open();
-    void api.postAction('new-chat', {}).catch(reportFailure);
-  },
-  onOpenLexicon: () => {
-    modals.open('settings', { tab: 'audio' });
-    setTimeout(() => document.getElementById('set-lexicon-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
-  },
-  onOpenEmotions: () => {
-    modals.open('settings', { tab: 'audio' });
-    setTimeout(() => document.getElementById('set-emotion-palette-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
-  },
-  onOpenEmotionTimeline: () => {
-    if (document.body.dataset.authRole === 'C') {
-      modals.open('settings', { tab: 'audio' });
-      setTimeout(() => document.getElementById('set-emotion-palette-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
-      return;
-    }
-    window.dispatchEvent(new CustomEvent('moss-open-brain', { detail: { tab: 'rsi' } }));
-    setTimeout(() => document.getElementById('brain-emotion-arc')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
-  },
-  onOpenDiagnostics: () => {
-    if (document.body.dataset.authRole === 'C') { modals.open('settings', { tab: 'audio' }); return; }
-    window.dispatchEvent(new CustomEvent('moss-open-brain', { detail: { tab: 'rsi' } }));
-    setTimeout(() => document.getElementById('brain-readiness-matrix')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
-  },
-  onAuditionEmotion: () => {
-    modals.open('settings', { tab: 'audio' });
-    setTimeout(() => {
-      document.getElementById('set-emotion-palette-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      const btn = document.getElementById('set-emotion-audition');
-      if (btn && !btn.disabled) btn.click();
-      else setTimeout(() => { const b = document.getElementById('set-emotion-audition'); if (b && !b.disabled) b.click(); }, 250);
-    }, 60);
-  },
-  onPreviewThinking: () => stageThinkMatrix.preview(5200),
-  onToggleDrawer: () => commsDrawer?.toggle(),
-  onToggleDetach: () => commsDrawer?.toggleDetach(),
-  onToggleZen: () => toggleZenMode(),
-  onResetLayout: () => { railLayout?.reset(); commsDrawer?.resetLayout(); },
-  onToggleMute: () => voiceCoord.toggleMeetingMute(),
-  onToggleVoiceLive: () => { void voiceCoord.toggleRealtimeLive(); },
-  onSelectVoiceBackend: (mode) => { void voiceCoord.selectVoiceBackend(mode); },
-  onSelectPersonality: (id) => void api.postAction('select-personality', { id }).then(() => authPrefs?.savePrefs({ personality_id: id })).catch(reportFailure),
-  onSelectModel: (id) => void api.postAction('select-model', { id }).catch(reportFailure),
-  onCycleCamera: () => stage.cycleCamera(),
-  onResetCamera: () => stage.resetCamera(),
-  onToggleGesture: () => { if (gestureStageBtn && !gestureStageBtn.disabled) gestureStageBtn.click(); },
-  onOpenModal: (name, opts) => modals.open(name, opts),
-  onSwitchAuth: () => authPrefs?.openGate({ switchMode: true }),
-  onSendPrompt: (prompt) => { commsDrawer?.open(); void dialogue.fillComposer(prompt, { submit: true }); },
-  onSetSleepTimer: (minutes) => { modeArmedSleep = false; hudPopups.setSleepTimer(minutes); },
-  onOpenBrain: () => brainStripBtn?.click(),
 });
 
 /* ── Instantiate Subsystems ── */
@@ -312,8 +209,8 @@ const stage = createStageController({
 
 const stageOpsHud = createStageOpsHudController({
   containerEl: document.getElementById('stage-ops-hud'),
-  onCancelDelegated: (turn) => cancelDelegatedTurn(turn).catch(reportFailure),
-  onLocateTurn: (turnId, chatId) => void locateTurnInChat(turnId, chatId),
+  onCancelDelegated: (turn) => appShortcuts.cancelDelegatedTurn(turn).catch(reportFailure),
+  onLocateTurn: (turnId, chatId) => void appShortcuts.locateTurnInChat(turnId, chatId),
   onStopVoice: () => voiceCoord.stopSpeech(),
   onToggleLive: () => { void voiceCoord.toggleRealtimeLive(); },
 });
@@ -384,15 +281,11 @@ const api = createMossApi({
     dialogue.renderState(state);
     stageOpsHud.update(state.live_ops || null);
     const activeThink = [...(state.turns || [])].reverse().find((tr) => tr?.status === 'thinking');
+    const ts = activeThink?.thinking_stage;
     const thinkPayload = state.live_ops?.thinking || (activeThink ? {
-      turn_id: activeThink.id,
-      phase: activeThink.thinking_stage?.phase || 'perceive',
-      started_at: activeThink.thinking_stage?.started_at || activeThink.created_at,
-      route: activeThink.thinking_stage?.route || '',
-      model: activeThink.thinking_stage?.model || currentModelName,
-      active_tools: activeThink.thinking_stage?.active_tools || [],
-      memory_hits: activeThink.thinking_stage?.memory_hits || 0,
-      detail: activeThink.thinking_stage?.detail || '',
+      turn_id: activeThink.id, phase: ts?.phase || 'perceive', started_at: ts?.started_at || activeThink.created_at,
+      route: ts?.route || '', model: ts?.model || currentModelName, active_tools: ts?.active_tools || [],
+      memory_hits: ts?.memory_hits || 0, detail: ts?.detail || '',
     } : null);
     stageThinkMatrix.update(thinkPayload);
     stage.updateLiveOps(state.live_ops || null);
@@ -456,16 +349,11 @@ const api = createMossApi({
     stage?.setEmotionResonance?.(latestReplied?.emotion || null);
     const latestTs = latestTurn?.replied_at ? Date.parse(latestTurn.replied_at) : latestTurn?.created_at ? Date.parse(latestTurn.created_at) : 0;
     benben?.updateContext({
-      thinking: lastStateWorking,
-      mediaPlaying: hudPopups.hasPlayingMedia(),
-      turnError: latestTurn?.status === 'error',
-      pendingApproval: latestTurn?.status === 'pending',
-      lastUserText: latestTurn?.user || '',
-      lastReplyText: latestTurn?.reply || '',
-      lastTurnAt: Number.isFinite(latestTs) ? latestTs : 0,
-      lastTools: latestTurn?.holo_tools || [],
-      emotionMood: latestReplied?.emotion?.benben_mood || '',
-      emotionTag: latestReplied?.emotion || null,
+      thinking: lastStateWorking, mediaPlaying: hudPopups.hasPlayingMedia(),
+      turnError: latestTurn?.status === 'error', pendingApproval: latestTurn?.status === 'pending',
+      lastUserText: latestTurn?.user || '', lastReplyText: latestTurn?.reply || '',
+      lastTurnAt: Number.isFinite(latestTs) ? latestTs : 0, lastTools: latestTurn?.holo_tools || [],
+      emotionMood: latestReplied?.emotion?.benben_mood || '', emotionTag: latestReplied?.emotion || null,
     });
     statusDeck.syncAuthorityDeck();
     statusDeck.updateBannerAndStage();
@@ -511,7 +399,7 @@ const telemetry = createTelemetryController({
     cityPicker.scrollIntoView();
   },
   onDismissTimer: (id) => api.dismissTimer(id).catch(reportFailure),
-  onOpenTimerSource: (item) => { void locateTimer(item); },
+  onOpenTimerSource: (item) => { void appShortcuts.locateTurnInChat(item.turn_id, item.chat_id); },
   async onSelectMedia({ chatId, turnId, item, index }) {
     const state = await selectMedia({ chatId, turnId, item, index });
     if (state) hudPopups.openByType('media');
@@ -614,20 +502,6 @@ function reportFailure(error) {
   return null;
 }
 
-async function locateTurnInChat(turnId, chatId) {
-  try {
-    if (chatId && chatId !== api.getState()?.chat_id) {
-      await api.postAction('switch-chat', { id: chatId });
-    }
-    commsDrawer?.open();
-    if (turnId) dialogue.scrollToTurn(turnId);
-  } catch (error) { reportFailure(error); }
-}
-
-async function locateTimer(item) {
-  await locateTurnInChat(item.turn_id, item.chat_id);
-}
-
 async function selectMedia({ chatId, turnId, item, index }) {
   voiceCoord.prepareOutput();
   try {
@@ -681,12 +555,6 @@ async function sendDialogueMessage(text, { playback = false } = {}) {
   }
 }
 
-function cancelDelegatedTurn(turn) {
-  voiceCoord.silenceWeather(turn.id);
-  const verb = (turn?.weather_job || turn?.delegated_job?.kind === 'weather') ? 'cancel-weather' : 'cancel-delegated';
-  return api.postAction(verb, { turn_id: turn.id, chat_id: turn.chat_id });
-}
-
 const dialogue = createDialogueController({
   emoFilterEl: document.getElementById('dialogue-emo-filter'),
   onSendMessage: sendDialogueMessage,
@@ -704,8 +572,8 @@ const dialogue = createDialogueController({
     voiceCoord.userAction('cancel', { turn_id: turnId }, api.getState());
     return api.postAction('cancel', { turn_id: turnId, ...scope });
   },
-  onCancelWeather: cancelDelegatedTurn,
-  onCancelDelegated: cancelDelegatedTurn,
+  onCancelWeather: (turn) => appShortcuts.cancelDelegatedTurn(turn),
+  onCancelDelegated: (turn) => appShortcuts.cancelDelegatedTurn(turn),
   async onReplaceReply({ turnId, chatId, text }) {
     voiceCoord.userAction('cancel', { turn_id: turnId }, api.getState());
     await api.postAction('cancel', { turn_id: turnId, chat_id: chatId, conversation_only: true });
@@ -763,16 +631,7 @@ const dialogue = createDialogueController({
     if (data && typeof data === 'object' && Array.isArray(data.turns)) api.acceptState(data);
     return true;
   },
-  onSlashCommand(action) {
-    if (action === 'toggle-mute') voiceCoord.toggleMeetingMute();
-    else if (action === 'toggle-zen') toggleZenMode();
-    else if (action === 'toggle-float') commsDrawer?.toggleDetach();
-    else if (action === 'open-cmdk') cmdkPalette.open();
-    else if (action === 'open-history') modals.open('history');
-    else if (action === 'toggle-gesture') {
-      if (gestureStageBtn && !gestureStageBtn.disabled) gestureStageBtn.click();
-    }
-  },
+  onSlashCommand: (action) => appShortcuts.handleSlashCommand(action),
   onSuggestionClick: (prompt) => {
     if (!prompt) return false;
     commsDrawer?.open();
@@ -833,64 +692,16 @@ const consoleSettings = createSettingsController({
   },
 });
 
-// Language switch
-for (const opt of document.querySelectorAll('.fui-lang__opt')) {
-  opt.addEventListener('click', () => {
-    setLocale(opt.lang);
-    authPrefs?.savePrefs({ locale: opt.lang });
-  });
-}
+// Language & locale sync
 onLocaleChange(() => {
   statusDeck.updateStripLink();
   statusDeck.updateBannerAndStage();
-  stage.refreshI18n();
-  stageOpsHud.refreshI18n();
-  stageThinkMatrix.refreshI18n();
-  hudPopups.refreshI18n();
-  telemetry.refreshI18n();
-  dialogue.refreshI18n();
-  modals.refreshI18n();
-  badge.refreshI18n();
-  cityPicker.refreshI18n();
-  miniMoss.refreshI18n();
-  gestures?.refreshI18n();
-  benben?.refreshI18n();
+  [stage, stageOpsHud, stageThinkMatrix, hudPopups, telemetry, dialogue, modals, badge, cityPicker, miniMoss, gestures, benben, voiceCoord].forEach((c) => c?.refreshI18n?.());
   commsDrawer?.refreshLocale();
   syncPersonalityTag(api.getState());
   statusDeck.syncAuthorityDeck();
   tacticalModes.render();
   cmdkPalette.refreshI18n();
-  voiceCoord.refreshI18n();
-});
-
-// Keyboard shortcuts (non-conflicting with inputs, textareas, and open dialogs)
-document.addEventListener('keydown', (e) => {
-  const key = e.key.toLowerCase();
-  if ((e.ctrlKey || e.metaKey) && key === 'k') { e.preventDefault(); cmdkPalette.open(); return; }
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'm') { e.preventDefault(); voiceCoord.toggleMeetingMute(); return; }
-  if (e.altKey && key === 'c') { e.preventDefault(); commsDrawer?.toggle(); return; }
-  if (e.altKey && key === 'z') { e.preventDefault(); toggleZenMode(); return; }
-  if (e.key === 'Escape' && zenMode && !document.querySelector('dialog[open]')) { e.preventDefault(); toggleZenMode(false); return; }
-  if (e.altKey && key === 'm') { e.preventDefault(); commsDrawer?.open(); voiceCoord.toggleMic(); return; }
-  if ((e.altKey && key === 'g') || ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'g')) {
-    e.preventDefault();
-    if (gestureStageBtn && !gestureStageBtn.disabled) gestureStageBtn.click();
-    return;
-  }
-  const tag = e.target?.tagName;
-  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable || document.querySelector('dialog[open]');
-  if (typing) return;
-  if (e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey && tag !== 'BUTTON' && tag !== 'A') {
-    if (hudPopups.toggleActiveMedia()) e.preventDefault();
-  } else if (e.altKey && e.key === 'ArrowRight') {
-    if (hudPopups.skipActiveMedia(1)) e.preventDefault();
-  } else if (e.altKey && e.key === 'ArrowLeft') {
-    if (hudPopups.skipActiveMedia(-1)) e.preventDefault();
-  } else if (e.shiftKey && e.key === 'ArrowRight') {
-    if (hudPopups.seekActiveMedia(10)) e.preventDefault();
-  } else if (e.shiftKey && e.key === 'ArrowLeft') {
-    if (hudPopups.seekActiveMedia(-10)) e.preventDefault();
-  }
 });
 
 const brainDeck = createBrainDeckController({
@@ -904,30 +715,7 @@ const brainDeck = createBrainDeckController({
   onAddLog: (entry) => telemetry.addLog(entry),
 });
 
-/* ── v5.5/v8.6: Zen Mode, Slide-Out Comms Drawer, Dual-Rail Layout & Backend Auth/Prefs ── */
-function toggleZenMode(force) {
-  const next = typeof force === 'boolean' ? force : !zenMode;
-  if (next === zenMode) return;
-  zenMode = next;
-  if (zenMode) { telemetry.setFrozen(true); miniMoss.setFrozen(true); benben?.setFrozen(true); }
-  document.body.dataset.zen = String(zenMode);
-  if (!zenMode) { const f = api.isPaused(); telemetry.setFrozen(f); miniMoss.setFrozen(f); benben?.setFrozen(f); }
-  if (stageZenBar) stageZenBar.hidden = !zenMode;
-  if (zenStripBtn) {
-    zenStripBtn.setAttribute('aria-pressed', String(zenMode));
-    if (zenMode) zenStripBtn.dataset.state = 'warn';
-    else zenStripBtn.removeAttribute('data-state');
-  }
-  if (zenMode) { preZenDrawerOpen = Boolean(commsDrawer?.isOpen()); if (preZenDrawerOpen) commsDrawer?.close(); }
-  else if (preZenDrawerOpen) { preZenDrawerOpen = false; commsDrawer?.open(); }
-  const kickResize = () => window.dispatchEvent(new Event('resize'));
-  requestAnimationFrame(kickResize); /* fui-lint-ignore: R15 one-shot post-layout 3D stage resize on Zen toggle */
-  setTimeout(kickResize, 180);
-}
-zenStripBtn?.addEventListener('click', () => toggleZenMode());
-document.getElementById('stage-zen-exit')?.addEventListener('click', () => toggleZenMode(false));
-document.getElementById('stage-zen-comms')?.addEventListener('click', () => commsDrawer?.toggle());
-
+/* ── v5.5/v8.6: Slide-Out Comms Drawer, Dual-Rail Layout, Shortcuts & Backend Auth/Prefs ── */
 commsDrawer = createCommsDrawerController({
   onModeChange(st) { authPrefs?.savePrefs({ comms_drawer: st }); },
 });
@@ -940,12 +728,7 @@ const desktopBridge = createDesktopBridge({
   maxBtn: document.getElementById('win-max-btn'),
   closeBtn: document.getElementById('win-close-btn'),
   badgeEl: document.getElementById('win-native-badge'),
-  onTrayAction(action) {
-    if (action === 'zen') toggleZenMode();
-    else if (action === 'brain') brainStripBtn?.click();
-    else if (action === 'settings') modals.open('settings');
-    else if (action === 'focus-input') commsDrawer?.open();
-  },
+  onTrayAction: (action) => appShortcuts.handleTrayAction(action),
 });
 
 let suppressLayoutSave = false;
@@ -971,11 +754,9 @@ authPrefs = createAuthPrefsController({
     if (prefs.rail_layout && Array.isArray(prefs.rail_layout.left)) {
       suppressLayoutSave = true;
       try {
-        for (const id of prefs.rail_layout.right || []) railLayout.moveCard(id, 'right');
-        for (const id of prefs.rail_layout.left || []) railLayout.moveCard(id, 'left');
-      } finally {
-        suppressLayoutSave = false;
-      }
+        (prefs.rail_layout.right || []).forEach((id) => railLayout.moveCard(id, 'right'));
+        prefs.rail_layout.left.forEach((id) => railLayout.moveCard(id, 'left'));
+      } finally { suppressLayoutSave = false; }
     }
     if (typeof prefs.meeting_mute === 'boolean') voiceCoord.setMeetingMute(prefs.meeting_mute, { persist: false });
     if (prefs.locale === 'en' || prefs.locale === 'zh-CN') setLocale(prefs.locale, { persist: false });
@@ -993,18 +774,45 @@ authPrefs = createAuthPrefsController({
   },
 });
 
+appShortcuts = createAppShortcuts({
+  els: {
+    rootEl: document.body, gestureStageBtn, brainStripBtn, zenStripBtn, stageZenBar,
+    stageZenExitBtn: document.getElementById('stage-zen-exit'),
+    stageZenCommsBtn: document.getElementById('stage-zen-comms'),
+    lexiconCardEl: document.getElementById('set-lexicon-card'),
+    emotionPaletteCardEl: document.getElementById('set-emotion-palette-card'),
+    emotionAuditionBtn: document.getElementById('set-emotion-audition'),
+    brainEmotionArcEl: document.getElementById('brain-emotion-arc'),
+    brainReadinessMatrixEl: document.getElementById('brain-readiness-matrix'),
+    langBtns: [...document.querySelectorAll('.fui-lang__opt')],
+  },
+  api, authPrefs, dialogue, hudPopups, miniMoss, modals, stage, stageThinkMatrix, tacticalModes, telemetry, voiceCoord,
+  getBenBen: () => benben, getCmdkPalette: () => cmdkPalette, getCommsDrawer: () => commsDrawer,
+  getRailLayout: () => railLayout, setModeArmedSleep: (v) => { modeArmedSleep = Boolean(v); },
+  reportFailure, hasOpenDialog: () => Boolean(document.querySelector('dialog[open]')),
+});
+
+const cmdkPalette = createCmdkPaletteController({
+  dlgEl: document.getElementById('dlg-cmdk'),
+  inputEl: document.getElementById('cmdk-input'),
+  listEl: document.getElementById('cmdk-list'),
+  prefixBarEl: document.getElementById('cmdk-prefix-bar'),
+  triggerBtn: document.getElementById('strip-cmdk'),
+  isAdmin: () => Boolean(authPrefs?.isAdmin()),
+  getMode: () => api.getMode(),
+  getState: () => api.getState(),
+  getModels: () => latestModels,
+  getTacticalMode: () => tacticalModes.getCurrent(),
+  getTacticalModes: () => tacticalModes.getModes(),
+  ...appShortcuts.getCmdkHandlers(),
+});
+
 /* ── Boot Sequence ── */
 benben = createBenBenController();
 controllersReady = true;
 miniMoss.setPreset(stage.getStatus().cameraId);
 setLocale(initialLocale(), { persist: false });
-const bootPaused = api.isPaused();
-document.body.dataset.frozen = String(bootPaused);
-stage.setFrozen(bootPaused);
-stageThinkMatrix.setFrozen(bootPaused);
-miniMoss.setFrozen(bootPaused);
-telemetry.setFrozen(bootPaused);
-benben.setFrozen(bootPaused);
+appShortcuts.applyFrozen(api.isPaused());
 window.addEventListener('moss-providers-changed', () => void api.refreshModels());
 void authPrefs.init().then((ident) => {
   if (ident?.statusUnavailable || !ident?.enabled) {

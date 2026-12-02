@@ -1,6 +1,6 @@
 [package]
 name = "moss_550w_desktop"
-version = "9.6.0"
+version = "10.0.0"
 description = "MOSS 550W Native Cross-Platform Desktop Client"
 authors = ["MOSS 550W Team"]
 edition = "2021"

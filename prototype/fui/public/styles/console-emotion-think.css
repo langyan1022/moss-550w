@@ -813,3 +813,30 @@ body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region]:active { cu
   font-size: var(--fui-num-sm); color: var(--fui-text-dim);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* ── 8. v10.0 Mobile One-Tap Mission Preset Cycle Chip (#m-preset-chip) ── */
+.m-controls__btns { gap: 4px; max-width: 100%; flex-wrap: wrap; }
+.m-preset-chip,
+.m-vox-backend { padding: 0 4px; letter-spacing: 0.04em; }
+.m-preset-chip {
+  height: 18px;
+  border: 1px solid var(--s, var(--fui-line-3));
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--s, var(--fui-text-dim));
+  font-family: var(--fui-font-mono);
+  font-size: var(--fui-text-micro);
+  line-height: 1;
+  flex: none;
+  cursor: pointer;
+  transition: border-color var(--fui-dur-fast) var(--fui-ease),
+              background-color var(--fui-dur-fast) var(--fui-ease),
+              color var(--fui-dur-fast) var(--fui-ease);
+}
+.m-preset-chip:hover:not(:disabled) {
+  border-color: var(--fui-line-hi);
+  background: var(--fui-surface-2);
+  color: var(--fui-text-hi);
+}
+.m-preset-chip[data-preset]:not([data-preset=""]) { border-left: 2px solid var(--s, var(--fui-act)); }
+.m-preset-chip:disabled { opacity: 0.6; cursor: default; }

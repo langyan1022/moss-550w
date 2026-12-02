@@ -45,6 +45,7 @@ LEAF_NO_BRAIN_MODULES = (
     "emotion_tags.py",
     "emotion_timeline.py",
     "system_readiness.py",
+    "mission_presets.py",
 )
 
 FILE_LINE_LIMITS = {
@@ -61,6 +62,7 @@ FILE_LINE_LIMITS = {
     "emotion_tags.py": 520,
     "emotion_timeline.py": 380,
     "system_readiness.py": 300,
+    "mission_presets.py": 280,
     "proactive_pulse.py": 920,
     "soul_memory.py": 850,
     "media_chat.py": 1150,
@@ -68,7 +70,8 @@ FILE_LINE_LIMITS = {
     "sag_knowledge.py": 950,
     "rsi_engine.py": 900,
     "release_gate.py": 1000,
-    "fui/public/js/app.js": 1050,
+    "fui/public/js/app.js": 920,
+    "fui/public/js/app-shortcuts.js": 280,
     "fui/public/js/brain-deck.js": 880,
     "fui/public/js/console-settings.js": 750,
     "fui/public/js/dialogue.js": 880,

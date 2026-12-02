@@ -10,7 +10,7 @@
  * Factory-injected DOM & callbacks — zero bare DOM ID/selector lookups.
  */
 import { escapeHtml } from '../hud/utils.js';
-import { getLocale, t } from '../i18n.js';
+import { getLocale, onLocaleChange, t } from '../i18n.js';
 import { safeCopyText } from '../safe-web.js';
 import { createMobileDelegatedVoxQueue } from './delegated-vox-queue.js';
 
@@ -27,6 +27,7 @@ const MODE_META = {
   night: { label: '深夜', state: 'info' },
   briefing: { label: '简报', state: 'intel' },
 };
+const MODE_ALIASES = { brief: 'briefing', ops: 'focus' };
 
 const C_SAFE_SKILLS = [
   { id: 'c-weather', name: '今日天气', category: 'safe', prompt: '查一下今天的天气和穿衣建议' },
@@ -46,6 +47,10 @@ const THINK_STAGES = [
 ];
 const EMO_FILTER_FAMILIES = ['all', 'core', 'warmth', 'joy', 'wonder', 'gravity'];
 const ACTIVE_TURN_STATES = new Set(['thinking', 'pending', 'saving']);
+const MISSION_PRESETS = [
+  ['focus', 'SCN:FOCUS', 'data'], ['cinema', 'SCN:ZEN', 'data'], ['duplex', 'SCN:LIVE', 'ok'],
+  ['night', 'SCN:NIGHT', 'idle'], ['briefing', 'SCN:BRIEF', 'ok'],
+];
 
 function mkEl(tag, className = '', text = '') {
   const node = document.createElement(tag);
@@ -151,7 +156,7 @@ export function createMobileTacticalUi({
   renameBtn, renameBar, renameInput, renameCancelBtn,
   getActiveChat, onChatRenamed, onSendText, onAuthRequired, onFlashError, onModeApplied,
   onStopSpeak, isVoiceBusy, shouldAutoSpeak, onSpeakDelegated, onDelegatedNotice,
-  onEmotionFilterChange,
+  onEmotionFilterChange, onSelectPreset,
 }) {
   const expandedTraceIds = new Set();
   let isAdmin = false, trayOpen = false, skillsLoading = false, skillsAbort = null, lastSkillsFetchAt = 0;
@@ -159,30 +164,50 @@ export function createMobileTacticalUi({
   let currentMode = 'companion', modesList = DEFAULT_TACTICAL_MODES;
   let modeStripOpen = false, modeBusy = false, modeAbort = null, modeLoadedOwner = null;
   let renameBarOpen = false, renameBusy = false, renameAbort = null, activeRenameChatId = '';
-  let backendChip = voiceBackendEl || null;
+  let backendChip = voiceBackendEl || null, presetChip = null, activePreset = '', presetBusy = false;
   let activeEmoFamily = 'all', emoFilterEl = null, lastEmoTurns = [];
 
   const voxQueue = createMobileDelegatedVoxQueue({
-    voxCaptionEl,
-    onStopSpeak,
-    isVoiceBusy,
-    shouldAutoSpeak,
-    onSpeakDelegated,
-    onDelegatedNotice,
+    voxCaptionEl, onStopSpeak, isVoiceBusy, shouldAutoSpeak, onSpeakDelegated, onDelegatedNotice,
   });
+
+  function ensurePresetChip() {
+    if (presetChip) return presetChip;
+    const host = modeBtn?.parentElement;
+    if (!host || typeof host.append !== 'function') return null;
+    const chip = mkEl('button', 'fui-badge fui-num m-preset-chip');
+    chip.type = 'button'; chip.id = 'm-preset-chip';
+    chip.addEventListener('click', () => {
+      if (presetBusy) return;
+      const idx = MISSION_PRESETS.findIndex(([k]) => k === activePreset);
+      const nextId = MISSION_PRESETS[(idx + 1) % MISSION_PRESETS.length][0];
+      presetBusy = true; renderPresetChip();
+      Promise.resolve(onSelectPreset?.(nextId)).finally(() => { presetBusy = false; renderPresetChip(); });
+    });
+    host.append(chip);
+    return (presetChip = chip);
+  }
+
+  function renderPresetChip() {
+    const chip = ensurePresetChip();
+    if (!chip) return;
+    const meta = MISSION_PRESETS.find(([k]) => k === activePreset);
+    const tag = meta ? meta[1] : 'SCN:STD';
+    const isEn = getLocale().startsWith('en');
+    chip.textContent = tag; chip.dataset.preset = meta ? activePreset : ''; chip.dataset.state = meta ? meta[2] : 'data';
+    chip.disabled = presetBusy;
+    chip.title = isEn ? `550W Preset: ${tag} (tap to cycle)` : `550W 任务场景: ${tag}（点击循环切换）`;
+    chip.setAttribute('aria-label', isEn ? `Cycle mission preset, current ${tag}` : `切换任务场景，当前 ${tag}`);
+  }
 
   function ensureBackendChip() {
     if (backendChip) return backendChip;
     const host = modeBtn?.parentElement;
     if (!host || typeof host.append !== 'function') return null;
     const chip = mkEl('span', 'fui-badge fui-num m-vox-backend');
-    chip.id = 'm-vox-backend';
-    chip.dataset.voxBackend = 'true';
-    chip.dataset.state = 'data';
-    chip.hidden = true;
+    chip.id = 'm-vox-backend'; chip.dataset.voxBackend = 'true'; chip.dataset.state = 'data'; chip.hidden = true;
     host.append(chip);
-    backendChip = chip;
-    return backendChip;
+    return (backendChip = chip);
   }
 
   function setVoiceBackend(info) {
@@ -531,14 +556,12 @@ export function createMobileTacticalUi({
     cnt.hidden = true;
     bar.replaceChildren(...btns, cnt);
     parent.insertBefore(bar, anchor.nextSibling);
-    emoFilterEl = bar;
-    return emoFilterEl;
+    return (emoFilterEl = bar);
   }
 
   function syncEmotionFilter(turns) {
     lastEmoTurns = Array.isArray(turns) ? turns : [];
-    const hasTags = lastEmoTurns.some((tr) => Boolean(tr?.emotion?.family));
-    if (!hasTags) {
+    if (!lastEmoTurns.some((tr) => Boolean(tr?.emotion?.family))) {
       activeEmoFamily = 'all';
       if (emoFilterEl) emoFilterEl.hidden = true;
       return;
@@ -548,8 +571,7 @@ export function createMobileTacticalUi({
     bar.hidden = false;
     bar.setAttribute('aria-label', t('dialogue.emo_filter_label'));
     for (const b of bar.querySelectorAll('[data-emo-family]')) {
-      const key = b.dataset.emoFamily;
-      const lbl = t(`dialogue.emo_filter_${key}`);
+      const key = b.dataset.emoFamily, lbl = t(`dialogue.emo_filter_${key}`);
       b.textContent = lbl === `dialogue.emo_filter_${key}` ? key.toUpperCase() : lbl;
       b.setAttribute('aria-pressed', String(key === activeEmoFamily));
     }
@@ -557,12 +579,9 @@ export function createMobileTacticalUi({
     if (cntEl) {
       const filtered = activeEmoFamily !== 'all';
       cntEl.hidden = !filtered;
-      if (filtered) {
-        const shown = lastEmoTurns.filter((tr) => tr?.emotion?.family === activeEmoFamily || ACTIVE_TURN_STATES.has(tr?.status)).length;
-        cntEl.textContent = t('dialogue.emo_filter_count', { shown, total: lastEmoTurns.length });
-      } else {
-        cntEl.textContent = '';
-      }
+      cntEl.textContent = filtered
+        ? t('dialogue.emo_filter_count', { shown: lastEmoTurns.filter((tr) => tr?.emotion?.family === activeEmoFamily || ACTIVE_TURN_STATES.has(tr?.status)).length, total: lastEmoTurns.length })
+        : '';
     }
   }
 
@@ -571,8 +590,15 @@ export function createMobileTacticalUi({
     syncEmotionFilter(lastEmoTurns);
   }
 
+  function refreshI18n() {
+    if (lastEmoTurns.length) syncEmotionFilter(lastEmoTurns);
+    renderPresetChip();
+  }
+  const stopLocaleSub = onLocaleChange(refreshI18n);
+
   syncQuickBar();
   renderModeUi();
+  renderPresetChip();
 
   return {
     setRole(nextIsAdmin, ownerCode = '') {
@@ -584,11 +610,7 @@ export function createMobileTacticalUi({
       renderModeUi();
       if (ownerChanged) { modeLoadedOwner = code; void loadTacticalMode(); }
       if (!isAdmin) {
-        skillsAbort?.abort();
-        skillsAbort = null;
-        skillsCache = [];
-        lastSkillsFetchAt = 0;
-        skillsLoading = false;
+        skillsAbort?.abort(); skillsAbort = null; skillsCache = []; lastSkillsFetchAt = 0; skillsLoading = false;
         renderSkillsTray();
         return;
       }
@@ -596,11 +618,19 @@ export function createMobileTacticalUi({
       if (ownerChanged || lastSkillsFetchAt === 0) void loadAdminSkills({ force: true });
     },
     syncMode(modeId) {
-      if (typeof modeId === 'string' && modeId && !modeBusy && modeId !== currentMode) {
-        currentMode = modeId;
+      const raw = String(modeId || '').trim().toLowerCase();
+      const norm = MODE_ALIASES[raw] || raw;
+      if (MODE_META[norm] && !modeBusy && norm !== currentMode) {
+        currentMode = norm;
         renderModeUi();
       }
     },
+    syncPreset(presetId) {
+      const id = String(presetId || '').trim().toLowerCase();
+      activePreset = MISSION_PRESETS.some(([k]) => k === id) ? id : '';
+      renderPresetChip();
+    },
+    refreshI18n,
     setVoiceBackend,
     createCopyButton(turn) {
       const replyText = String(turn?.reply ?? '');
@@ -693,14 +723,8 @@ export function createMobileTacticalUi({
       if (hint) el.title = hint;
       return el;
     },
-    renderToolSteps(bodyEl, turn) {
-      const node = buildToolSteps(turn);
-      if (node && bodyEl) bodyEl.append(node);
-    },
-    renderMiniTrace(bodyEl, turn) {
-      const node = buildMiniTrace(turn);
-      if (node && bodyEl) bodyEl.append(node);
-    },
+    renderToolSteps(bodyEl, turn) { const node = buildToolSteps(turn); if (node && bodyEl) bodyEl.append(node); },
+    renderMiniTrace(bodyEl, turn) { const node = buildMiniTrace(turn); if (node && bodyEl) bodyEl.append(node); },
     syncSuggestions(msgEl, turn, isLatest) {
       if (!msgEl) return;
       const existing = msgEl.querySelector('.m-suggest');
@@ -717,38 +741,26 @@ export function createMobileTacticalUi({
       wrap.setAttribute('aria-label', '智能追问');
       for (const item of items) {
         const prompt = String(item.prompt || item.label || '').trim();
-        const label = String(item.label || item.prompt || '').trim().slice(0, 20);
-        const chip = mkEl('button', 'm-suggest__chip', label);
-        chip.type = 'button';
-        chip.dataset.kind = String(item.kind || 'general');
-        chip.title = prompt;
-        chip.setAttribute('aria-label', prompt);
+        const chip = mkEl('button', 'm-suggest__chip', String(item.label || item.prompt || '').trim().slice(0, 20));
+        chip.type = 'button'; chip.dataset.kind = String(item.kind || 'general');
+        chip.title = prompt; chip.setAttribute('aria-label', prompt);
         chip.addEventListener('click', () => void onSendText?.(prompt));
         wrap.append(chip);
       }
       if (existing) existing.replaceWith(wrap);
       else msgEl.append(wrap);
     },
-    syncEmotionFilter,
-    getEmotionFamily: () => activeEmoFamily,
-    resetEmotionFilter,
-    renderVoxCaption: voxQueue.renderVoxCaption,
-    observeDelegatedTurns: voxQueue.observeDelegatedTurns,
-    enqueueDelegatedResult: voxQueue.enqueueDelegatedResult,
-    cancelDelegatedResult: voxQueue.cancelDelegatedResult,
-    flushDelegatedQueue: voxQueue.flushDelegatedQueue,
-    clearDelegatedQueue: voxQueue.clearDelegatedQueue,
+    syncEmotionFilter, getEmotionFamily: () => activeEmoFamily, resetEmotionFilter,
+    renderVoxCaption: voxQueue.renderVoxCaption, observeDelegatedTurns: voxQueue.observeDelegatedTurns,
+    enqueueDelegatedResult: voxQueue.enqueueDelegatedResult, cancelDelegatedResult: voxQueue.cancelDelegatedResult,
+    flushDelegatedQueue: voxQueue.flushDelegatedQueue, clearDelegatedQueue: voxQueue.clearDelegatedQueue,
     getDelegatedQueueState: voxQueue.getDelegatedQueueStatus,
     reset() {
-      expandedTraceIds.clear();
-      setTrayOpen(false);
-      setModeStripOpen(false);
-      syncRenameTarget('');
-      lastEmoTurns = [];
-      resetEmotionFilter();
-      voxQueue.reset();
+      expandedTraceIds.clear(); setTrayOpen(false); setModeStripOpen(false); syncRenameTarget('');
+      activePreset = ''; renderPresetChip(); lastEmoTurns = []; resetEmotionFilter(); voxQueue.reset();
     },
     teardown() {
+      stopLocaleSub?.();
       for (const ac of [skillsAbort, modeAbort, renameAbort]) ac?.abort();
       skillsAbort = modeAbort = renameAbort = null;
     },

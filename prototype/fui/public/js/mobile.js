@@ -118,6 +118,33 @@ async function loadModels() {
   } catch { /* ignore */ }
 }
 
+async function loadPresets() {
+  try {
+    const resp = await fetch('/api/system/presets', { cache: 'no-store' });
+    if (!resp.ok) return;
+    const data = await resp.json().catch(() => null);
+    if (data && typeof data === 'object') tacticalUi.syncPreset(data.active || '');
+  } catch { /* ignore */ }
+}
+
+const PRESET_TO_MODE = {
+  focus: 'focus', cinema: 'companion', duplex: 'companion', night: 'night', briefing: 'briefing',
+};
+
+async function applyMissionPreset(presetId) {
+  const data = await postJson('/api/system/presets', { preset_id: presetId });
+  if (!data) return;
+  const activeId = data.active || presetId;
+  tacticalUi.syncPreset(activeId);
+  const modeId = data.mode || PRESET_TO_MODE[activeId] || data.tactical_mode || data.applied?.mode;
+  if (modeId) tacticalUi.syncMode(modeId);
+  const pers = data?.applied?.personality;
+  if (pers && [...persSel.options].some((o) => o.value === pers)) persSel.value = pers;
+  if (latestMobileState && pers) latestMobileState.personality_id = pers;
+  if (data?.applied) mediaBarCtrl.applyModeSleep(data.applied.sleep_timer_min);
+  if (data.voice_backend_applied) void voiceBridge.refreshVoiceBackend();
+}
+
 const pwaPushMcp = createMobilePwaPushMcp({
   alertBanner: document.getElementById('m-alert-banner'),
   alertBadge: document.getElementById('m-alert-badge'),
@@ -167,6 +194,7 @@ const tacticalUi = createMobileTacticalUi({
   onSpeakDelegated: (text) => voiceBridge.speakReply(text),
   onDelegatedNotice: (notice) => { if (!pwaPushMcp.hasActiveAlert()) pwaPushMcp.showMobileAlert(notice); },
   onEmotionFilterChange: () => { if (latestMobileState) render(latestMobileState); },
+  onSelectPreset: (presetId) => applyMissionPreset(presetId),
   onModeApplied(data) {
     const pers = data?.applied?.personality;
     if (pers && [...persSel.options].some((o) => o.value === pers)) persSel.value = pers;
@@ -600,6 +628,7 @@ let sseAuthChecking = false;
 function connectLive() {
   void loadModels();
   void voiceBridge.refreshVoiceBackend();
+  void loadPresets();
   if (es) es.close();
   es = new EventSource('/api/events');
   es.addEventListener('open', () => {

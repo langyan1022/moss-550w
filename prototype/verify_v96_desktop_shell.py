@@ -39,6 +39,13 @@ def _check(cond: bool, msg: str) -> None:
         raise AssertionError(f"CHECK FAILED: {msg}")
 
 
+def _parse_semver(raw: object, label: str) -> tuple[int, int, int]:
+    _check(isinstance(raw, str) and bool(re.fullmatch(r"\d+\.\d+\.\d+", raw)), f"Invalid semver for {label}: {raw!r}")
+    parts = tuple(int(tok) for tok in str(raw).split("."))
+    _check(parts >= (9, 6, 0), f"Semver regression for {label}: {raw!r} < 9.6.0")
+    return parts  # type: ignore[return-value]
+
+
 def _check_rust_balanced_delimiters(src: str, filename: str) -> None:
     """Verify balanced {}, (), [] in Rust source while ignoring comments, strings, and lifetimes."""
     stack: list[tuple[str, int]] = []
@@ -140,7 +147,7 @@ def test_manifests_and_ci() -> None:
     cargo = tomllib.loads(cargo_path.read_text(encoding="utf-8"))
     pkg = cargo.get("package", {})
     _check(pkg.get("name") == "moss_550w_desktop", f"Unexpected Cargo package.name: {pkg.get('name')}")
-    _check(pkg.get("version") == "9.6.0", f"Unexpected Cargo package.version: {pkg.get('version')}")
+    cargo_ver = _parse_semver(pkg.get("version"), "Cargo.toml package.version")
     _check(pkg.get("edition") == "2021", f"Unexpected Cargo edition: {pkg.get('edition')}")
 
     deps = cargo.get("dependencies", {})
@@ -158,7 +165,7 @@ def test_manifests_and_ci() -> None:
     _check(conf_path.is_file(), f"Missing {conf_path}")
     conf = json.loads(conf_path.read_text(encoding="utf-8"))
     _check(conf.get("productName") == "MOSS 550W", f"Bad productName: {conf.get('productName')}")
-    _check(conf.get("version") == "9.6.0", f"Bad version: {conf.get('version')}")
+    conf_ver = _parse_semver(conf.get("version"), "tauri.conf.json version")
     _check(conf.get("identifier") == "ai.moss550w.desktop", f"Bad identifier: {conf.get('identifier')}")
     _check((conf.get("build") or {}).get("frontendDist") == "../ui", f"Bad frontendDist: {conf.get('build')}")
 
@@ -211,7 +218,12 @@ def test_manifests_and_ci() -> None:
     _check(pkg_json_path.is_file(), f"Missing {pkg_json_path}")
     pkg_json = json.loads(pkg_json_path.read_text(encoding="utf-8"))
     _check(pkg_json.get("name") == "moss-550w-desktop", f"Bad package.json name: {pkg_json.get('name')}")
-    _check(pkg_json.get("version") == "9.6.0", f"Bad package.json version: {pkg_json.get('version')}")
+    pkg_ver = _parse_semver(pkg_json.get("version"), "package.json version")
+    _check(
+        cargo_ver == conf_ver == pkg_ver,
+        f"Desktop shell 3-file version mismatch: Cargo.toml={pkg.get('version')}, "
+        f"tauri.conf.json={conf.get('version')}, package.json={pkg_json.get('version')}",
+    )
     _check(pkg_json.get("private") is True, "package.json must set private: true")
     _check("@tauri-apps/cli" in (pkg_json.get("devDependencies") or {}), "package.json missing @tauri-apps/cli")
     scripts = pkg_json.get("scripts") or {}
