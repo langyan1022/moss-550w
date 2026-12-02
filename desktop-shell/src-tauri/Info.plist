@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>MOSS 550W requires microphone access for local voice wake-word and full-duplex speech conversation.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>MOSS 550W requires camera access for optional local multimodal visual understanding.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>MOSS 550W connects to its local 127.0.0.1 backend service and optional LAN devices.</string>
+</dict>
+</plist>

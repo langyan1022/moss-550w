@@ -1,0 +1,819 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#010305">
+  <title>550W · MOSS NATIVE BOOTLOADER</title>
+  <style>
+    :root {
+      --fui-void:      #010305;
+      --fui-surface-1: #061822;
+      --fui-surface-2: #0b3347;
+      --fui-surface-3: #14465f;
+      --fui-chip:      #39515c;
+      --fui-line-1:    #10303d;
+      --fui-line-2:    #24495b;
+      --fui-line-3:    #5f8596;
+      --fui-line-hi:   #dfeaf0;
+      --fui-text-hi:   #f1f6f8;
+      --fui-text:      #c2d2d9;
+      --fui-text-dim:  #8ea6b1;
+      --fui-text-faint:#5f7c8a;
+      --fui-ok:        #35e1a3;
+      --fui-data:      #4fd0e6;
+      --fui-warn:      #ff9a2e;
+      --fui-act:       var(--fui-warn);
+      --fui-intel:     #ff6b3d;
+      --fui-crit:      #ff645a;
+      --fui-crit-fill: #c8202f;
+      --fui-on-signal: #03121a;
+      --fui-font-sans: "Rajdhani", "Barlow Semi Condensed", Bahnschrift, "DIN Alternate",
+                       "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --fui-font-mono: "JetBrains Mono", "B612 Mono", "IBM Plex Mono", ui-monospace,
+                       "Cascadia Mono", Consolas, "Source Han Mono SC", "Noto Sans Mono CJK SC", monospace;
+      --fui-text-micro: 0.6875rem;
+      --fui-text-label: 0.75rem;
+      --fui-text-sm:    0.875rem;
+      --fui-text-base:  0.9375rem;
+      --fui-text-lg:    1.25rem;
+      --fui-num-sm:     0.6875rem;
+      --fui-num:        0.8125rem;
+      --fui-track-label: 0.12em;
+      --fui-track-title: 0.08em;
+      --fui-radius:         0px;
+      --fui-radius-control: 2px;
+      --fui-space-1: 4px;
+      --fui-space-2: 8px;
+      --fui-space-3: 12px;
+      --fui-space-4: 16px;
+      --fui-dur-fast: 120ms;
+      --fui-dur-base: 180ms;
+      --fui-ease:     cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    :focus-visible { outline: 2px solid var(--fui-data); outline-offset: 2px; }
+
+    html, body.fui {
+      margin: 0;
+      height: 100%;
+      background: var(--fui-void);
+      color: var(--fui-text);
+      font: 500 var(--fui-text-base) / 1.45 var(--fui-font-sans);
+      color-scheme: dark;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .boot-shell {
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      height: 100%;
+      border: 1px solid var(--fui-line-2);
+      background: var(--fui-void);
+    }
+
+    .boot-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--fui-space-2);
+      min-height: 36px;
+      padding: 0 var(--fui-space-3);
+      border-bottom: 1px solid var(--fui-line-2);
+      background: var(--fui-void);
+      cursor: grab;
+    }
+    .boot-strip:active { cursor: grabbing; }
+
+    .boot-strip__brand {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--fui-space-2);
+      min-width: 0;
+      pointer-events: none;
+    }
+    .boot-strip__emblem {
+      width: 48px;
+      height: 16px;
+      flex: none;
+      display: block;
+    }
+    .boot-emblem__ink { fill: var(--fui-text-hi); }
+    .boot-emblem__accent { fill: var(--fui-crit); }
+    .boot-strip__sep {
+      width: 1px;
+      height: 14px;
+      background: var(--fui-line-2);
+      flex: none;
+    }
+    .boot-strip__title {
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      letter-spacing: var(--fui-track-label);
+      color: var(--fui-text-hi);
+      text-transform: uppercase;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .boot-strip__controls {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--fui-space-1);
+      flex: none;
+    }
+    .boot-win-btn {
+      display: inline-grid;
+      place-items: center;
+      width: 26px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid var(--fui-line-3);
+      border-radius: var(--fui-radius-control);
+      background: var(--fui-void);
+      color: var(--fui-text-hi);
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-text-label);
+      line-height: 1;
+      cursor: pointer;
+      transition: border-color var(--fui-dur-fast) var(--fui-ease),
+                  background-color var(--fui-dur-fast) var(--fui-ease),
+                  color var(--fui-dur-fast) var(--fui-ease);
+    }
+    .boot-win-btn:hover {
+      border-color: var(--fui-line-hi);
+      background: var(--fui-surface-2);
+    }
+    .boot-win-btn--close:hover {
+      border-color: var(--fui-crit);
+      background: var(--fui-crit-fill);
+      color: var(--fui-text-hi);
+    }
+
+    .boot-main {
+      display: grid;
+      place-items: center;
+      padding: var(--fui-space-4);
+      min-height: 0;
+      overflow-y: auto;
+    }
+
+    .fui-panel.boot-panel {
+      width: min(680px, 100%);
+      border: 1px solid var(--fui-line-3);
+      border-radius: var(--fui-radius);
+      background: var(--fui-void);
+      display: grid;
+    }
+
+    .boot-panel__head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--fui-space-2);
+      padding: var(--fui-space-2) var(--fui-space-3);
+      border-bottom: 1px solid var(--fui-line-2);
+      border-left: 3px solid var(--fui-data);
+      background: var(--fui-surface-1);
+    }
+    .boot-panel__head[data-state="ok"] { border-left-color: var(--fui-ok); }
+    .boot-panel__head[data-state="warn"] { border-left-color: var(--fui-warn); }
+    .boot-panel__head[data-state="crit"] { border-left-color: var(--fui-crit); }
+
+    .boot-panel__title {
+      margin: 0;
+      font-size: var(--fui-text-sm);
+      font-weight: 700;
+      letter-spacing: var(--fui-track-title);
+      color: var(--fui-text-hi);
+      text-transform: uppercase;
+    }
+    .boot-panel__meta {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--fui-space-2);
+    }
+    .boot-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 7px;
+      border: 1px solid var(--fui-line-3);
+      border-radius: var(--fui-radius-control);
+      background: var(--fui-void);
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      letter-spacing: var(--fui-track-label);
+      color: var(--fui-data);
+      text-transform: uppercase;
+    }
+    .boot-chip[data-state="ok"] { border-color: var(--fui-ok); color: var(--fui-ok); }
+    .boot-chip[data-state="warn"] { border-color: var(--fui-warn); color: var(--fui-warn); }
+    .boot-chip[data-state="crit"] { border-color: var(--fui-crit); color: var(--fui-crit); }
+    .boot-chip__dot {
+      width: 6px;
+      height: 6px;
+      background: currentColor;
+      animation: fui-beat 1.4s linear infinite;
+    }
+    .boot-chip[data-state="ok"] .boot-chip__dot,
+    .boot-chip[data-state="crit"] .boot-chip__dot {
+      animation: none;
+    }
+    @keyframes fui-beat {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0.25; }
+    }
+
+    .boot-elapsed {
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      color: var(--fui-text-dim);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .boot-body {
+      display: grid;
+      gap: var(--fui-space-3);
+      padding: var(--fui-space-3);
+    }
+
+    .boot-hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--fui-space-3);
+      padding: var(--fui-space-2) var(--fui-space-3);
+      border: 1px solid var(--fui-line-1);
+      background: var(--fui-surface-1);
+    }
+    .boot-hero__zh {
+      font-size: var(--fui-text-lg);
+      font-weight: 700;
+      letter-spacing: var(--fui-track-title);
+      color: var(--fui-text-hi);
+      line-height: 1.2;
+    }
+    .boot-hero__en {
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      letter-spacing: var(--fui-track-label);
+      color: var(--fui-text-dim);
+      margin-top: 2px;
+    }
+    .boot-hero__status {
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      color: var(--fui-data);
+      text-align: right;
+      max-width: 240px;
+      overflow-wrap: anywhere;
+    }
+
+    .boot-steps {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--fui-space-2);
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .boot-step {
+      display: grid;
+      gap: 4px;
+      padding: var(--fui-space-2);
+      border: 1px solid var(--fui-line-2);
+      border-top: 2px solid var(--fui-line-2);
+      border-radius: var(--fui-radius);
+      background: var(--fui-void);
+      transition: border-color var(--fui-dur-fast) var(--fui-ease),
+                  background-color var(--fui-dur-fast) var(--fui-ease);
+    }
+    .boot-step[data-state="active"] {
+      border-color: var(--fui-data);
+      border-top-color: var(--fui-act);
+      background: var(--fui-surface-1);
+    }
+    .boot-step[data-state="done"] {
+      border-color: var(--fui-ok);
+      border-top-color: var(--fui-ok);
+    }
+    .boot-step[data-state="error"] {
+      border-color: var(--fui-crit);
+      border-top-color: var(--fui-crit);
+    }
+    .boot-step__top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .boot-step__code {
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      color: var(--fui-text-dim);
+      letter-spacing: var(--fui-track-label);
+    }
+    .boot-step[data-state="active"] .boot-step__code { color: var(--fui-act); }
+    .boot-step[data-state="done"] .boot-step__code { color: var(--fui-ok); }
+    .boot-step[data-state="error"] .boot-step__code { color: var(--fui-crit); }
+
+    .boot-step__badge {
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      color: var(--fui-text-faint);
+    }
+    .boot-step[data-state="active"] .boot-step__badge { color: var(--fui-data); }
+    .boot-step[data-state="done"] .boot-step__badge { color: var(--fui-ok); }
+    .boot-step[data-state="error"] .boot-step__badge { color: var(--fui-crit); }
+
+    .boot-step__name {
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num);
+      font-weight: 700;
+      color: var(--fui-text-hi);
+      letter-spacing: 0.06em;
+    }
+    .boot-step__sub {
+      font-size: var(--fui-text-micro);
+      color: var(--fui-text-dim);
+      line-height: 1.25;
+    }
+
+    .boot-telemetry {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px;
+      border: 1px solid var(--fui-line-1);
+      background: var(--fui-line-1);
+    }
+    .boot-kv {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--fui-space-2);
+      padding: 6px var(--fui-space-2);
+      background: var(--fui-void);
+      min-width: 0;
+    }
+    .boot-kv__k {
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      letter-spacing: var(--fui-track-label);
+      color: var(--fui-text-dim);
+      flex: none;
+    }
+    .boot-kv__v {
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      color: var(--fui-text-hi);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .boot-error {
+      display: grid;
+      gap: var(--fui-space-2);
+      padding: var(--fui-space-2) var(--fui-space-3);
+      border: 1px solid var(--fui-crit);
+      border-left: 3px solid var(--fui-crit);
+      background: var(--fui-surface-1);
+    }
+    .boot-error__title {
+      font-size: var(--fui-text-sm);
+      font-weight: 700;
+      color: var(--fui-crit);
+      letter-spacing: var(--fui-track-label);
+      text-transform: uppercase;
+    }
+    .boot-error__detail {
+      margin: 0;
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      color: var(--fui-text);
+      overflow-wrap: anywhere;
+      line-height: 1.45;
+    }
+    .boot-error__actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--fui-space-2);
+    }
+
+    .boot-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 28px;
+      padding: 0 var(--fui-space-3);
+      border: 1px solid var(--fui-line-3);
+      border-radius: var(--fui-radius-control);
+      background: var(--fui-void);
+      color: var(--fui-text-hi);
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-text-label);
+      font-weight: 600;
+      letter-spacing: var(--fui-track-label);
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: border-color var(--fui-dur-fast) var(--fui-ease),
+                  background-color var(--fui-dur-fast) var(--fui-ease);
+    }
+    .boot-btn:hover {
+      border-color: var(--fui-line-hi);
+      background: var(--fui-surface-2);
+    }
+    .boot-btn--primary {
+      border-color: var(--fui-act);
+      color: var(--fui-act);
+    }
+    .boot-btn--primary:hover {
+      background: var(--fui-surface-2);
+      border-color: var(--fui-line-hi);
+    }
+    .boot-btn--danger {
+      border-color: var(--fui-crit);
+      color: var(--fui-crit);
+    }
+    .boot-btn--danger:hover {
+      background: var(--fui-crit-fill);
+      color: var(--fui-text-hi);
+    }
+    .boot-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .boot-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--fui-space-2);
+      padding: 6px var(--fui-space-3);
+      border-top: 1px solid var(--fui-line-1);
+      font-family: var(--fui-font-mono);
+      font-size: var(--fui-num-sm);
+      color: var(--fui-text-dim);
+    }
+
+    @media (max-width: 620px) {
+      .boot-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .boot-telemetry { grid-template-columns: 1fr; }
+      .boot-hero { flex-direction: column; align-items: flex-start; }
+      .boot-hero__status { text-align: left; max-width: none; }
+    }
+  </style>
+</head>
+<body class="fui">
+  <div class="boot-shell">
+    <header class="boot-strip" id="boot-strip" data-tauri-drag-region>
+      <div class="boot-strip__brand">
+        <svg class="boot-strip__emblem" viewBox="0 0 120 36" role="img" aria-label="550W">
+          <rect x="2" y="4" width="32" height="28" fill="none" stroke="currentColor" stroke-width="2" class="boot-emblem__ink"></rect>
+          <path d="M10 12H26V17H14V20H26V25H10V22H21V19H10Z" class="boot-emblem__ink"></path>
+          <path d="M40 4H72V32H40Z" fill="none" stroke="currentColor" stroke-width="2" class="boot-emblem__ink"></path>
+          <path d="M48 12H64V17H52V20H64V25H48V22H59V19H48Z" class="boot-emblem__ink"></path>
+          <circle cx="98" cy="18" r="12" fill="none" stroke="currentColor" stroke-width="2.5" class="boot-emblem__accent"></circle>
+          <circle cx="98" cy="18" r="4" class="boot-emblem__accent"></circle>
+        </svg>
+        <span class="boot-strip__sep" aria-hidden="true"></span>
+        <span class="boot-strip__title">UEG · 550W NATIVE DESKTOP SHELL</span>
+      </div>
+      <div class="boot-strip__controls">
+        <button class="boot-win-btn" id="boot-min-btn" type="button" aria-label="最小化窗口" title="最小化窗口">─</button>
+        <button class="boot-win-btn boot-win-btn--close" id="boot-close-btn" type="button" aria-label="隐藏至系统托盘" title="隐藏至系统托盘">×</button>
+      </div>
+    </header>
+
+    <main class="boot-main">
+      <section class="fui-panel boot-panel" aria-labelledby="boot-panel-title">
+        <header class="boot-panel__head" id="boot-head" data-state="data">
+          <h1 class="boot-panel__title" id="boot-panel-title">550W · SIDECAR BOOT DIAGNOSTICS</h1>
+          <div class="boot-panel__meta">
+            <span class="boot-chip" id="boot-chip" data-state="data">
+              <i class="boot-chip__dot" aria-hidden="true"></i>
+              <span id="boot-chip-word">BOOTING</span>
+            </span>
+            <time class="boot-elapsed" id="boot-elapsed">00.0s</time>
+          </div>
+        </header>
+
+        <div class="boot-body">
+          <div class="boot-hero">
+            <div>
+              <div class="boot-hero__zh">智能量子计算机 550W · 原生桌面舱</div>
+              <div class="boot-hero__en">INTELLIGENT QUANTUM COMPUTER MOSS · TAURI NATIVE HOST</div>
+            </div>
+            <div class="boot-hero__status" id="boot-status-text" role="status">正在探测本机运行时与 550W 后端服务…</div>
+          </div>
+
+          <ol class="boot-steps" aria-label="启动自检步骤">
+            <li class="boot-step" id="step-runtime" data-state="active">
+              <div class="boot-step__top">
+                <span class="boot-step__code">01 RUNTIME</span>
+                <span class="boot-step__badge" id="step-runtime-badge">ACTIVE</span>
+              </div>
+              <div class="boot-step__name">RUNTIME</div>
+              <div class="boot-step__sub">Python 与工作区发现</div>
+            </li>
+            <li class="boot-step" id="step-sidecar" data-state="wait">
+              <div class="boot-step__top">
+                <span class="boot-step__code">02 SIDECAR</span>
+                <span class="boot-step__badge" id="step-sidecar-badge">WAIT</span>
+              </div>
+              <div class="boot-step__name">SIDECAR</div>
+              <div class="boot-step__sub">serve.py 静默托管</div>
+            </li>
+            <li class="boot-step" id="step-health" data-state="wait">
+              <div class="boot-step__top">
+                <span class="boot-step__code">03 HEALTH</span>
+                <span class="boot-step__badge" id="step-health-badge">WAIT</span>
+              </div>
+              <div class="boot-step__name">HEALTH</div>
+              <div class="boot-step__sub">/api/health 就绪校验</div>
+            </li>
+            <li class="boot-step" id="step-handoff" data-state="wait">
+              <div class="boot-step__top">
+                <span class="boot-step__code">04 HANDOFF</span>
+                <span class="boot-step__badge" id="step-handoff-badge">WAIT</span>
+              </div>
+              <div class="boot-step__name">HANDOFF</div>
+              <div class="boot-step__sub">载入 550W 战术控制台</div>
+            </li>
+          </ol>
+
+          <div class="boot-telemetry">
+            <div class="boot-kv">
+              <span class="boot-kv__k">ENDPOINT</span>
+              <span class="boot-kv__v" id="kv-url">http://127.0.0.1:18221</span>
+            </div>
+            <div class="boot-kv">
+              <span class="boot-kv__k">PROCESS</span>
+              <span class="boot-kv__v" id="kv-pid">PROBING…</span>
+            </div>
+            <div class="boot-kv">
+              <span class="boot-kv__k">OWNERSHIP</span>
+              <span class="boot-kv__v" id="kv-owned">—</span>
+            </div>
+            <div class="boot-kv">
+              <span class="boot-kv__k">LOG FILE</span>
+              <span class="boot-kv__v" id="kv-log">prototype/logs/desktop-shell.log</span>
+            </div>
+          </div>
+
+          <section class="boot-error" id="boot-error" role="alert" hidden>
+            <div class="boot-error__title" id="boot-error-title">550W BACKEND INITIALIZATION FAULT</div>
+            <p class="boot-error__detail" id="boot-error-detail"></p>
+            <div class="boot-error__actions">
+              <button class="boot-btn boot-btn--primary" id="boot-retry-btn" type="button">RETRY</button>
+              <button class="boot-btn" id="boot-logs-btn" type="button">OPEN LOGS</button>
+              <button class="boot-btn boot-btn--danger" id="boot-quit-btn" type="button">QUIT</button>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <footer class="boot-foot">
+      <span>UEG · BEIJING SPACE CENTER</span>
+      <span id="boot-foot-mode">LOCAL-FIRST · ZERO-BROWSER</span>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const POLL_INTERVAL_MS = 250;
+      const BOOT_TIMEOUT_MS = 45000;
+
+      const stripEl = document.getElementById('boot-strip');
+      const minBtn = document.getElementById('boot-min-btn');
+      const closeBtn = document.getElementById('boot-close-btn');
+      const headEl = document.getElementById('boot-head');
+      const chipEl = document.getElementById('boot-chip');
+      const chipWordEl = document.getElementById('boot-chip-word');
+      const elapsedEl = document.getElementById('boot-elapsed');
+      const statusTextEl = document.getElementById('boot-status-text');
+      const kvUrlEl = document.getElementById('kv-url');
+      const kvPidEl = document.getElementById('kv-pid');
+      const kvOwnedEl = document.getElementById('kv-owned');
+      const kvLogEl = document.getElementById('kv-log');
+      const errorBoxEl = document.getElementById('boot-error');
+      const errorTitleEl = document.getElementById('boot-error-title');
+      const errorDetailEl = document.getElementById('boot-error-detail');
+      const retryBtn = document.getElementById('boot-retry-btn');
+      const logsBtn = document.getElementById('boot-logs-btn');
+      const quitBtn = document.getElementById('boot-quit-btn');
+      const footModeEl = document.getElementById('boot-foot-mode');
+
+      const steps = {
+        runtime: { el: document.getElementById('step-runtime'), badge: document.getElementById('step-runtime-badge') },
+        sidecar: { el: document.getElementById('step-sidecar'), badge: document.getElementById('step-sidecar-badge') },
+        health:  { el: document.getElementById('step-health'),  badge: document.getElementById('step-health-badge') },
+        handoff: { el: document.getElementById('step-handoff'), badge: document.getElementById('step-handoff-badge') },
+      };
+
+      const tauriInternals = typeof window !== 'undefined' ? window.__TAURI_INTERNALS__ : null;
+      const invoke = tauriInternals && typeof tauriInternals.invoke === 'function'
+        ? tauriInternals.invoke.bind(tauriInternals)
+        : null;
+
+      let bootStartedAt = Date.now();
+      let pollTimer = null;
+      let redirecting = false;
+      let stopped = false;
+
+      function setStep(key, state, badge) {
+        const entry = steps[key];
+        if (!entry) return;
+        entry.el.dataset.state = state;
+        entry.badge.textContent = badge;
+      }
+
+      function applyStageIndex(activeIdx, failed = false) {
+        const order = ['runtime', 'sidecar', 'health', 'handoff'];
+        order.forEach((key, idx) => {
+          if (failed && idx === activeIdx) {
+            setStep(key, 'error', 'FAIL');
+          } else if (idx < activeIdx) {
+            setStep(key, 'done', 'PASS');
+          } else if (idx === activeIdx) {
+            setStep(key, 'active', 'ACTIVE');
+          } else {
+            setStep(key, 'wait', 'WAIT');
+          }
+        });
+      }
+
+      function updateElapsed() {
+        const secs = Math.max(0, (Date.now() - bootStartedAt) / 1000);
+        elapsedEl.textContent = `${secs.toFixed(1).padStart(4, '0')}s`;
+      }
+
+      function showError(title, detail) {
+        stopped = true;
+        if (pollTimer) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+        headEl.dataset.state = 'crit';
+        chipEl.dataset.state = 'crit';
+        chipWordEl.textContent = 'FAULT';
+        errorTitleEl.textContent = title || '550W BACKEND INITIALIZATION FAULT';
+        errorDetailEl.textContent = detail || 'Unable to reach MOSS local backend. Inspect logs or retry.';
+        errorBoxEl.hidden = false;
+        retryBtn.disabled = false;
+      }
+
+      function hideError() {
+        errorBoxEl.hidden = true;
+        headEl.dataset.state = 'data';
+        chipEl.dataset.state = 'data';
+        chipWordEl.textContent = 'BOOTING';
+      }
+
+      function inferStageIndex(status) {
+        const st = String(status?.state || '').toLowerCase();
+        const detail = String(status?.detail || '').toLowerCase();
+        if (st === 'ready') return 3;
+        if (st.includes('health') || detail.includes('health') || Number(status?.pid) > 0) return 2;
+        if (st.includes('start') || st.includes('launch') || st.includes('sidecar') || st.includes('spawn')) return 1;
+        return 0;
+      }
+
+      function applyStatus(status) {
+        updateElapsed();
+        if (!status || typeof status !== 'object') return;
+        if (status.url) kvUrlEl.textContent = status.url;
+        if (status.pid) kvPidEl.textContent = `PID ${status.pid}`;
+        else kvPidEl.textContent = status.state === 'ready' ? 'EXTERNAL' : 'PENDING';
+        if (typeof status.owned === 'boolean') {
+          kvOwnedEl.textContent = status.owned ? 'SHELL-OWNED' : 'ATTACHED';
+        }
+        if (status.log_path) kvLogEl.textContent = status.log_path;
+
+        const st = String(status.state || '').toLowerCase();
+        if (st === 'ready') {
+          applyStageIndex(4);
+          headEl.dataset.state = 'ok';
+          chipEl.dataset.state = 'ok';
+          chipWordEl.textContent = 'READY';
+          statusTextEl.textContent = status.detail || '550W 控制台服务已就绪，正在切换主视口…';
+          if (!redirecting) {
+            redirecting = true;
+            const targetUrl = typeof status.url === 'string' && /^https?:\/\//i.test(status.url)
+              ? status.url
+              : 'http://127.0.0.1:18221';
+            setTimeout(() => window.location.replace(targetUrl), 120);
+          }
+          return;
+        }
+
+        if (st === 'error' || st === 'failed' || st === 'fault') {
+          const stageIdx = inferStageIndex(status);
+          applyStageIndex(stageIdx, true);
+          statusTextEl.textContent = status.detail || '后端启动失败，请检查日志或重试。';
+          showError('550W BACKEND INITIALIZATION FAULT', status.detail || status.log_path || 'Backend returned error state.');
+          return;
+        }
+
+        const idx = inferStageIndex(status);
+        applyStageIndex(idx, false);
+        statusTextEl.textContent = status.detail || (
+          idx === 0 ? '正在定位本地 Python 与工作区…'
+            : idx === 1 ? '正在静默拉起 MOSS serve.py 后端…'
+              : '正在校验 /api/health 就绪状态…'
+        );
+      }
+
+      async function pollStatus() {
+        if (stopped || redirecting || !invoke) return;
+        updateElapsed();
+        if (Date.now() - bootStartedAt > BOOT_TIMEOUT_MS) {
+          applyStageIndex(2, true);
+          statusTextEl.textContent = '等待 550W 后端就绪超时。';
+          showError('BOOT TIMEOUT EXCEEDED', `Backend did not report ready within ${Math.round(BOOT_TIMEOUT_MS / 1000)}s. Check ${kvLogEl.textContent}.`);
+          return;
+        }
+        try {
+          const status = await invoke('moss_backend_status');
+          applyStatus(status);
+        } catch (err) {
+          applyStageIndex(0, true);
+          statusTextEl.textContent = '与 Tauri 宿主通信异常。';
+          showError('TAURI IPC ERROR', err?.message || String(err));
+          return;
+        }
+        if (!stopped && !redirecting) {
+          pollTimer = setTimeout(pollStatus, POLL_INTERVAL_MS);
+        }
+      }
+
+      function safeInvoke(cmd, args) {
+        if (!invoke) return Promise.resolve(null);
+        return invoke(cmd, args).catch((err) => {
+          statusTextEl.textContent = err?.message || String(err);
+          return null;
+        });
+      }
+
+      stripEl?.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || e.detail !== 1) return;
+        if (e.target && e.target.closest && e.target.closest('button')) return;
+        void safeInvoke('moss_window_action', { action: 'start_drag' });
+      });
+      stripEl?.addEventListener('dblclick', (e) => {
+        if (e.target && e.target.closest && e.target.closest('button')) return;
+        void safeInvoke('moss_window_action', { action: 'toggle_maximize' });
+      });
+
+      minBtn?.addEventListener('click', () => void safeInvoke('moss_window_action', { action: 'minimize' }));
+      closeBtn?.addEventListener('click', () => void safeInvoke('moss_window_action', { action: 'hide_to_tray' }));
+
+      retryBtn?.addEventListener('click', async () => {
+        if (!invoke) return;
+        retryBtn.disabled = true;
+        hideError();
+        stopped = false;
+        redirecting = false;
+        bootStartedAt = Date.now();
+        applyStageIndex(1, false);
+        statusTextEl.textContent = '正在重启 550W 后端进程…';
+        try {
+          const status = await invoke('moss_restart_backend');
+          if (status) applyStatus(status);
+        } catch (err) {
+          showError('RESTART FAILED', err?.message || String(err));
+          return;
+        }
+        if (!stopped && !redirecting) {
+          pollTimer = setTimeout(pollStatus, POLL_INTERVAL_MS);
+        }
+      });
+
+      logsBtn?.addEventListener('click', () => void safeInvoke('moss_open_logs_dir'));
+      quitBtn?.addEventListener('click', () => void safeInvoke('moss_quit_app'));
+
+      if (!invoke) {
+        headEl.dataset.state = 'warn';
+        chipEl.dataset.state = 'warn';
+        chipWordEl.textContent = 'PREVIEW';
+        footModeEl.textContent = 'BROWSER PREVIEW · NO TAURI IPC';
+        kvPidEl.textContent = 'SIMULATED';
+        kvOwnedEl.textContent = 'PREVIEW';
+        applyStageIndex(3, false);
+        setStep('handoff', 'wait', 'STANDBY');
+        statusTextEl.textContent = '当前处于普通浏览器预览模式（未检测到 Tauri IPC）。';
+        return;
+      }
+
+      void pollStatus();
+    })();
+  </script>
+</body>
+</html>

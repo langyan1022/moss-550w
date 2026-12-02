@@ -11,6 +11,7 @@ import { createBrainDeckController } from './brain-deck.js';
 import { createCityPickerController } from './city-picker.js';
 import { createCmdkPaletteController, createTacticalModeController } from './cmdk-palette.js';
 import { createCommsDrawerController } from './comms-drawer.js';
+import { createDesktopBridge } from './desktop-bridge.js';
 import { createSettingsController } from './console-settings.js';
 import { createDialogueController } from './dialogue.js';
 import { createHandGestureController } from './gestures.js';
@@ -901,6 +902,22 @@ document.getElementById('stage-zen-comms')?.addEventListener('click', () => comm
 
 commsDrawer = createCommsDrawerController({
   onModeChange(st) { authPrefs?.savePrefs({ comms_drawer: st }); },
+});
+
+const desktopBridge = createDesktopBridge({
+  rootEl: document.body,
+  topbarEl: document.getElementById('topbar'),
+  controlsEl: document.getElementById('win-controls'),
+  minBtn: document.getElementById('win-min-btn'),
+  maxBtn: document.getElementById('win-max-btn'),
+  closeBtn: document.getElementById('win-close-btn'),
+  badgeEl: document.getElementById('win-native-badge'),
+  onTrayAction(action) {
+    if (action === 'zen') toggleZenMode();
+    else if (action === 'brain') brainStripBtn?.click();
+    else if (action === 'settings') modals.open('settings');
+    else if (action === 'focus-input') commsDrawer?.open();
+  },
 });
 
 let suppressLayoutSave = false;

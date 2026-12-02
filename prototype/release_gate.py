@@ -352,6 +352,9 @@ def run_stage_unit():
     results["v95_thinking_visualizer"] = run_cmd([sys.executable, "verify_v95_thinking_visualizer.py"], label="verify_v95_thinking_visualizer.py")
     print(f"  [PASS] verify_v95_thinking_visualizer ({results['v95_thinking_visualizer']['seconds']}s, {results['v95_thinking_visualizer']['tail']})")
 
+    results["v96_desktop_shell"] = run_cmd([sys.executable, "verify_v96_desktop_shell.py"], label="verify_v96_desktop_shell.py")
+    print(f"  [PASS] verify_v96_desktop_shell ({results['v96_desktop_shell']['seconds']}s, {results['v96_desktop_shell']['tail']})")
+
     results["duplex_policy"] = run_cmd(["node", "fui/scripts/verify-duplex-policy.cjs"], label="verify-duplex-policy.cjs")
     print(f"  [PASS] verify-duplex-policy ({results['duplex_policy']['seconds']}s, {results['duplex_policy']['tail']})")
     return results

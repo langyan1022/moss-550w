@@ -1,0 +1,28 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default desktop capabilities for MOSS 550W main window and local backend handoff",
+  "windows": ["main"],
+  "local": true,
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:18221/*",
+      "http://localhost:18221/*"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-hide",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-start-dragging",
+    "core:event:default",
+    "allow-moss-backend-status",
+    "allow-moss-restart-backend",
+    "allow-moss-window-action",
+    "allow-moss-open-logs-dir",
+    "allow-moss-quit-app"
+  ]
+}

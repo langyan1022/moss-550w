@@ -1,0 +1,17 @@
+{
+  "name": "moss-550w-desktop",
+  "version": "9.6.0",
+  "private": true,
+  "description": "MOSS 550W True Native Desktop Client (Tauri v2)",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:win": "tauri build --bundles nsis,msi",
+    "build:mac": "tauri build --bundles dmg,app",
+    "build:linux": "tauri build --bundles appimage,deb,rpm",
+    "icons": "python scripts/generate_icons.py"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

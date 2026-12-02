@@ -2050,3 +2050,54 @@ body[data-zen="true"] .moss-tagstrip-bottom {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* ── v9.6 Tauri Native Desktop Window Chrome (Hidden in Web Browser) ── */
+.moss-win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fui-space-1);
+  padding-left: var(--fui-space-2);
+  border-left: 1px solid var(--fui-line-2);
+  flex: none;
+}
+.moss-win-badge {
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--fui-data);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-data);
+  font-family: var(--fui-font-mono);
+  font-size: var(--fui-num-sm);
+  letter-spacing: var(--fui-track-label);
+  line-height: 1.2;
+}
+.fui-key.moss-win-btn {
+  width: 26px;
+  min-width: 26px;
+  min-height: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--fui-line-3);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  color: var(--fui-text-hi);
+  font-family: var(--fui-font-mono);
+  font-size: var(--fui-text-label);
+  line-height: 1;
+}
+.fui-key.moss-win-btn:hover {
+  border-color: var(--fui-line-hi);
+  background: var(--fui-surface-2);
+}
+.fui-key.moss-win-btn--close:hover {
+  border-color: var(--fui-crit);
+  background: var(--fui-crit-fill);
+  color: var(--fui-text-hi);
+}
+body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region] {
+  cursor: grab;
+}
+body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region]:active {
+  cursor: grabbing;
+}

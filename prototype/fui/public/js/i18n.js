@@ -914,6 +914,10 @@ export const MESSAGES = {
     'think.active_hint': 'SYNAPTIC PULSE ACTIVE',
     'cmdk.think_preview': 'Preview 550W Quantum Thinking Topology',
     'cmdk.think_preview_sub': 'Trigger a 5.2s 6-stage neural circuit demonstration on the 3D stage',
+    'window.minimize': 'Minimize window',
+    'window.maximize': 'Maximize / restore window',
+    'window.close_tray': 'Hide to system tray',
+    'window.native_badge': 'DESKTOP',
   },
   'zh-CN': {
     'app.title': '550W · MOSS 战术控制台',
@@ -1803,6 +1807,10 @@ export const MESSAGES = {
     'think.active_hint': '神经突触脉动推演中',
     'cmdk.think_preview': '预览 550W 量子思维拓扑矩阵',
     'cmdk.think_preview_sub': '在 3D 主视口触发 5.2 秒六级认知神经回路演示',
+    'window.minimize': '最小化窗口',
+    'window.maximize': '最大化 / 还原窗口',
+    'window.close_tray': '最小化到系统托盘',
+    'window.native_badge': '原生桌面',
   },
 };
 

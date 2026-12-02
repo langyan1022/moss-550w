@@ -34,7 +34,7 @@
   <div class="fui-console moss-console">
     <!-- Top Status Strip + Layout Alert Banner Slot -->
     <header class="fui-console__head">
-      <div class="fui-strip moss-strip">
+      <div class="fui-strip moss-strip" id="topbar">
         <span class="moss-strip__ueg" role="img" aria-label="UEG 地球联合政府" title="United Earth Government · 地球联合政府"></span>
         <span class="moss-strip__sep" aria-hidden="true"></span>
         <button class="moss-strip__brand" id="strip-brand" type="button" data-i18n-label="strip.replay" data-i18n-title="strip.replay" aria-label="550W · 重播开场动画">
@@ -73,6 +73,12 @@
           <button class="fui-key fui-key--sm" id="strip-settings" type="button" data-i18n="strip.settings">设置</button>
           <button class="fui-key fui-key--sm moss-strip__zen-btn" id="strip-zen-btn" type="button" aria-pressed="false" data-i18n="strip.zen" data-i18n-title="strip.zen_title" title="550W 电影级沉浸舱（Alt+Z）">ZEN</button>
           <button class="fui-key fui-key--sm moss-strip__hide-sm" id="strip-fullscreen" type="button" aria-pressed="false" data-i18n="strip.fullscreen">全屏</button>
+        </div>
+        <div class="moss-win-controls" id="win-controls" hidden>
+          <span class="fui-chip moss-win-badge" id="win-native-badge" data-state="data" data-i18n="window.native_badge" hidden>原生桌面</span>
+          <button class="fui-key fui-key--sm moss-win-btn" id="win-min-btn" type="button" data-i18n-label="window.minimize" data-i18n-title="window.minimize" aria-label="最小化窗口" title="最小化窗口">─</button>
+          <button class="fui-key fui-key--sm moss-win-btn" id="win-max-btn" type="button" data-i18n-label="window.maximize" data-i18n-title="window.maximize" aria-label="最大化 / 还原窗口" title="最大化 / 还原窗口">□</button>
+          <button class="fui-key fui-key--sm moss-win-btn moss-win-btn--close" id="win-close-btn" type="button" data-i18n-label="window.close_tray" data-i18n-title="window.close_tray" aria-label="最小化到系统托盘" title="最小化到系统托盘">×</button>
         </div>
       </div>
 
