@@ -747,47 +747,18 @@ body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region]:active { cu
   color: var(--fui-text-hi);
 }
 .moss-emo-filter__btn[aria-pressed="true"],
-.m-emo-filter__btn[aria-pressed="true"] {
-  border-color: var(--fui-act);
-  border-left: 2px solid var(--fui-act);
-  background: var(--fui-surface-2);
-  color: var(--fui-act);
-}
+.m-emo-filter__btn[aria-pressed="true"] { border-color: var(--fui-act); border-left: 2px solid var(--fui-act); background: var(--fui-surface-2); color: var(--fui-act); }
 .moss-emo-filter__btn[data-emo-family="core"][aria-pressed="true"],
-.m-emo-filter__btn[data-emo-family="core"][aria-pressed="true"] {
-  border-color: var(--fui-data);
-  border-left-color: var(--fui-data);
-  color: var(--fui-data);
-}
+.m-emo-filter__btn[data-emo-family="core"][aria-pressed="true"] { border-color: var(--fui-data); border-left-color: var(--fui-data); color: var(--fui-data); }
 .moss-emo-filter__btn[data-emo-family="warmth"][aria-pressed="true"],
 .moss-emo-filter__btn[data-emo-family="joy"][aria-pressed="true"],
 .m-emo-filter__btn[data-emo-family="warmth"][aria-pressed="true"],
-.m-emo-filter__btn[data-emo-family="joy"][aria-pressed="true"] {
-  border-color: var(--fui-ok);
-  border-left-color: var(--fui-ok);
-  color: var(--fui-ok);
-}
+.m-emo-filter__btn[data-emo-family="joy"][aria-pressed="true"] { border-color: var(--fui-ok); border-left-color: var(--fui-ok); color: var(--fui-ok); }
 .moss-emo-filter__btn[data-emo-family="wonder"][aria-pressed="true"],
-.m-emo-filter__btn[data-emo-family="wonder"][aria-pressed="true"] {
-  border-color: var(--fui-tint-1);
-  border-left-color: var(--fui-tint-1);
-  color: var(--fui-tint-1);
-}
+.m-emo-filter__btn[data-emo-family="wonder"][aria-pressed="true"] { border-color: var(--fui-tint-1); border-left-color: var(--fui-tint-1); color: var(--fui-tint-1); }
 .moss-emo-filter__btn[data-emo-family="gravity"][aria-pressed="true"],
-.m-emo-filter__btn[data-emo-family="gravity"][aria-pressed="true"] {
-  border-color: var(--fui-warn);
-  border-left-color: var(--fui-warn);
-  color: var(--fui-warn);
-}
-.moss-emo-filter__count {
-  margin-left: auto;
-  padding-left: 6px;
-  font-family: var(--fui-font-mono);
-  font-size: var(--fui-num-sm);
-  color: var(--fui-text-dim);
-  white-space: nowrap;
-  flex: none;
-}
+.m-emo-filter__btn[data-emo-family="gravity"][aria-pressed="true"] { border-color: var(--fui-warn); border-left-color: var(--fui-warn); color: var(--fui-warn); }
+.moss-emo-filter__count { margin-left: auto; padding-left: 6px; font-family: var(--fui-font-mono); font-size: var(--fui-num-sm); color: var(--fui-text-dim); white-space: nowrap; flex: none; }
 
 /* ── 7. v9.9 550W Pre-Flight Readiness Matrix (#brain-readiness-matrix) ── */
 .moss-readiness {
@@ -821,27 +792,22 @@ body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region]:active { cu
 
 /* ── 8. v10.0 Mobile One-Tap Mission Preset Cycle Chip (#m-preset-chip) ── */
 .m-controls__btns { gap: 4px; max-width: 100%; flex-wrap: wrap; }
-.m-preset-chip,
-.m-vox-backend { padding: 0 4px; letter-spacing: 0.04em; }
-.m-preset-chip {
-  height: 18px;
-  border: 1px solid var(--s, var(--fui-line-3));
-  border-radius: var(--fui-radius-control);
-  background: var(--fui-void);
-  color: var(--s, var(--fui-text-dim));
-  font-family: var(--fui-font-mono);
-  font-size: var(--fui-text-micro);
-  line-height: 1;
-  flex: none;
-  cursor: pointer;
-  transition: border-color var(--fui-dur-fast) var(--fui-ease),
-              background-color var(--fui-dur-fast) var(--fui-ease),
-              color var(--fui-dur-fast) var(--fui-ease);
-}
-.m-preset-chip:hover:not(:disabled) {
-  border-color: var(--fui-line-hi);
-  background: var(--fui-surface-2);
-  color: var(--fui-text-hi);
-}
+.m-preset-chip, .m-vox-backend { padding: 0 4px; letter-spacing: 0.04em; }
+.m-preset-chip { height: 18px; border: 1px solid var(--s, var(--fui-line-3)); border-radius: var(--fui-radius-control); background: var(--fui-void); color: var(--s, var(--fui-text-dim)); font-family: var(--fui-font-mono); font-size: var(--fui-text-micro); line-height: 1; flex: none; cursor: pointer; transition: border-color var(--fui-dur-fast) var(--fui-ease), background-color var(--fui-dur-fast) var(--fui-ease), color var(--fui-dur-fast) var(--fui-ease); }
+.m-preset-chip:hover:not(:disabled) { border-color: var(--fui-line-hi); background: var(--fui-surface-2); color: var(--fui-text-hi); }
 .m-preset-chip[data-preset]:not([data-preset=""]) { border-left: 2px solid var(--s, var(--fui-act)); }
 .m-preset-chip:disabled { opacity: 0.6; cursor: default; }
+
+/* ── 9. v10.4 Mobile Inline Bilibili Video Turn (.m-bili*) ── */
+.m-bili { display: grid; gap: 5px; margin-top: 6px; padding: 6px; border: 1px solid var(--fui-line-2); border-left: 2px solid var(--fui-data); border-radius: var(--fui-radius); background: var(--fui-void); max-width: 100%; min-width: 0; overflow: hidden; }
+.m-bili__wrap { position: relative; width: 100%; max-width: 100%; min-width: 0; aspect-ratio: 16 / 9; border: 1px solid var(--fui-line-1); border-radius: var(--fui-radius); background: var(--fui-void); overflow: hidden; }
+.m-bili__frame { display: block; width: 100%; height: 100%; max-width: 100%; border: 0; background: var(--fui-void); }
+.m-bili__bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.m-bili__meta { flex: 1 1 88px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fui-text-micro); color: var(--fui-text-dim); }
+.m-bili__btn { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; padding: 0 7px; font-size: var(--fui-text-micro); flex: none; text-decoration: none; white-space: nowrap; }
+.m-bili__btn[aria-pressed="true"] { border-color: var(--fui-act); color: var(--fui-act); background: var(--fui-surface-2); }
+.m-bili__pills { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; padding-top: 2px; }
+.m-bili__pills::-webkit-scrollbar { display: none; }
+.m-bili__pill { flex: 0 0 auto; max-width: 196px; min-width: 0; min-height: 24px; padding: 0 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--fui-line-2); border-radius: var(--fui-radius-control); background: var(--fui-surface-1); color: var(--fui-text-dim); font-family: var(--fui-font-sans); font-size: var(--fui-text-micro); cursor: pointer; }
+.m-bili__pill:hover:not([aria-current="true"]) { border-color: var(--fui-line-hi); color: var(--fui-text-hi); }
+.m-bili__pill[aria-current="true"] { border-color: var(--fui-act); border-left: 2px solid var(--fui-act); background: var(--fui-surface-2); color: var(--fui-act); }

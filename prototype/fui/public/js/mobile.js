@@ -6,6 +6,7 @@ import { createMobileVoiceBridge } from './mobile/voice-bridge.js';
 import { createMobileTacticalUi } from './mobile/tactical-ui.js';
 import { createMobileMediaBar } from './mobile/media-bar.js';
 import { buildExtrasHtml, createMobilePwaPushMcp } from './mobile/pwa-push-mcp.js';
+import { renderMobileBilibiliTurn } from './mobile/bilibili-turn-view.js';
 
 const feed = document.getElementById('m-feed');
 const form = document.getElementById('m-form');
@@ -255,6 +256,21 @@ function getMobileState() {
   return latestMobileState || { chat_id: chatId, owner_code: activeOwnerCode, turns: [] };
 }
 
+async function selectTurnMediaItem(tr, item, index) {
+  const cid = tr?.chat_id || chatId;
+  if (!cid || !tr?.id || !item?.media_id) return;
+  try {
+    const resp = await fetch('/api/media-select', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: cid, turn_id: tr.id, media_id: item.media_id, index }),
+    });
+    if (!resp.ok) return;
+    const data = await resp.json().catch(() => null);
+    if (data && Array.isArray(data.turns)) acceptMobileState(data);
+  } catch { /* ignore in guest/offline modes */ }
+}
+
 function acceptMobileState(data) {
   if (!data || !Array.isArray(data.turns)) return false;
   const ownerChanged = Boolean(data.owner_code && latestMobileState?.owner_code && data.owner_code !== latestMobileState.owner_code);
@@ -355,7 +371,7 @@ function render(state) {
       turn.file?.filename || '',
       turn.local_overview?.length || 0,
       turn.images?.length || 0,
-      turn.media?.selected?.kind || '',
+      `${turn.media?.selected?.kind || ''}:${turn.media?.selected?.media_id || ''}`,
       turn.preview || '',
       turn.receipt?.filename || '',
       turn.desktop_confirmation?.action || '',
@@ -465,6 +481,11 @@ function render(state) {
         for (const tag of extras) exRow.append(mkBadge('info', tag));
         bodyEl.append(exRow);
       }
+      const biliNode = renderMobileBilibiliTurn(turn, {
+        doc: document,
+        onSelectItem: (tr, item, idx) => void selectTurnMediaItem(tr, item, idx),
+      });
+      if (biliNode) bodyEl.append(biliNode);
       if (turn.fui_widget) {
         const wNode = renderGenerativeWidget(turn.fui_widget);
         if (wNode) bodyEl.append(wNode);

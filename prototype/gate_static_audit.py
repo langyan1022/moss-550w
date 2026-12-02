@@ -50,9 +50,10 @@ LEAF_NO_BRAIN_MODULES = (
 )
 
 FILE_LINE_LIMITS = {
-    "core.py": 1750,
+    "core.py": 1450,
     "core_state_mixin.py": 920,
     "core_thinking_mixin.py": 300,
+    "core_routing_mixin.py": 360,
     "serve.py": 850,
     "brain/handlers.py": 500,
     "brain/engine.py": 850,
@@ -82,6 +83,7 @@ FILE_LINE_LIMITS = {
     "fui/public/js/hud/media-player-view.js": 780,
     "fui/public/js/hud/media-embed-deck.js": 220,
     "fui/public/js/mobile.js": 880,
+    "fui/public/js/mobile/bilibili-turn-view.js": 160,
     "fui/public/js/mobile/tactical-ui.js": 780,
     "fui/public/js/modals.js": 1000,
     "fui/public/js/stage.js": 920,
@@ -90,7 +92,8 @@ FILE_LINE_LIMITS = {
     "fui/public/js/telemetry.js": 780,
     "fui/public/js/voice.js": 880,
     "fui/public/js/voice-coordinator.js": 920,
-    "fui/public/styles/console.css": 3500,
+    "fui/public/styles/console.css": 2900,
+    "fui/public/styles/console-hud.css": 720,
     "fui/public/styles/console-neural.css": 1650,
     "fui/public/styles/console-emotion-think.css": 850,
     "fui/public/styles/console-settings.css": 1060,

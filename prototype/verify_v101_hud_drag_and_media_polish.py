@@ -116,7 +116,7 @@ def test_arch_gates_and_line_limits() -> None:
 
 
 def test_console_css_visual_fixes() -> None:
-    css = (ROOT / "fui" / "public" / "styles" / "console.css").read_text(encoding="utf-8")
+    css = (ROOT / "fui" / "public" / "styles" / "console-hud.css").read_text(encoding="utf-8") + "\n" + (ROOT / "fui" / "public" / "styles" / "console.css").read_text(encoding="utf-8")
 
     # Bug 1: bottom inset >= 120px on .moss-hud-layer and expand variant
     for sel in (

@@ -376,6 +376,9 @@ def run_stage_unit():
     results["v103_bilibili_video"] = run_cmd([sys.executable, "verify_v103_bilibili_video.py"], label="verify_v103_bilibili_video.py")
     print(f"  [PASS] verify_v103_bilibili_video ({results['v103_bilibili_video']['seconds']}s, {results['v103_bilibili_video']['tail']})")
 
+    results["v104_subtraction_and_mobile_bili"] = run_cmd([sys.executable, "verify_v104_subtraction_and_mobile_bili.py"], label="verify_v104_subtraction_and_mobile_bili.py")
+    print(f"  [PASS] verify_v104_subtraction_and_mobile_bili ({results['v104_subtraction_and_mobile_bili']['seconds']}s, {results['v104_subtraction_and_mobile_bili']['tail']})")
+
     results["duplex_policy"] = run_cmd(["node", "fui/scripts/verify-duplex-policy.cjs"], label="verify-duplex-policy.cjs")
     print(f"  [PASS] verify-duplex-policy ({results['duplex_policy']['seconds']}s, {results['duplex_policy']['tail']})")
     return results
