@@ -711,6 +711,8 @@ function render(state) {
       else if (job?.status === 'failed') roleEl.append(mkBadge('crit', t('turn.failed')));
       const bodyEl = a.querySelector('.m-msg__body');
       bodyEl.replaceChildren();
+      const thinkStrip = tacticalUi.renderThinkingStrip(turn);
+      if (thinkStrip) bodyEl.append(thinkStrip);
       tacticalUi.renderToolSteps(bodyEl, turn);
       if (job?.status === 'pending') {
         const p = document.createElement('p');

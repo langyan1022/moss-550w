@@ -36,6 +36,15 @@ const C_SAFE_SKILLS = [
   { id: 'c-caps', name: '能力边界', category: 'safe', prompt: '你现在有哪些可以用的功能' },
 ];
 
+const THINK_STAGES = [
+  ['perceive', '01', 'think.stage_perceive'],
+  ['memory', '02', 'think.stage_memory'],
+  ['route', '03', 'think.stage_route'],
+  ['tools', '04', 'think.stage_tools'],
+  ['synthesize', '05', 'think.stage_synthesize'],
+  ['affect', '06', 'think.stage_affect'],
+];
+
 function mkEl(tag, className = '', text = '') {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -636,7 +645,37 @@ export function createMobileTacticalUi({
         : '';
       const tr = turn?.trace && typeof turn.trace === 'object' ? JSON.stringify(turn.trace) : '';
       const em = turn?.emotion?.id ? `${turn.emotion.id}:${turn.emotion.state || ''}` : '';
-      return `${isAdmin ? 'CS' : 'C'}|${tt}|${tr}|${em}`;
+      const ts = turn?.thinking_stage && typeof turn.thinking_stage === 'object'
+        ? `${turn.thinking_stage.phase || ''}:${turn.thinking_stage.route || ''}:${turn.thinking_stage.detail || ''}:${turn.thinking_stage.updated_at || ''}`
+        : '';
+      return `${isAdmin ? 'CS' : 'C'}|${tt}|${tr}|${em}|${ts}`;
+    },
+    renderThinkingStrip(turn) {
+      if (!turn || turn.status !== 'thinking' || String(turn.reply || '').trim()) return null;
+      const st = turn.thinking_stage && typeof turn.thinking_stage === 'object' ? turn.thinking_stage : {};
+      const phase = String(st.phase || 'perceive').trim().toLowerCase();
+      let activeIdx = THINK_STAGES.findIndex(([id]) => id === phase);
+      if (activeIdx < 0) activeIdx = 0;
+      const [activeId, activeCode, activeKey] = THINK_STAGES[activeIdx];
+      const wrap = mkEl('div', 'm-think-strip');
+      wrap.dataset.phase = activeId;
+      const head = mkEl('div', 'm-think-strip__head fui-num');
+      head.append(
+        mkEl('span', 'm-think-strip__cur', `${activeCode} ${t(activeKey)}`),
+        mkEl('span', 'm-think-strip__detail', String(st.detail || st.route || t('think.active_hint'))),
+      );
+      const rail = mkEl('div', 'm-think-strip__rail');
+      for (let i = 0; i < THINK_STAGES.length; i++) {
+        const [id, code, key] = THINK_STAGES[i];
+        const seg = mkEl('span', 'm-think-strip__seg fui-num');
+        seg.dataset.phase = id;
+        seg.dataset.state = i < activeIdx ? 'done' : i === activeIdx ? 'active' : 'idle';
+        seg.title = `${code} ${t(key)}`;
+        seg.append(mkEl('i', 'm-think-strip__dot'), mkEl('span', 'm-think-strip__code', code));
+        rail.append(seg);
+      }
+      wrap.append(head, rail);
+      return wrap;
     },
     renderEmotionChip(turn) {
       const emo = turn?.emotion;

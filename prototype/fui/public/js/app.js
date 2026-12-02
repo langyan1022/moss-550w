@@ -23,6 +23,7 @@ import { initOpening } from './opening.js';
 import { initLeftRailOrder } from './rail-order.js';
 import { createStageController } from './stage.js';
 import { createStageOpsHudController } from './stage-ops-hud.js';
+import { createStageThinkMatrix } from './stage-think-matrix.js';
 import { createStatusDeckController } from './status-deck.js';
 import { createTelemetryController } from './telemetry.js';
 import { createVoiceCoordinator } from './voice-coordinator.js';
@@ -167,6 +168,7 @@ const statusDeck = createStatusDeckController({
     const next = !api.isPaused();
     api.setPaused(next);
     stage.setFrozen(next);
+    stageThinkMatrix.setFrozen(next);
     miniMoss.setFrozen(next);
     telemetry.setFrozen(next);
     benben?.setFrozen(next);
@@ -243,6 +245,7 @@ const cmdkPalette = createCmdkPaletteController({
     modals.open('settings', { tab: 'audio' });
     setTimeout(() => document.getElementById('set-emotion-palette-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   },
+  onPreviewThinking: () => stageThinkMatrix.preview(5200),
   onToggleDrawer: () => commsDrawer?.toggle(),
   onToggleDetach: () => commsDrawer?.toggleDetach(),
   onToggleZen: () => toggleZenMode(),
@@ -289,6 +292,15 @@ const stageOpsHud = createStageOpsHudController({
   onLocateTurn: (turnId, chatId) => void locateTurnInChat(turnId, chatId),
   onStopVoice: () => voiceCoord.stopSpeech(),
   onToggleLive: () => { void voiceCoord.toggleRealtimeLive(); },
+});
+
+const stageThinkMatrix = createStageThinkMatrix({
+  containerEl: document.getElementById('stage-think-matrix'),
+  canvasEl: document.getElementById('stage-think-canvas'),
+  phaseEl: document.getElementById('stage-think-phase'),
+  elapsedEl: document.getElementById('stage-think-elapsed'),
+  metaEl: document.getElementById('stage-think-meta'),
+  closeBtn: document.getElementById('stage-think-close'),
 });
 
 miniMoss = createMiniMossController({
@@ -347,6 +359,18 @@ const api = createMossApi({
 
     dialogue.renderState(state);
     stageOpsHud.update(state.live_ops || null);
+    const activeThink = [...(state.turns || [])].reverse().find((tr) => tr?.status === 'thinking');
+    const thinkPayload = state.live_ops?.thinking || (activeThink ? {
+      turn_id: activeThink.id,
+      phase: activeThink.thinking_stage?.phase || 'perceive',
+      started_at: activeThink.thinking_stage?.started_at || activeThink.created_at,
+      route: activeThink.thinking_stage?.route || '',
+      model: activeThink.thinking_stage?.model || currentModelName,
+      active_tools: activeThink.thinking_stage?.active_tools || [],
+      memory_hits: activeThink.thinking_stage?.memory_hits || 0,
+      detail: activeThink.thinking_stage?.detail || '',
+    } : null);
+    stageThinkMatrix.update(thinkPayload);
     stage.updateLiveOps(state.live_ops || null);
     mcpElicitations.render(state.mcp_elicitations || [], state.mcp_tasks || []);
     telemetry.renderReminders(state.timers || []);
@@ -792,6 +816,7 @@ onLocaleChange(() => {
   statusDeck.updateBannerAndStage();
   stage.refreshI18n();
   stageOpsHud.refreshI18n();
+  stageThinkMatrix.refreshI18n();
   hudPopups.refreshI18n();
   telemetry.refreshI18n();
   dialogue.refreshI18n();
@@ -931,6 +956,7 @@ setLocale(initialLocale(), { persist: false });
 const bootPaused = api.isPaused();
 document.body.dataset.frozen = String(bootPaused);
 stage.setFrozen(bootPaused);
+stageThinkMatrix.setFrozen(bootPaused);
 miniMoss.setFrozen(bootPaused);
 telemetry.setFrozen(bootPaused);
 benben.setFrozen(bootPaused);

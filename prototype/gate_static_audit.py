@@ -68,6 +68,7 @@ FILE_LINE_LIMITS = {
     "fui/public/js/mobile.js": 1150,
     "fui/public/js/mobile/tactical-ui.js": 780,
     "fui/public/js/modals.js": 1000,
+    "fui/public/js/stage.js": 920,
     "fui/public/js/telemetry.js": 780,
     "fui/public/js/voice.js": 880,
     "fui/public/styles/console.css": 3500,

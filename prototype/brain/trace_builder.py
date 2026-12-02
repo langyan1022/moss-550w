@@ -49,6 +49,43 @@ def _extract_soul_hits(static_block: str, profile_block: str) -> list[str]:
     return hits[:6]
 
 
+def _compact_trace_emotion(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    eid = redact_secrets(str(raw.get("id") or "")).strip()[:24]
+    if not eid:
+        return None
+    raw_int = raw.get("intensity")
+    intensity = round(max(0.0, min(1.0, float(raw_int))), 2) if isinstance(raw_int, (int, float)) else 0.5
+    state = redact_secrets(str(raw.get("state") or "data")).strip()[:16] or "data"
+    return {
+        "id": eid,
+        "code": redact_secrets(str(raw.get("code") or "")).strip()[:16],
+        "label_zh": redact_secrets(str(raw.get("label_zh") or "")).strip()[:24],
+        "label_en": redact_secrets(str(raw.get("label_en") or "")).strip()[:24],
+        "state": state,
+        "intensity": intensity,
+    }
+
+
+def _build_trace_stages(
+    *,
+    tools: list,
+    soul_hits: list,
+    sag_hits: list,
+    rsi_applied: list,
+    emotion: dict | None,
+) -> dict[str, bool]:
+    return {
+        "perceive": True,
+        "memory": bool(soul_hits or sag_hits or rsi_applied),
+        "route": True,
+        "tools": bool(tools),
+        "synthesize": True,
+        "affect": bool(emotion),
+    }
+
+
 def sanitize_turn_trace(raw, turn=None) -> dict:
     """Build or sanitize a lightweight redacted turn.trace dict covering all 5 route types."""
     t = turn if isinstance(turn, dict) else {}
@@ -95,22 +132,39 @@ def sanitize_turn_trace(raw, turn=None) -> dict:
                 out.append(redact_secrets(str(it))[:60])
         return out
 
-    return {
+    clean_tools = [redact_secrets(str(x))[:40] for x in dict.fromkeys(raw_tools) if x][:8]
+    clean_soul = [redact_secrets(str(x))[:48] for x in (src.get("soul_hits") or []) if x][:6]
+    clean_sag = [redact_secrets(str(x))[:56] for x in (src.get("sag_hits") or []) if x][:6]
+    clean_rsi_applied = _clean_rsi(src.get("rsi_applied"))
+    clean_rsi_suppressed = _clean_rsi(src.get("rsi_suppressed"))
+    emo_summary = _compact_trace_emotion(t.get("emotion") if isinstance(t.get("emotion"), dict) else src.get("emotion"))
+    out = {
         "route": route[:24],
         "provider": redact_secrets(provider)[:40],
         "model": redact_secrets(model)[:64],
         "reply_ms": reply_ms,
-        "tools": [redact_secrets(str(x))[:40] for x in dict.fromkeys(raw_tools) if x][:8],
-        "soul_hits": [redact_secrets(str(x))[:48] for x in (src.get("soul_hits") or []) if x][:6],
-        "sag_hits": [redact_secrets(str(x))[:56] for x in (src.get("sag_hits") or []) if x][:6],
-        "rsi_applied": _clean_rsi(src.get("rsi_applied")),
-        "rsi_suppressed": _clean_rsi(src.get("rsi_suppressed")),
+        "tools": clean_tools,
+        "soul_hits": clean_soul,
+        "sag_hits": clean_sag,
+        "rsi_applied": clean_rsi_applied,
+        "rsi_suppressed": clean_rsi_suppressed,
+        "stages": _build_trace_stages(
+            tools=clean_tools,
+            soul_hits=clean_soul,
+            sag_hits=clean_sag,
+            rsi_applied=clean_rsi_applied,
+            emotion=emo_summary,
+        ),
     }
+    if emo_summary is not None:
+        out["emotion"] = emo_summary
+    return out
 
 
-def _make_direct_trace(tools: list[str]) -> dict:
+def _make_direct_trace(tools: list[str], *, emotion: dict | None = None) -> dict:
     clean_tools = [redact_secrets(str(t))[:40] for t in dict.fromkeys(tools) if t][:8]
-    return {
+    emo_summary = _compact_trace_emotion(emotion)
+    out = {
         "route": "direct_rule",
         "provider": "rule",
         "model": "",
@@ -120,7 +174,17 @@ def _make_direct_trace(tools: list[str]) -> dict:
         "sag_hits": [],
         "rsi_applied": [],
         "rsi_suppressed": [],
+        "stages": _build_trace_stages(
+            tools=clean_tools,
+            soul_hits=[],
+            sag_hits=[],
+            rsi_applied=[],
+            emotion=emo_summary,
+        ),
     }
+    if emo_summary is not None:
+        out["emotion"] = emo_summary
+    return out
 
 
 def _fit_lines_budget(block: str, max_chars: int) -> str:
@@ -342,6 +406,8 @@ def build_turn_trace(
     sag_hit_items: list[dict],
     rsi_applied_trace: list[dict],
     rsi_suppressed_trace: list[dict],
+    emotion: dict | None = None,
+    turn: dict | None = None,
 ) -> dict:
     """Build final redacted turn.trace payload for local / cloud / failover turns."""
     active_soul_static = eff_soul_static if (is_local_model and not failover_info) else soul_static_block
@@ -376,7 +442,9 @@ def build_turn_trace(
         trace_route = "cloud"
         trace_provider = str(moss_model_id or "cloud")
         trace_model = str(moss_model_name or "")
-    return {
+    raw_emo = emotion if emotion is not None else (turn.get("emotion") if isinstance(turn, dict) else None)
+    emo_summary = _compact_trace_emotion(raw_emo)
+    out = {
         "route": trace_route,
         "provider": redact_secrets(trace_provider)[:40],
         "model": redact_secrets(trace_model)[:64],
@@ -386,7 +454,17 @@ def build_turn_trace(
         "sag_hits": sag_hits_trace,
         "rsi_applied": rsi_applied_trace,
         "rsi_suppressed": rsi_suppressed_trace,
+        "stages": _build_trace_stages(
+            tools=traced_tools,
+            soul_hits=soul_hits_trace,
+            sag_hits=sag_hits_trace,
+            rsi_applied=rsi_applied_trace,
+            emotion=emo_summary,
+        ),
     }
+    if emo_summary is not None:
+        out["emotion"] = emo_summary
+    return out
 
 
 def collect_compilable_tools(tool_trace_list: list[dict], used: list[str], allowlist) -> list[str]:

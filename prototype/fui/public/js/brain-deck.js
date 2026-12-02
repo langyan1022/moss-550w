@@ -7,6 +7,7 @@ import { onLocaleChange, t } from './i18n.js';
 import { escapeHtml as esc } from './hud/utils.js';
 import { createSoulMemoryView } from './brain/soul-memory-view.js';
 import { createTracePulseView } from './brain/trace-pulse-view.js';
+import { createNeuralVisualizer } from './brain/neural-visualizer.js';
 export { renderGenerativeWidget } from './brain/gen-widget.js';
 
 /* ── Brain Control Deck Controller (#dlg-brain) + Proactive Toast ── */
@@ -206,17 +207,33 @@ export function createBrainDeckController({
     isIotTabOpen: () => Boolean(dlg?.open && activeTab === 'iot'),
   });
 
+  const neuralViz = createNeuralVisualizer({
+    containerEl: document.getElementById('brain-neural-deck'),
+    canvasEl: document.getElementById('brain-neural-canvas'),
+    replayBtn: document.getElementById('brain-neural-replay'),
+    metaEl: document.getElementById('brain-neural-meta'),
+    stageBarEl: document.getElementById('brain-neural-stages'),
+  });
+  const syncNeuralViz = () => neuralViz.setVisible(Boolean(dlg?.open && activeTab === 'rsi'));
+
   function setTab(name) {
     activeTab = name || 'rsi';
     for (const tab of tabs) tab.setAttribute('aria-selected', String(tab.dataset.brainTab === activeTab));
     for (const pane of panes) pane.hidden = pane.dataset.brainPane !== activeTab;
     soulMemoryView.syncHwStream();
+    syncNeuralViz();
   }
   for (const tab of tabs) {
     tab.addEventListener('click', () => setTab(tab.dataset.brainTab));
   }
-  dlg?.addEventListener('close', () => soulMemoryView.closeHwStream());
-  window.addEventListener('pagehide', () => soulMemoryView.closeHwStream());
+  dlg?.addEventListener('close', () => {
+    soulMemoryView.closeHwStream();
+    neuralViz.setVisible(false);
+  });
+  window.addEventListener('pagehide', () => {
+    soulMemoryView.closeHwStream();
+    neuralViz.setVisible(false);
+  });
 
   function renderOverview(data) {
     if (!data) return;
@@ -431,6 +448,7 @@ export function createBrainDeckController({
   openBtn?.addEventListener('click', () => {
     if (!dlg || document.body.dataset.authRole === 'C') return;
     if (!dlg.open) dlg.showModal();
+    syncNeuralViz();
     void refresh();
     void soulMemoryView.refreshHaDevices();
     void refreshMcpServers();
@@ -514,6 +532,7 @@ export function createBrainDeckController({
     onSavePulseConfig: savePulseCfg,
     onLog: onAddLog,
     isAdmin: () => getMode?.() === 'live' && document.body.dataset.authRole !== 'C',
+    neuralViz,
   });
   pulseEnableEl?.addEventListener('change', savePulseCfg);
   pulseDndEl?.addEventListener('change', savePulseCfg);

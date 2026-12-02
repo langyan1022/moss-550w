@@ -17,6 +17,42 @@ import { renderToolSteps, renderTurnTraceMatrix } from './dialogue-markdown.js';
 
 export { renderToolSteps, renderTurnTraceMatrix };
 
+const THINK_STAGES = [
+  ['perceive', '01'], ['memory', '02'], ['route', '03'],
+  ['tools', '04'], ['synthesize', '05'], ['affect', '06'],
+];
+
+function mkEl(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+export function renderThinkingStrip(turn) {
+  if (!turn || turn.status !== 'thinking' || String(turn.reply || '').trim()) return null;
+  const st = turn.thinking_stage && typeof turn.thinking_stage === 'object' ? turn.thinking_stage : {};
+  const phase = String(st.phase || 'perceive').trim().toLowerCase();
+  const idx = Math.max(0, THINK_STAGES.findIndex(([id]) => id === phase));
+  const wrap = mkEl('div', 'moss-think-strip');
+  wrap.setAttribute('role', 'status');
+  wrap.setAttribute('aria-live', 'polite');
+  wrap.dataset.phase = THINK_STAGES[idx][0];
+  const detail = [st.route ? String(st.route).toUpperCase() : '', Number(st.memory_hits) > 0 ? `SAG:${st.memory_hits}` : '', st.detail ? String(st.detail) : ''].filter(Boolean).join(' · ');
+  const head = mkEl('div', 'moss-think-strip__head');
+  head.append(mkEl('span', 'moss-think-strip__title fui-num', t('think.title')), mkEl('span', 'moss-think-strip__detail fui-num', detail || t('think.active_hint')));
+  const steps = mkEl('ol', 'moss-think-strip__steps');
+  THINK_STAGES.forEach(([id, code], i) => {
+    const seg = mkEl('li', 'moss-think-strip__seg');
+    seg.dataset.phase = id;
+    seg.dataset.state = i < idx ? 'done' : i === idx ? 'active' : 'idle';
+    seg.append(mkEl('span', 'moss-think-strip__code fui-num', code), mkEl('span', 'moss-think-strip__lbl', t(`think.stage_${id}`)));
+    steps.append(seg);
+  });
+  wrap.append(head, steps);
+  return wrap;
+}
+
 export function turnTagMeta(turn) {
   const job = getDelegatedJob(turn);
   if (turn.context_action) return { code: 'CTX', state: 'data' };
@@ -160,6 +196,9 @@ export function turnSignature(turn, index, isLatestTurn = false, { showCloudCoun
     ? turn.suggestions.slice(0, 3).map((s) => `${s?.kind || ''}:${s?.label || ''}:${s?.prompt || ''}`).join(';')
     : '';
   const emo = turn.emotion;
+  const ts = turn.thinking_stage && typeof turn.thinking_stage === 'object'
+    ? `${turn.thinking_stage.phase || ''}:${turn.thinking_stage.route || ''}:${turn.thinking_stage.detail || ''}:${turn.thinking_stage.memory_hits ?? ''}:${turn.thinking_stage.updated_at || ''}`
+    : '';
   return [
     index, turn.id, turn.status, isLatestTurn ? '1' : '0',
     job ? `${job.kind}:${job.status}:${job.label}:${job.late}` : '',
@@ -177,6 +216,7 @@ export function turnSignature(turn, index, isLatestTurn = false, { showCloudCoun
     turn.reply_context?.request_id || '', toolTraceSig, suggestionsSig,
     turn.failover_provider ? JSON.stringify(turn.failover_provider) : '',
     emo ? `${emo.id || ''}:${emo.intensity ?? ''}:${(emo.secondary || []).join(',')}` : '',
+    ts,
     turn.trace ? JSON.stringify(turn.trace) : '',
     turn.reply_ms ?? '', turn.token_usage?.total ?? '',
     widgetSignature(turn.fui_widget),

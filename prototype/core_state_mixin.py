@@ -353,6 +353,7 @@ class _MossStateMixin:
                     if slot_row is not None:
                         active_row = slot_row
 
+        active_doc = None
         if active_row is not None:
             try:
                 active_doc = json.loads(active_row[0])
@@ -385,12 +386,16 @@ class _MossStateMixin:
                     "reason": redact_secrets(str(fp.get("reason") or "")).strip()[:120],
                 }
 
-        return {
+        ops = {
             "active_delegations": active_delegations,
             "delegation_limit": limit,
             "active_tools": active_tools,
             "failover": failover,
         }
+        thinking = self._project_thinking_stage(owner, active_doc, active_tools)
+        if thinking is not None:
+            ops["thinking"] = thinking
+        return ops
 
     def _public_turn(self, doc, counts, transport_owner=None, chat_id=None, *, owner_code=None):
         turn = json.loads(doc)
@@ -400,24 +405,16 @@ class _MossStateMixin:
         if usage is not None:
             usage["total"] = sum(usage["by_provider"].values())
         turn["cloud_requests"] = usage
-        turn.pop("_memory_context", None)
-        turn.pop("_memory_versions", None)
-        turn.pop("_weather_memory_versions", None)
-        turn.pop("_music_preference_versions", None)
-        turn.pop("_identified_audio", None)
+        for _k in (
+            "_memory_context", "_memory_versions", "_weather_memory_versions", "_music_preference_versions",
+            "_identified_audio", "_file_plan_snapshots", "_calendar_listing_target", "_calendar_list_windows",
+            "_reminder_list_rows", "_local_overview_request", "_directory_read_request", "_note_result_ids",
+            "_note_list_turn_id", "_jev_contact_request", "_rsi_applied_ids",
+        ):
+            turn.pop(_k, None)
         retry = turn.pop("_weather_retry", None)
         if retry and retry["kind"] == "browser":
             turn["weather_retry_browser_until"] = retry["expires_at"]
-        turn.pop("_file_plan_snapshots", None)
-        turn.pop("_calendar_listing_target", None)
-        turn.pop("_calendar_list_windows", None)
-        turn.pop("_reminder_list_rows", None)
-        turn.pop("_local_overview_request", None)
-        turn.pop("_directory_read_request", None)
-        turn.pop("_note_result_ids", None)
-        turn.pop("_note_list_turn_id", None)
-        turn.pop("_jev_contact_request", None)
-        turn.pop("_rsi_applied_ids", None)
         media = turn.get("media") or {}
         for item in [media.get("selected"), *(media.get("items") or ())]:
             if isinstance(item, dict):
@@ -443,6 +440,12 @@ class _MossStateMixin:
                     item["error"] = redact_secrets(item["error"])[:120]
                 enriched_trace.append(item)
             turn["tool_trace"] = enriched_trace
+        if turn.get("status") in ("thinking", "saving"):
+            stage = self._turn_thinking_stage(turn, owner_code=owner_code)
+            if stage is not None:
+                turn["thinking_stage"] = stage
+        else:
+            turn.pop("thinking_stage", None)
         if turn.get("status") == "replied" and str(turn.get("reply") or "").strip():
             resolved_owner = (
                 self.normalize_owner(owner_code)

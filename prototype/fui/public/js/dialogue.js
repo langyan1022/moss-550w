@@ -19,6 +19,7 @@ import {
 } from './dialogue-markdown.js';
 import {
   renderMossTurnHead,
+  renderThinkingStrip,
   renderToolSteps,
   renderTurnActions,
   renderTurnStats,
@@ -324,6 +325,9 @@ export function createDialogueController({
 
     const body = document.createElement('div');
     body.className = 'fui-chat__body';
+
+    const thinkStripNode = renderThinkingStrip(turn);
+    if (thinkStripNode) body.append(thinkStripNode);
 
     const toolStepsNode = renderToolSteps(turn, isStreaming);
     if (toolStepsNode) body.append(toolStepsNode);

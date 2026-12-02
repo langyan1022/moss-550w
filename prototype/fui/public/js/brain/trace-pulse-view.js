@@ -32,6 +32,37 @@ function summarizeItem(item) {
 function normalizeTraceRecord(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const tr = raw.trace && typeof raw.trace === 'object' ? raw.trace : raw;
+  const tools = (Array.isArray(tr.tools) ? tr.tools : []).map(summarizeItem).filter(Boolean);
+  const soulHits = (Array.isArray(tr.soul_hits) ? tr.soul_hits : []).map(summarizeItem).filter(Boolean);
+  const sagHits = (Array.isArray(tr.sag_hits) ? tr.sag_hits : []).map(summarizeItem).filter(Boolean);
+  const rsiApplied = (Array.isArray(tr.rsi_applied) ? tr.rsi_applied : []).map(summarizeItem).filter(Boolean);
+  const rsiSuppressed = (Array.isArray(tr.rsi_suppressed) ? tr.rsi_suppressed : []).map(summarizeItem).filter(Boolean);
+  const rawEmo = (tr.emotion && typeof tr.emotion === 'object')
+    ? tr.emotion
+    : (raw.emotion && typeof raw.emotion === 'object' ? raw.emotion : null);
+  const emotion = rawEmo?.id
+    ? {
+        id: String(rawEmo.id).trim().toLowerCase(),
+        code: String(rawEmo.code || '').trim(),
+        label_zh: String(rawEmo.label_zh || '').trim(),
+        label_en: String(rawEmo.label_en || '').trim(),
+        state: String(rawEmo.state || 'data').trim().toLowerCase() || 'data',
+        intensity: Number.isFinite(Number(rawEmo.intensity)) ? Number(rawEmo.intensity) : null,
+      }
+    : null;
+  const rawStages = (tr.stages && typeof tr.stages === 'object')
+    ? tr.stages
+    : (raw.stages && typeof raw.stages === 'object' ? raw.stages : null);
+  const stages = {
+    perceive: rawStages?.perceive !== undefined ? Boolean(rawStages.perceive) : true,
+    memory: rawStages?.memory !== undefined
+      ? (Number(rawStages.memory) || Boolean(rawStages.memory))
+      : (soulHits.length + sagHits.length + rsiApplied.length + rsiSuppressed.length),
+    route: rawStages?.route !== undefined ? Boolean(rawStages.route) : Boolean(tr.route || tr.model || tr.provider),
+    tools: rawStages?.tools !== undefined ? (Number(rawStages.tools) || Boolean(rawStages.tools)) : tools.length,
+    synthesize: rawStages?.synthesize !== undefined ? Boolean(rawStages.synthesize) : true,
+    affect: rawStages?.affect !== undefined ? Boolean(rawStages.affect) : Boolean(emotion?.id),
+  };
   return {
     turnId: raw.turn_id || raw.id || '',
     createdAt: raw.created_at || tr.created_at || '',
@@ -40,11 +71,13 @@ function normalizeTraceRecord(raw) {
     provider: String(tr.provider || ''),
     model: String(tr.model || ''),
     replyMs: Number.isFinite(Number(tr.reply_ms)) ? Math.round(Number(tr.reply_ms)) : null,
-    tools: (Array.isArray(tr.tools) ? tr.tools : []).map(summarizeItem).filter(Boolean),
-    soulHits: (Array.isArray(tr.soul_hits) ? tr.soul_hits : []).map(summarizeItem).filter(Boolean),
-    sagHits: (Array.isArray(tr.sag_hits) ? tr.sag_hits : []).map(summarizeItem).filter(Boolean),
-    rsiApplied: (Array.isArray(tr.rsi_applied) ? tr.rsi_applied : []).map(summarizeItem).filter(Boolean),
-    rsiSuppressed: (Array.isArray(tr.rsi_suppressed) ? tr.rsi_suppressed : []).map(summarizeItem).filter(Boolean),
+    tools,
+    soulHits,
+    sagHits,
+    rsiApplied,
+    rsiSuppressed,
+    emotion,
+    stages,
   };
 }
 
@@ -55,6 +88,7 @@ export function createTracePulseView({
   onSavePulseConfig,
   onLog,
   isAdmin,
+  neuralViz,
 }) {
   const {
     tracesRefreshBtn,
@@ -78,6 +112,28 @@ export function createTracePulseView({
   let tracesBusy = false;
   let digestBusy = false;
   let banditBusy = false;
+  let selectedTraceKey = '';
+  let lastAutoTopKey = '';
+  let lastVizKey = '';
+  let lastVizSig = '';
+
+  const traceKey = (rec) => (rec ? (rec.turnId || `${rec.createdAt}|${rec.userPreview}`) : '');
+  const traceSig = (rec) => (rec ? JSON.stringify([rec.route, rec.model, rec.replyMs, rec.tools, rec.soulHits, rec.sagHits, rec.rsiApplied, rec.emotion, rec.stages]) : '');
+
+  function selectTraceRow(rec, { replay = true } = {}) {
+    const nextKey = traceKey(rec);
+    selectedTraceKey = nextKey;
+    if (tracesListEl) {
+      for (const row of tracesListEl.querySelectorAll('.moss-trace-pipe')) {
+        const active = Boolean(nextKey) && row.dataset.traceKey === nextKey;
+        row.dataset.selected = active ? 'true' : 'false';
+        row.setAttribute('aria-current', active ? 'true' : 'false');
+      }
+    }
+    lastVizKey = nextKey;
+    lastVizSig = traceSig(rec);
+    neuralViz?.selectTrace(rec || null, { replay });
+  }
 
   const mutedCheckboxes = () => (
     pulseMutedKindsEl
@@ -115,18 +171,57 @@ export function createTracePulseView({
 
   function renderTraces(traces) {
     lastTraces = Array.isArray(traces) ? traces : [];
-    if (!tracesListEl) return;
     const records = lastTraces.map(normalizeTraceRecord).filter(Boolean);
-    if (!records.length) {
-      tracesListEl.innerHTML = `<li class="moss-modal-row"><span class="moss-card__meta">${esc(t('brain.traces_empty'))}</span></li>`;
+    const visible = records.slice(0, 12);
+    if (!visible.length) {
+      selectedTraceKey = '';
+      lastAutoTopKey = '';
+      lastVizKey = '';
+      lastVizSig = '';
+      neuralViz?.selectTrace(null, { replay: false });
+      if (tracesListEl) {
+        tracesListEl.innerHTML = `<li class="moss-modal-row"><span class="moss-card__meta">${esc(t('brain.traces_empty'))}</span></li>`;
+      }
       return;
     }
 
-    tracesListEl.replaceChildren(...records.slice(0, 12).map((rec) => {
+    const topKey = traceKey(visible[0]);
+    const stillPresent = selectedTraceKey && visible.some((r) => traceKey(r) === selectedTraceKey);
+    if (!stillPresent || (selectedTraceKey === lastAutoTopKey && topKey !== lastAutoTopKey)) {
+      selectedTraceKey = topKey;
+      lastAutoTopKey = topKey;
+    }
+    const selectedRec = visible.find((r) => traceKey(r) === selectedTraceKey) || visible[0];
+    const selKey = traceKey(selectedRec);
+    const selSig = traceSig(selectedRec);
+    const isBrandNewTurn = Boolean(lastVizKey) && selKey !== lastVizKey;
+    if (selKey !== lastVizKey || selSig !== lastVizSig) {
+      lastVizKey = selKey;
+      lastVizSig = selSig;
+      neuralViz?.selectTrace(selectedRec, { replay: isBrandNewTurn });
+    }
+
+    if (!tracesListEl) return;
+    tracesListEl.replaceChildren(...visible.map((rec) => {
       const li = document.createElement('li');
       li.className = 'moss-trace-pipe';
       const st = routeState(rec.route);
       li.dataset.state = st;
+      const recKey = traceKey(rec);
+      const isSelected = recKey === selectedTraceKey;
+      li.dataset.traceKey = recKey;
+      li.dataset.selected = isSelected ? 'true' : 'false';
+      li.tabIndex = 0;
+      li.setAttribute('role', 'button');
+      li.setAttribute('aria-current', isSelected ? 'true' : 'false');
+      const activate = () => selectTraceRow(rec, { replay: true });
+      li.addEventListener('click', activate);
+      li.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          activate();
+        }
+      });
 
       const stamp = rec.createdAt ? formatClock(rec.createdAt) : '--:--:--';
       const inputTitle = rec.userPreview
@@ -353,6 +448,7 @@ export function createTracePulseView({
     renderSoulAudit(lastSoulAudit);
     renderTraces(lastTraces);
     if (lastPulse) renderPulseControls(lastPulse);
+    neuralViz?.refreshI18n();
   }
 
   return {
