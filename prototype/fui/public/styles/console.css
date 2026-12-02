@@ -971,7 +971,7 @@ body[data-frozen="true"] .moss-strip__live .fui-live__dot {
 .moss-stage__canvas {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 2;
   display: block;
   width: 100%;
   height: 100%;

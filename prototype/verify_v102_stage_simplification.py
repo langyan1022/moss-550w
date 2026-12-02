@@ -150,8 +150,8 @@ def test_static_contracts_and_fui_lint() -> None:
     m_head = re.search(r"\.moss-think-matrix__head\s*\{([^}]*)\}", css_src, re.S)
     _check(m_head is not None, "console-emotion-think.css missing .moss-think-matrix__head block")
     _check("user-select: none" in m_head.group(1), ".moss-think-matrix__head missing user-select: none")
-    _check("cursor: grab" in m_head.group(1), ".moss-think-matrix__head missing cursor: grab")
-    _check('.moss-think-matrix[data-dragged="true"]' in css_src, "console-emotion-think.css missing [data-dragged=\"true\"] rule")
+    m_mat = re.search(r"\.moss-think-matrix\s*\{([^}]*)\}", css_src, re.S)
+    _check(m_mat is not None and "inset: 0" in m_mat.group(1), "console-emotion-think.css .moss-think-matrix must span full stage backdrop (inset: 0)")
 
     stage_src = (gate_static_audit.FUI_PUBLIC / "js" / "stage.js").read_text(encoding="utf-8")
     _check(
@@ -433,15 +433,16 @@ const realMetaText = metaEl.children.map((c) => c.textContent).join(' | ');
 assert.ok(realMetaText.includes('SAG 知识图谱检索'), `Merged real payload missing Chinese tool label: ${realMetaText}`);
 assert.ok(!realMetaText.includes('search_knowledge'), `Merged real payload leaked raw tool name: ${realMetaText}`);
 
-// Drag & resetPosition()
+// Helper for pointer drag tests below
 function emitWinPointer(el, type, ev = {}) {
   el.dispatch(type, ev);
   for (const fn of [...(winListeners.get(type) || [])]) fn({ target: el, button: 0, pointerId: 1, preventDefault() {}, ...ev });
 }
-emitWinPointer(headEl, 'pointerdown', { target: headEl, clientX: 600, clientY: 430 });
-emitWinPointer(headEl, 'pointermove', { clientX: 640, clientY: 450 });
-emitWinPointer(headEl, 'pointerup', { clientX: 640, clientY: 450 });
-assert.equal(containerEl.dataset.dragged, 'true');
+
+// Full-stage backdrop clears any stale dragged coords & supports resetPosition()
+containerEl.dataset.dragged = 'true';
+containerEl.style.left = '42px';
+containerEl.style.top = '18px';
 matrix.resetPosition();
 assert.equal(containerEl.dataset.dragged, undefined);
 assert.equal(containerEl.style.left, '');

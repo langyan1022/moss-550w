@@ -212,6 +212,8 @@ def has_any_tool_topic(colloquial_text: str, weather_text: str, text: str, earli
         return True
     if detect_correction_signal(text, earlier):
         return True
+    if re.search(r"再试试|再试一次|重试|试试看?|放吧|开片|来一个|换一个|放一下|播吧|播一个", colloquial_text):
+        return True
     return False
 
 
@@ -232,9 +234,12 @@ def _add_shared_packs(
         NEGATION.search(text) and not song_requested
     ):
         bag.extend([SONG, MUSIC_PREF_TOOL, SLEEP_TIMER_TOOL])
-    if (VIDEO_TOOL_TOPIC.search(text) or "play_bilibili_video" in earlier_tools) and not (
-        NEGATION.search(text) and not _BILI_EXPLICIT_RE.search(text)
-    ):
+    retry_followup = bool(re.search(r"再试试|再试一次|重试|试试看?|放吧|开片|来一个|换一个|放一下|播吧|播一个", text))
+    if (
+        VIDEO_TOOL_TOPIC.search(text)
+        or "play_bilibili_video" in earlier_tools
+        or retry_followup
+    ) and not (NEGATION.search(text) and not _BILI_EXPLICIT_RE.search(text)):
         bag.append(BILIBILI_VIDEO_TOOL)
     if (MEDIA_CATALOG_TOPIC.search(text) and not conceptual_music) or "list_media_catalog" in earlier_tools:
         bag.append(CATALOG)

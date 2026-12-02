@@ -167,11 +167,11 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
 
   function showMatrixIfNeeded() {
     if (!containerEl) return;
-    const wasHidden = Boolean(containerEl.hidden);
     containerEl.hidden = false;
-    if (wasHidden || !savedApplied) {
+    if (!savedApplied) {
       savedApplied = true;
-      dragCtrl.applySaved(containerEl, getLayerEl(), CARD_TYPE);
+      if (containerEl.dataset?.dragged) delete containerEl.dataset.dragged;
+      if (containerEl.style) { containerEl.style.left = ''; containerEl.style.top = ''; }
     }
   }
 
@@ -223,10 +223,11 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     syncLoop();
   };
   const onSync = () => syncLoop();
-  const onResize = () => { if (containerEl && !containerEl.hidden) dragCtrl.clampAll(getLayerEl()); };
-  const detachDrag = (containerEl && dragHandleEl)
-    ? dragCtrl.attach(containerEl, dragHandleEl, getLayerEl(), CARD_TYPE)
-    : null;
+  const onResize = () => {
+    const state = effectiveState(Date.now());
+    if (state && containerEl && !containerEl.hidden) renderCanvas(state, win?.performance?.now?.() ?? Date.now());
+  };
+  const detachDrag = null;
 
   doc?.addEventListener?.('visibilitychange', onSync);
   reducedQuery?.addEventListener?.('change', onSync);
