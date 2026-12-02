@@ -128,18 +128,22 @@ export function createRealtimeLiveClient({
     if (playRaf || !playAnalyser || !playCtx) return;
     const freq = new Uint8Array(playAnalyser.frequencyBinCount);
     const time = new Float32Array(playAnalyser.fftSize);
-    const pump = () => {
+    let lastPlayFrameAt = 0;
+    const pump = (now) => {
       if (!active || activeSources.size === 0 || !playAnalyser || !playCtx) {
         playRaf = 0;
         onAudioFrame?.(null);
         return;
       }
-      playAnalyser.getByteFrequencyData(freq);
-      playAnalyser.getFloatTimeDomainData(time);
-      onAudioFrame?.({ freq, time, rms: computeRms(time), sampleRate: playCtx.sampleRate });
+      if (!document.hidden && now - lastPlayFrameAt >= 42) {
+        lastPlayFrameAt = now;
+        playAnalyser.getByteFrequencyData(freq);
+        playAnalyser.getFloatTimeDomainData(time);
+        onAudioFrame?.({ freq, time, rms: computeRms(time), sampleRate: playCtx.sampleRate });
+      }
       playRaf = requestAnimationFrame(pump); // fui-lint-ignore: R15 active only while realtime audio buffers are playing
     };
-    pump();
+    pump(performance.now());
   }
 
   function ensurePlayContext() {
@@ -392,17 +396,21 @@ export function createRealtimeLiveClient({
 
     const freq = new Uint8Array(micAnalyser.frequencyBinCount);
     const time = new Float32Array(micAnalyser.fftSize);
-    const pumpMic = () => {
+    let lastMicFrameAt = 0;
+    const pumpMic = (now) => {
       if (runGen !== generation || (!active && !connecting) || !micAnalyser || !micCtx) {
         micRaf = 0;
         return;
       }
-      micAnalyser.getByteFrequencyData(freq);
-      micAnalyser.getFloatTimeDomainData(time);
-      onMicFrame?.({ freq, time, rms: computeRms(time), sampleRate: micCtx.sampleRate });
+      if (!document.hidden && now - lastMicFrameAt >= 42) {
+        lastMicFrameAt = now;
+        micAnalyser.getByteFrequencyData(freq);
+        micAnalyser.getFloatTimeDomainData(time);
+        onMicFrame?.({ freq, time, rms: computeRms(time), sampleRate: micCtx.sampleRate });
+      }
       micRaf = requestAnimationFrame(pumpMic); // fui-lint-ignore: R15 active only while realtime mic stream is live
     };
-    pumpMic();
+    pumpMic(performance.now());
   }
 
   async function start() {

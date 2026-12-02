@@ -14,15 +14,39 @@ function setSubRow(entry, state, chipText, readingText) {
   if (entry.val) entry.val.textContent = readingText;
 }
 
-function renderSplitChronoHtml(date) {
-  const pad2 = (n) => String(n).padStart(2, '0');
-  return `<span class="moss-chrono__major">${date.getFullYear()}</span><span class="moss-chrono__unit">Y</span>`
-    + `<span class="moss-chrono__major">${pad2(date.getMonth() + 1)}</span><span class="moss-chrono__unit">M</span>`
-    + `<span class="moss-chrono__major">${pad2(date.getDate())}</span><span class="moss-chrono__unit">D</span>`
+function createSplitChronoUpdater(el) {
+  if (!el) return null;
+  el.innerHTML = '<span class="moss-chrono__major" data-ck="y"></span><span class="moss-chrono__unit">Y</span>'
+    + '<span class="moss-chrono__major" data-ck="m"></span><span class="moss-chrono__unit">M</span>'
+    + '<span class="moss-chrono__major" data-ck="d"></span><span class="moss-chrono__unit">D</span>'
     + '<span class="moss-chrono__gap" aria-hidden="true"></span>'
-    + `<span class="moss-chrono__minor">${pad2(date.getHours())}</span><span class="moss-chrono__unit">H</span>`
-    + `<span class="moss-chrono__minor">${pad2(date.getMinutes())}</span><span class="moss-chrono__unit">MIN</span>`
-    + `<span class="moss-chrono__minor moss-chrono__sec">${pad2(date.getSeconds())}</span><span class="moss-chrono__unit">S</span>`;
+    + '<span class="moss-chrono__minor" data-ck="h"></span><span class="moss-chrono__unit">H</span>'
+    + '<span class="moss-chrono__minor" data-ck="min"></span><span class="moss-chrono__unit">MIN</span>'
+    + '<span class="moss-chrono__minor moss-chrono__sec" data-ck="s"></span><span class="moss-chrono__unit">S</span>';
+  const slots = Object.fromEntries([...el.querySelectorAll('[data-ck]')].map((n) => [n.dataset.ck, n]));
+  const prev = {};
+  return (parts) => {
+    for (const [k, v] of Object.entries(parts)) {
+      if (prev[k] !== v && slots[k]) {
+        prev[k] = v;
+        slots[k].textContent = v;
+      }
+    }
+  };
+}
+
+function createUptimeUpdater(el) {
+  if (!el) return null;
+  el.innerHTML = '<span data-uk="h">00</span><span class="moss-chrono__unit">H</span> '
+    + '<span data-uk="m">00</span><span class="moss-chrono__unit">MIN</span> '
+    + '<span data-uk="s">00</span><span class="moss-chrono__unit">S</span>';
+  const slots = Object.fromEntries([...el.querySelectorAll('[data-uk]')].map((n) => [n.dataset.uk, n]));
+  const prev = {};
+  return (h, m, s) => {
+    if (prev.h !== h && slots.h) { prev.h = h; slots.h.textContent = h; }
+    if (prev.m !== m && slots.m) { prev.m = m; slots.m.textContent = m; }
+    if (prev.s !== s && slots.s) { prev.s = s; slots.s.textContent = s; }
+  };
 }
 
 export function createStatusDeckController({
@@ -359,21 +383,36 @@ export function createStatusDeckController({
     bannerAcknowledged = false;
   }
 
+  const updateStripClock = createSplitChronoUpdater(els.clockEl);
+  const updateStageClock = createSplitChronoUpdater(els.stageChronoTimeEl);
+  const updateStageUptime = createUptimeUpdater(els.stageUptimeEl);
+  let lastClockSec = -1;
   function tickClock() {
-    const now = new Date();
-    if (els.clockEl) {
-      els.clockEl.innerHTML = renderSplitChronoHtml(now);
+    if (document.fullscreenElement) return;
+    const nowMs = Date.now();
+    const curSec = Math.floor(nowMs / 1000);
+    if (curSec === lastClockSec) return;
+    lastClockSec = curSec;
+    const now = new Date(nowMs);
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const parts = {
+      y: String(now.getFullYear()), m: pad2(now.getMonth() + 1), d: pad2(now.getDate()),
+      h: pad2(now.getHours()), min: pad2(now.getMinutes()), s: pad2(now.getSeconds()),
+    };
+    if (updateStripClock) {
+      updateStripClock(parts);
       els.clockEl.dateTime = now.toISOString();
     }
-    if (els.stageChronoTimeEl) {
-      els.stageChronoTimeEl.innerHTML = renderSplitChronoHtml(now);
+    if (updateStageClock && !els.stageChronoTimeEl.closest('[hidden]')) {
+      updateStageClock(parts);
     }
-    if (els.stageUptimeEl) {
-      const sec = Math.max(0, Math.floor((Date.now() - sessionStartMs) / 1000));
-      const hh = String(Math.floor(sec / 3600)).padStart(2, '0');
-      const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
-      const ss = String(sec % 60).padStart(2, '0');
-      els.stageUptimeEl.innerHTML = `${hh}<span class="moss-chrono__unit">H</span> ${mm}<span class="moss-chrono__unit">MIN</span> ${ss}<span class="moss-chrono__unit">S</span>`;
+    if (updateStageUptime && !els.stageUptimeEl.closest('[hidden]')) {
+      const sec = Math.max(0, Math.floor((nowMs - sessionStartMs) / 1000));
+      updateStageUptime(
+        pad2(Math.floor(sec / 3600)),
+        pad2(Math.floor((sec % 3600) / 60)),
+        pad2(sec % 60),
+      );
     }
   }
 

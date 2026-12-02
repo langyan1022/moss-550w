@@ -233,9 +233,11 @@ export function createVoiceEngine({
       micHasVoice = false;
       let micVoiceStreak = 0;
 
+      const MAX_MIC_CHUNKS = 750;
       const handlePcmFrame = (input) => {
         if (!micActive || !input?.length) return;
         micChunks.push(new Float32Array(input));
+        if (micChunks.length > MAX_MIC_CHUNKS) micChunks.splice(0, micChunks.length - MAX_MIC_CHUNKS);
         const rms = computePcmRms(input);
         const now = performance.now();
         if (rms > 0.022) {
@@ -287,14 +289,18 @@ export function createVoiceEngine({
 
       const freq = new Uint8Array(micAnalyser.frequencyBinCount);
       const time = new Float32Array(micAnalyser.fftSize);
-      const pump = () => {
+      let lastMicFrameAt = 0;
+      const pump = (now) => {
         if (!micActive || !micAnalyser) return;
-        micAnalyser.getByteFrequencyData(freq);
-        micAnalyser.getFloatTimeDomainData(time);
-        onMicFrame?.({ freq, time, sampleRate: micCtx.sampleRate });
+        if (!document.hidden && now - lastMicFrameAt >= 42) {
+          lastMicFrameAt = now;
+          micAnalyser.getByteFrequencyData(freq);
+          micAnalyser.getFloatTimeDomainData(time);
+          onMicFrame?.({ freq, time, sampleRate: micCtx.sampleRate });
+        }
         micRaf = requestAnimationFrame(pump); // fui-lint-ignore: R15 active only while microphone stream is live
       };
-      pump();
+      pump(performance.now());
     } catch (err) {
       stopMicCapture({ transcribe: false });
       onStatus?.('voice.no_mic', err.message);

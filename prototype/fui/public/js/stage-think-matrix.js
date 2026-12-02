@@ -157,7 +157,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
   function renderCanvas(state, nowMs) {
     const ctx = canvasEl?.getContext?.('2d');
     if (!ctx || !state) return;
-    drawQuantumPulseMatrix(ctx, canvasEl, state, nowMs, { dpr: Math.min(win?.devicePixelRatio || 1, 2), reduced: isReduced(), frozen });
+    drawQuantumPulseMatrix(ctx, canvasEl, state, nowMs, { dpr: Math.min(win?.devicePixelRatio || 1, 1.5), reduced: isReduced(), frozen });
   }
 
   function stopRaf() {
@@ -175,22 +175,27 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     }
   }
 
+  let lastCanvasDrawAt = 0;
   function tick() {
     rafId = 0;
     if (destroyed) return;
     const nowWall = Date.now();
     const state = effectiveState(nowWall);
-    if (!state || frozen || isDocHidden()) {
+    if (!state || frozen || isDocHidden() || Boolean(doc?.fullscreenElement)) {
       if (containerEl) containerEl.hidden = !state;
       if (!state) savedApplied = false;
-      if (state) { syncDomReadouts(state, nowWall); renderCanvas(state, win?.performance?.now?.() ?? nowWall); }
+      if (state && !isDocHidden() && !doc?.fullscreenElement) { syncDomReadouts(state, nowWall); renderCanvas(state, win?.performance?.now?.() ?? nowWall); }
       return;
     }
     showMatrixIfNeeded();
     syncDomReadouts(state, nowWall);
-    renderCanvas(state, win?.performance?.now?.() ?? nowWall);
+    const nowPerf = win?.performance?.now?.() ?? nowWall;
+    if (nowPerf - lastCanvasDrawAt >= 33) {
+      lastCanvasDrawAt = nowPerf;
+      renderCanvas(state, nowPerf);
+    }
     if (!isReduced() && win?.requestAnimationFrame) {
-      rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 550W quantum thinking synaptic canvas; pauses when hidden/frozen/reduced-motion
+      rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 550W quantum thinking synaptic canvas; pauses when hidden/fullscreen/frozen/reduced-motion
     }
   }
 
@@ -230,6 +235,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
   const detachDrag = null;
 
   doc?.addEventListener?.('visibilitychange', onSync);
+  doc?.addEventListener?.('fullscreenchange', onSync);
   reducedQuery?.addEventListener?.('change', onSync);
   closeBtn?.addEventListener?.('click', closeOverlay);
   win?.addEventListener?.('resize', onResize);

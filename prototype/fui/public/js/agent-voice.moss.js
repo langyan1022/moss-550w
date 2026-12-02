@@ -7,6 +7,10 @@ const ECHO_TAIL_MS = 400;
 const PLAYBACK_CLIP_TAIL = .16;
 const RECOGNITION_PREVIEW_PAUSE = .94;
 const RECOGNITION_PREVIEW_CONTINUATION = .18;
+const MAX_CAPTURE_BLOCKS = 750; // ~30s hard memory cap at 48kHz/1920 (~5.7 MB max)
+const MAX_WS_BUFFERED_BYTES = 262144; // 256 KB backpressure guard
+const REOPEN_WINDOW_MS = 10000;
+const REOPEN_MAX_ATTEMPTS = 3;
 
 function playbackVoiceBlocks(blocks, rate, {elapsed, firstVoice, lastVoice}) {
   // 断句计时包括已经滚出缓冲区的采样，按声音结束处倒推保留范围。
@@ -71,6 +75,14 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
   let preparing, inputTask;
   let suppressMicWatchUntil = 0;
   const failedMicUntil = new Map();
+  const reopenTimestamps = [];
+  const allowAutoReopen = () => {
+    const now = performance.now();
+    while (reopenTimestamps.length && now - reopenTimestamps[0] > REOPEN_WINDOW_MS) reopenTimestamps.shift();
+    if (reopenTimestamps.length >= REOPEN_MAX_ATTEMPTS) return false;
+    reopenTimestamps.push(now);
+    return true;
+  };
   const activeSkipIds = () => {
     const now = performance.now();
     const ids = [];
@@ -192,11 +204,12 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     if (!pcm16Bytes?.byteLength) return;
     const ws = session.ws;
     if (ws && ws.readyState === WebSocket.OPEN) {
+      if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
       ws.send(pcm16Bytes);
       session.wsStreamed = true;
     } else if (ws && ws.readyState === WebSocket.CONNECTING) {
       session.wsPending.push(pcm16Bytes);
-      if (session.wsPending.length > 96) session.wsPending.shift();
+      if (session.wsPending.length > 64) session.wsPending.shift();
     }
   }
   function wsRequest(session, op, payload = {}, signal = undefined, timeoutMs = 4500) {
@@ -285,6 +298,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     session.stream?.getTracks().forEach(track => track.stop());
     if (session.context && session.context.state !== "closed") session.context.close().catch(() => {});
     session.context = null;
+    if (Array.isArray(session.blocks)) session.blocks.length = 0;
     session.endInput?.();
     session.endInput = null;
   }
@@ -737,7 +751,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
             || ranked.find((d) => !skip.has(d.id) && d.id !== session.activeMeta?.deviceId)
             || null;
         } catch { /* ignore */ }
-        if (nextBest && (captureKind === "wake" || captureKind === "conversation")) {
+        if (nextBest && (captureKind === "wake" || captureKind === "conversation") && allowAutoReopen()) {
           suppressMicWatchUntil = performance.now() + 800;
           cancel(`原麦克风已断开，已自动切换为「${nextBest.label || "可用设备"}」。`);
           if (captureKind === "wake") resumeWake(150);
@@ -758,6 +772,9 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
         if (!rawBlock) return;
         if (background && performance.now() < (session.quietUntil ?? 0)) return;
         session.blocks.push(rawBlock);
+        if (session.blocks.length > MAX_CAPTURE_BLOCKS) {
+          session.blocks.splice(0, session.blocks.length - MAX_CAPTURE_BLOCKS);
+        }
         if (data?.pcm16 && (session.phase === "recording" || session.phase === "flushing") && session.kind !== "wake") {
           pushWsAudio(session, data.pcm16);
         }
@@ -936,6 +953,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
       if (performance.now() < suppressMicWatchUntil) return;
       if (!current || current.phase !== "recording") return;
       if (reason === "better_device" && (current.endpoint?.heard || current.busy || current.probing)) return;
+      if (!allowAutoReopen()) return;
       const captureKind = current.kind;
       const msg = reason === "better_device"
         ? `检测到更优麦克风「${target?.label || "新设备"}」，已自动切换。`

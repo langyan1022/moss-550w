@@ -94,6 +94,9 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   const CLOSEUP_CAMERAS = new Set(['instruments', 'optics', 'right']);
   let orbitRaf = 0;
   let lastOrbitTick = performance.now();
+  let lastOrbitDrawAt = 0;
+  let lastOrbitLabel = '';
+  let lastLensSignalAt = 0;
 
   function syncChronoVisibility() {
     if (!stageChrono) return;
@@ -390,6 +393,11 @@ export function createStageController({ onPose, onStatusChange } = {}) {
 
   function dispatchLensSignal(phase, frame) {
     if (!canvas || canvas.dataset.ready !== 'true') return;
+    if (frame) {
+      const now = performance.now();
+      if (now - lastLensSignalAt < 48) return; // cap 3D worker signal stream to ~20fps
+      lastLensSignalAt = now;
+    }
     const bins = frame?.freq || new Uint8Array(0);
     let rms = 0;
     if (frame?.time?.length) {
@@ -457,17 +465,22 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   /* ── Stage Glowing Sine-Wave Orbit Audio Visualiser (fui-audio.js) ── */
   function updateOrbitLabel() {
     if (!orbitStateEl) return;
+    let nextLabel;
     if (frozen) {
-      orbitStateEl.textContent = t('stage.orbit_frozen');
-      return;
+      nextLabel = t('stage.orbit_frozen');
+    } else {
+      const key = {
+        standby: 'stage.orbit_standby',
+        listening: 'stage.orbit_listening',
+        thinking: 'stage.orbit_thinking',
+        speaking: 'stage.orbit_speaking',
+      }[currentPhase] || 'stage.orbit_standby';
+      nextLabel = activeMediaEl && !activeMediaEl.paused ? t('stage.orbit_media') : t(key);
     }
-    const key = {
-      standby: 'stage.orbit_standby',
-      listening: 'stage.orbit_listening',
-      thinking: 'stage.orbit_thinking',
-      speaking: 'stage.orbit_speaking',
-    }[currentPhase] || 'stage.orbit_standby';
-    orbitStateEl.textContent = activeMediaEl && !activeMediaEl.paused ? t('stage.orbit_media') : t(key);
+    if (nextLabel !== lastOrbitLabel) {
+      lastOrbitLabel = nextLabel;
+      orbitStateEl.textContent = nextLabel;
+    }
   }
 
   function syntheticActiveBands(now) {
@@ -526,28 +539,33 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   }
 
   function syncOrbitLoop() {
-    const needsAnimation = !frozen && !reduced.matches && !document.hidden;
+    const needsAnimation = !frozen && !reduced.matches && !document.hidden && !document.fullscreenElement;
 
     if (!needsAnimation) {
       cancelAnimationFrame(orbitRaf);
       orbitRaf = 0;
-      drawOrbitFrame(0);
+      if (!document.hidden && !document.fullscreenElement) drawOrbitFrame(0);
       return;
     }
     if (orbitRaf) return;
     lastOrbitTick = performance.now();
+    lastOrbitDrawAt = 0;
     const tick = (now) => {
-      if (frozen || reduced.matches || document.hidden) {
+      if (frozen || reduced.matches || document.hidden || document.fullscreenElement) {
         orbitRaf = 0;
-        drawOrbitFrame(0);
         return;
       }
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastOrbitTick) / 1000));
-      lastOrbitTick = now;
-      drawOrbitFrame(dt);
-      orbitRaf = requestAnimationFrame(tick); // fui-lint-ignore: R15 user-requested live ambient acoustic carrier wave; stops cleanly when frozen, hidden, or reduced-motion
+      const hasLiveSignal = activeBands !== silentBands || currentPhase !== 'standby' || Boolean(activeMediaEl && !activeMediaEl.paused);
+      const minInterval = hasLiveSignal ? 33 : 66; // 30fps active audio, 15fps ambient standby
+      if (now - lastOrbitDrawAt >= minInterval) {
+        const dt = Math.min(0.1, Math.max(0.001, (now - lastOrbitTick) / 1000));
+        lastOrbitTick = now;
+        lastOrbitDrawAt = now;
+        drawOrbitFrame(dt);
+      }
+      orbitRaf = requestAnimationFrame(tick); // fui-lint-ignore: R15 user-requested live ambient acoustic carrier wave; pauses when frozen, hidden, fullscreen, or reduced-motion
     };
-    orbitRaf = requestAnimationFrame(tick); // fui-lint-ignore: R15 user-requested live ambient acoustic carrier wave; stops cleanly when frozen, hidden, or reduced-motion
+    orbitRaf = requestAnimationFrame(tick); // fui-lint-ignore: R15 user-requested live ambient acoustic carrier wave; pauses when frozen, hidden, fullscreen, or reduced-motion
   }
 
   function pushAudioFrame(sourcePhase, frame) {
@@ -562,7 +580,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     for (let i = 0; i < raw.length; i++) raw[i] = Math.min(1, raw[i] > 0.01 ? Math.pow(raw[i], 0.72) : raw[i]);
     activeBands = raw;
     dispatchLensSignal(sourcePhase, frame);
-    if (!frozen) drawOrbitFrame(0.016);
+    if (!frozen && !orbitRaf && !document.hidden && !document.fullscreenElement) drawOrbitFrame(0.033);
     updateOrbitLabel();
     syncOrbitLoop();
   }
@@ -801,6 +819,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     orbitObserver.observe(orbitCanvas);
   }
   document.addEventListener('visibilitychange', syncOrbitLoop);
+  document.addEventListener('fullscreenchange', syncOrbitLoop);
   reduced.addEventListener('change', syncOrbitLoop);
 
   buildCameraMatrix();
@@ -830,6 +849,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
       cancelAnimationFrame(orbitRaf); cancelAnimationFrame(mediaFrameRaf);
       canvasObserver?.disconnect(); orbitObserver?.disconnect();
       document.removeEventListener('visibilitychange', syncOrbitLoop);
+      document.removeEventListener('fullscreenchange', syncOrbitLoop);
       reduced.removeEventListener('change', syncOrbitLoop);
       mediaAudioCtx?.close?.().catch(() => {}); mediaAudioCtx = null; mediaAnalyser = null;
     },

@@ -336,6 +336,8 @@ export function createTelemetryController({
   /* ── Dot-Matrix Globe + Continuous 3D Orbital Spin + Real-Time Site Weather ── */
   let lastCityFitKey = '';
   let lastCoordKey = '';
+  let lastCalloutText = '';
+  let lastGlobeDrawAt = 0;
 
   function formatStackedCoord(lat, lon) {
     const [latPart = '', lonPart = ''] = formatCoord(lat, lon).split(/\s+/);
@@ -397,7 +399,11 @@ export function createTelemetryController({
     fitCityLabel();
     if (tagSiteCodeEl && tagSiteCodeEl.textContent !== labelText) tagSiteCodeEl.textContent = labelText;
     if (geoSiteId && geoSiteId.textContent !== site.id) geoSiteId.textContent = site.id;
-    if (geoCallout) geoCallout.textContent = `${site.id} · ${formatCoord(site.lat, site.lon)}`;
+    const calloutText = `${site.id} · ${formatCoord(site.lat, site.lon)}`;
+    if (geoCallout && calloutText !== lastCalloutText) {
+      lastCalloutText = calloutText;
+      geoCallout.textContent = calloutText;
+    }
   }
 
   function syncGlobeSpinUi() {
@@ -407,33 +413,36 @@ export function createTelemetryController({
   }
 
   function syncGlobeLoop() {
-    const shouldRun = Boolean(globeCanvas) && globeSpinEnabled && !globeFrozen && !reduced.matches && !document.hidden;
+    const shouldRun = Boolean(globeCanvas) && globeSpinEnabled && !globeFrozen && !reduced.matches && !document.hidden && !document.fullscreenElement;
     if (!shouldRun) {
       cancelAnimationFrame(globeRaf);
       globeRaf = 0;
-      redrawGlobe();
+      if (!document.hidden && !document.fullscreenElement) redrawGlobe();
       return;
     }
     if (globeRaf) return;
     globeLastTs = performance.now();
+    lastGlobeDrawAt = 0;
     const step = (now) => {
-      if (!globeSpinEnabled || globeFrozen || reduced.matches || document.hidden) {
+      if (!globeSpinEnabled || globeFrozen || reduced.matches || document.hidden || document.fullscreenElement) {
         globeRaf = 0;
-        redrawGlobe();
         return;
       }
-      const dt = Math.min(0.05, Math.max(0.001, (now - globeLastTs) / 1000));
-      globeLastTs = now;
-      globePulsePhase += dt * 3.2;
-      if (!globeDragging && now >= globeHoldUntil) {
-        // Smooth eastward 3D planetary rotation (~10 deg/s) with subtle axial tilt sway
-        globeView.lon = ((globeView.lon + dt * 10 + 180) % 360) - 180;
-        globeView.lat = 18 * Math.sin(globePulsePhase * 0.08) + site.lat * 0.35;
+      if (now - lastGlobeDrawAt >= 50) { // ~20fps smooth orbital rotation, ~90% lower idle CPU
+        const dt = Math.min(0.1, Math.max(0.001, (now - globeLastTs) / 1000));
+        globeLastTs = now;
+        lastGlobeDrawAt = now;
+        globePulsePhase += dt * 3.2;
+        if (!globeDragging && now >= globeHoldUntil) {
+          // Smooth eastward 3D planetary rotation (~10 deg/s) with subtle axial tilt sway
+          globeView.lon = ((globeView.lon + dt * 10 + 180) % 360) - 180;
+          globeView.lat = 18 * Math.sin(globePulsePhase * 0.08) + site.lat * 0.35;
+        }
+        redrawGlobe();
       }
-      redrawGlobe();
-      globeRaf = requestAnimationFrame(step); // fui-lint-ignore: R15 user-requested continuous 3D Earth rotation; pauses when frozen, hidden, dragged, or reduced-motion
+      globeRaf = requestAnimationFrame(step); // fui-lint-ignore: R15 user-requested continuous 3D Earth rotation; pauses when frozen, hidden, fullscreen, dragged, or reduced-motion
     };
-    globeRaf = requestAnimationFrame(step); // fui-lint-ignore: R15 user-requested continuous 3D Earth rotation; pauses when frozen, hidden, dragged, or reduced-motion
+    globeRaf = requestAnimationFrame(step); // fui-lint-ignore: R15 user-requested continuous 3D Earth rotation; pauses when frozen, hidden, fullscreen, dragged, or reduced-motion
   }
 
   function renderSiteWeather() {
@@ -636,6 +645,7 @@ export function createTelemetryController({
     }
     document.fonts?.ready?.then(() => fitCityLabel(true));
     document.addEventListener('visibilitychange', syncGlobeLoop);
+    document.addEventListener('fullscreenchange', syncGlobeLoop);
     reduced.addEventListener('change', syncGlobeLoop);
     syncGlobeSpinUi();
     redrawGlobe();

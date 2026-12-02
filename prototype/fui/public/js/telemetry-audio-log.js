@@ -74,6 +74,10 @@ export function createTelemetryAudioLog({
     return 'bars';
   })();
   let lastDbWrite = 0;
+  let lastMicDrawAt = 0;
+  let lastMossDrawAt = 0;
+  let lastMicUiState = '';
+  let lastMossUiState = '';
   let logFollow = true;
   let oledFrameSeq = 0;
   let oledPulseTimer = 0;
@@ -171,42 +175,59 @@ export function createTelemetryAudioLog({
 
     if (!frame) {
       hist.fill(0);
-      if (canvas) canvas.hidden = false;
-      if (noSig) noSig.hidden = true;
-      if (badge) {
-        badge.classList.remove('fui-badge--solid');
-        if (!isMic && mossMuted) {
-          badge.dataset.state = 'crit';
-          badge.textContent = t('audio.muted');
-        } else {
-          badge.dataset.state = isMic ? 'warn' : 'data';
-          badge.textContent = t('audio.standby');
+      const nextUi = !isMic && mossMuted ? 'muted' : 'standby';
+      const prevUi = isMic ? lastMicUiState : lastMossUiState;
+      if (isMic) lastMicUiState = nextUi;
+      else lastMossUiState = nextUi;
+      if (prevUi !== nextUi) {
+        if (canvas) canvas.hidden = false;
+        if (noSig) noSig.hidden = true;
+        if (badge) {
+          badge.classList.remove('fui-badge--solid');
+          if (!isMic && mossMuted) {
+            badge.dataset.state = 'crit';
+            badge.textContent = t('audio.muted');
+          } else {
+            badge.dataset.state = isMic ? 'warn' : 'data';
+            badge.textContent = t('audio.standby');
+          }
         }
+        if (rowEl) rowEl.dataset.channelState = nextUi;
+        if (dbEl) dbEl.textContent = !isMic && mossMuted ? 'MUTE' : '—';
       }
-      if (rowEl) rowEl.dataset.channelState = !isMic && mossMuted ? 'muted' : 'standby';
-      if (dbEl) dbEl.textContent = !isMic && mossMuted ? 'MUTE' : '—';
       renderChannelCanvas(canvas, isMic, hist, null);
       return;
     }
 
-    if (canvas) canvas.hidden = false;
-    if (noSig) noSig.hidden = true;
-    if (badge) {
-      badge.classList.add('fui-badge--solid');
-      badge.dataset.state = isMic ? 'crit' : 'ok';
-      badge.textContent = t(isMic ? 'audio.capturing' : 'audio.speaking');
+    const nextUi = isMic ? 'capturing' : 'speaking';
+    const prevUi = isMic ? lastMicUiState : lastMossUiState;
+    if (isMic) lastMicUiState = nextUi;
+    else lastMossUiState = nextUi;
+    if (prevUi !== nextUi) {
+      if (canvas) canvas.hidden = false;
+      if (noSig) noSig.hidden = true;
+      if (badge) {
+        badge.classList.add('fui-badge--solid');
+        badge.dataset.state = isMic ? 'crit' : 'ok';
+        badge.textContent = t(isMic ? 'audio.capturing' : 'audio.speaking');
+      }
+      if (rowEl) rowEl.dataset.channelState = nextUi;
     }
-    if (rowEl) rowEl.dataset.channelState = isMic ? 'capturing' : 'speaking';
     if (frame.envelopeHistory) {
       hist.set(frame.envelopeHistory.subarray(0, hist.length));
       renderChannelCanvas(canvas, isMic, hist, frame);
       if (dbEl) dbEl.textContent = `${fixed(frame.db ?? -14.2, 1)} dB`;
       return;
     }
+    const now = performance.now();
     const lv = computeTimeLevel(frame.time);
     pushEnvelope(hist, lv.peak);
-    renderChannelCanvas(canvas, isMic, hist, frame);
-    const now = performance.now();
+    const lastDraw = isMic ? lastMicDrawAt : lastMossDrawAt;
+    if (!document.hidden && !document.fullscreenElement && now - lastDraw >= 42) {
+      if (isMic) lastMicDrawAt = now;
+      else lastMossDrawAt = now;
+      renderChannelCanvas(canvas, isMic, hist, frame);
+    }
     if (dbEl && now - lastDbWrite > 180) {
       lastDbWrite = now;
       dbEl.textContent = Number.isFinite(lv.rmsDb) ? `${fixed(lv.rmsDb, 1)} dB` : '—';
