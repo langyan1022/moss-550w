@@ -84,6 +84,12 @@ fn moss_window_action<R: Runtime>(app: AppHandle<R>, action: String) -> Result<(
             }
         }
         "hide_to_tray" => window.hide().map_err(|e| e.to_string()),
+        "enter_fullscreen" => window.set_fullscreen(true).map_err(|e| e.to_string()),
+        "exit_fullscreen" => window.set_fullscreen(false).map_err(|e| e.to_string()),
+        "toggle_fullscreen" => {
+            let next = !window.is_fullscreen().unwrap_or(false);
+            window.set_fullscreen(next).map_err(|e| e.to_string())
+        }
         "show" => {
             show_main_window(&app);
             Ok(())

@@ -122,6 +122,13 @@ export function createDesktopBridge({
     window.addEventListener('moss-tray-action', onDomEvent);
     cleanups.push(() => window.removeEventListener('moss-tray-action', onDomEvent));
   }
+  if (typeof document !== 'undefined') {
+    const onFsChange = () => {
+      void invokeWindowAction(document.fullscreenElement ? 'enter_fullscreen' : 'exit_fullscreen');
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    cleanups.push(() => document.removeEventListener('fullscreenchange', onFsChange));
+  }
 
   function destroy() {
     if (destroyed) return;

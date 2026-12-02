@@ -19,7 +19,8 @@
         "center": true,
         "decorations": false,
         "backgroundColor": "#010305",
-        "resizable": true
+        "resizable": true,
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required"
       }
     ],
     "security": {
