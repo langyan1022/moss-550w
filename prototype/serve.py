@@ -27,6 +27,7 @@ from core import Moss, WINDOW_IMAGE_PROVIDER
 from context_tools import recognize_capture
 from device_status import DEFAULT_DEVICE_CACHE
 from jev_handoff import DRAFT_HANDOFF_ENABLED
+from local_model_discovery import resolve_local_model_spec
 from mcp_configured import MCP_DATA
 from runtime_log import BackendLogHub, RuntimeLog
 from voice_input import LocalVoice
@@ -59,9 +60,10 @@ def local_port(port):
 
 
 @asynccontextmanager
-async def engine_process(port, log_dir, backend, *, vulkan_device=None):
+async def engine_process(port, log_dir, backend, *, vulkan_device=None, model=None):
     url = f"http://127.0.0.1:{port}"
-    model = "moss-chat-qwen35-4b"
+    weights, inferred_model = resolve_local_model_spec(WEIGHTS)
+    model = model or inferred_model
     slots = log_dir / "slots"
     slots.mkdir(exist_ok=True)
     ctx_size = max(4096, int(os.environ.get("MOSS_LOCAL_CTX_SIZE", "16384") or 16384))
@@ -76,7 +78,7 @@ async def engine_process(port, log_dir, backend, *, vulkan_device=None):
     executable = QWEN_ENGINES[backend]
     if not executable.is_file():
         raise FileNotFoundError(f"找不到本机 Qwen 的 {backend} 后端。")
-    cmd = [str(executable), "-m", str(WEIGHTS), "--alias", model, "--host", "127.0.0.1",
+    cmd = [str(executable), "-m", str(weights), "--alias", model, "--host", "127.0.0.1",
            "--port", str(port), "--parallel", "1", "--ctx-size", str(ctx_size),
            "--threads", "8", "--threads-batch", "8", "--reasoning", "off", "--jinja",
            "--cache-prompt", "--cache-ram", str(cache_ram), "--slot-save-path", str(slots)]
@@ -162,7 +164,7 @@ async def engine_process(port, log_dir, backend, *, vulkan_device=None):
 
 
 @asynccontextmanager
-async def engine(port, log_dir, *, backend="auto", vulkan_device=None, allow_cpu=False):
+async def engine(port, log_dir, *, backend="auto", vulkan_device=None, allow_cpu=False, model=None):
     local_port(port)
     candidates = ("cuda", "vulkan", "cpu") if allow_cpu else ("cuda", "vulkan")
     if backend != "auto":
@@ -170,7 +172,8 @@ async def engine(port, log_dir, *, backend="auto", vulkan_device=None, allow_cpu
     async with AsyncExitStack() as stack:
         for candidate in candidates:
             try:
-                ready = await stack.enter_async_context(engine_process(port, log_dir, candidate, vulkan_device=vulkan_device))
+                ready = await stack.enter_async_context(engine_process(
+                    port, log_dir, candidate, vulkan_device=vulkan_device, model=model))
             except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as exc:
                 if candidate == candidates[-1]:
                     raise RuntimeError(f"本机 Qwen 未能使用 {candidate} 启动。详见 {log_dir / 'qwen.log'}，或在设置中使用 DeepSeek。") from exc
@@ -659,6 +662,7 @@ def _ensure_lan_tls_cert(data: Path, lan_hosts: list[str]) -> tuple[Path, Path]:
 
 async def run(args):
     data = args.data.resolve()
+    default_model = args.model or (resolve_local_model_spec(WEIGHTS)[1] if not args.model_url else "moss-chat-qwen35-4b")
     data.mkdir(exist_ok=True, parents=True)
     lan_hosts = [h.strip() for h in (args.lan_host or "").split(",") if h.strip() and h.strip() not in {"127.0.0.1", "localhost"}]
     os.environ["NO_PROXY"] = ",".join(filter(None, [os.environ.get("NO_PROXY"), "127.0.0.1", "localhost", *lan_hosts]))
@@ -724,7 +728,7 @@ async def run(args):
                     try:
                         _, _, local_engine = await eng_stack.enter_async_context(engine(
                             ep, data, backend=args.qwen_backend, vulkan_device=args.vulkan_device,
-                            allow_cpu=args.allow_cpu))
+                            allow_cpu=args.allow_cpu, model=default_model))
                     except Exception:
                         await eng_stack.aclose()
                         raise
@@ -744,9 +748,9 @@ async def run(args):
         if args.model_url:
             if urlsplit(args.model_url).hostname not in {"127.0.0.1", "localhost"}:
                 raise ValueError("测试模型必须在本机")
-            base, model = args.model_url.rstrip("/"), args.model
+            base, model = args.model_url.rstrip("/"), default_model
         else:
-            base, model = f"http://127.0.0.1:{args.engine_port}/v1", "moss-chat-qwen35-4b"
+            base, model = f"http://127.0.0.1:{args.engine_port}/v1", default_model
         moss = Moss(data, base, model, write_delay=args.write_delay, memory_url=args.memory_url,
                     prefer_cloud=not args.model_url, start_local=start_local,
                     draft_model_reply=args.draft_model_reply)
@@ -832,7 +836,7 @@ if __name__ == "__main__":
     parser.add_argument("--allow-cpu", action="store_true", help="允许自动模式在显卡均不可用时使用 CPU")
     parser.add_argument("--model-url")
     parser.add_argument("--memory-url")
-    parser.add_argument("--model", default="moss-chat-qwen35-4b")
+    parser.add_argument("--model")
     parser.add_argument("--data", type=Path, default=ROOT / "data")
     parser.add_argument("--write-delay", type=float, default=0)
     parser.add_argument("--draft-model-reply", action="store_true",

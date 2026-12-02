@@ -276,6 +276,17 @@ export function createVoicePlayback(deps) {
               lastSpeechFrameAt = now;
               tts.analyser.getByteFrequencyData(freq);
               tts.analyser.getFloatTimeDomainData(time);
+              if (!tts.paused) {
+                let energy = 0;
+                for (let i = 0; i < time.length; i += 1) energy += time[i] * time[i];
+                const rms = Math.sqrt(energy / time.length);
+                tts.speakerRms = rms > tts.speakerRms
+                  ? tts.speakerRms * 0.45 + rms * 0.55
+                  : tts.speakerRms * 0.8 + rms * 0.2;
+                tts.speakerRmsAt = now;
+                const recent = tts.recentSpoken.at(-1);
+                if (recent?.text === fullCaption) recent.at = now;
+              }
               onSpeechFrame?.({ freq, time, sampleRate: tts.ctx.sampleRate });
             }
             const position = Math.min(timing.seconds, Math.max(0, tts.ctx.currentTime - clock));
@@ -310,6 +321,7 @@ export function createVoicePlayback(deps) {
             try { gain?.disconnect(); } catch { /* ignore */ }
             if (tts.source === src) {
               tts.source = null;
+              tts.speakerRmsAt = performance.now();
               cancelAnimationFrame(tts.raf);
               tts.raf = 0;
               onSpeechFrame?.(null);
@@ -333,6 +345,8 @@ export function createVoicePlayback(deps) {
           }
           tts.audioEnd = audioEnd;
           tts.spokenText = fullCaption;
+          tts.recentSpoken.push({ text: fullCaption, at: performance.now() });
+          if (tts.recentSpoken.length > 8) tts.recentSpoken.shift();
           const activeEmo = emotionMeta || (emotion ? { id: emotion } : null);
           onSpeechState?.({ active: true, turnId: id, ...(activeEmo ? { emotion: activeEmo } : {}) });
           onStatus?.('voice.speaking', emotion ? String(emotion) : '');
@@ -374,6 +388,7 @@ export function createVoicePlayback(deps) {
         tts.paused = false;
         tts.audioEnd = 0;
         tts.spokenText = '';
+        tts.speakerRmsAt = performance.now();
         tts.held = null;
         onSpeechFrame?.(null);
         onSpeechState?.({ active: false });

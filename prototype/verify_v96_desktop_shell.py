@@ -16,12 +16,15 @@ Runs cleanly even when `rustc` / `cargo` are not installed on the local machine:
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
 AGENT_LAB_ROOT = ROOT.parent
@@ -159,6 +162,13 @@ def test_manifests_and_ci() -> None:
     for req_dep in ("tauri-plugin-global-shortcut", "tauri-plugin-single-instance", "serde", "serde_json", "reqwest"):
         _check(req_dep in deps, f"Cargo.toml missing dependency {req_dep!r}")
     _check("tauri-build" in cargo.get("build-dependencies", {}), "Cargo.toml missing tauri-build")
+    win_deps = cargo.get("target", {}).get("cfg(windows)", {}).get("dependencies", {})
+    lock = tomllib.loads((TAURI_ROOT / "Cargo.lock").read_text(encoding="utf-8"))
+    for name in ("webview2-com", "windows"):
+        pinned = str(win_deps.get(name, ""))
+        locked = {entry["version"] for entry in lock.get("package", []) if entry.get("name") == name}
+        _check(pinned.startswith("=") and pinned[1:] in locked,
+               f"Windows dependency {name} must pin its locked version: {pinned}, {locked}")
 
     # 2. tauri.conf.json
     conf_path = TAURI_ROOT / "tauri.conf.json"
@@ -404,6 +414,7 @@ function makeEl(id, hidden = false) {
   return {
     id,
     hidden,
+    textContent: '',
     dataset: {},
     setAttribute(k, v) { attrs.set(k, String(v)); },
     getAttribute(k) { return attrs.get(k) ?? null; },
@@ -464,6 +475,9 @@ globalThis.window = {
   __TAURI_INTERNALS__: {
     invoke: async (cmd, payload) => {
       invoked.push({ cmd, payload });
+      if (cmd === 'moss_window_state') {
+        return { maximized: false, fullscreen: false, always_on_top: false };
+      }
       return { ok: true };
     },
   },
@@ -505,6 +519,19 @@ if (tBridge.active !== true || tControls.hidden !== false || tBadge.hidden !== f
 if (tRoot.dataset.desktopShell !== 'tauri' || !tTopbar.hasAttribute('data-tauri-drag-region')) {
   throw new Error('Tauri mode failed to mark root dataset or topbar drag region');
 }
+await Promise.resolve();
+if (tMax.textContent !== '□' || tMax.getAttribute('aria-pressed') !== 'false'
+    || tRoot.dataset.windowMaximized !== 'false' || tRoot.dataset.windowPinned !== 'false') {
+  throw new Error('Initial window chrome state did not sync');
+}
+
+const stateCb = trayHandlers.get('moss-window-state');
+if (!stateCb) throw new Error('moss-window-state listener missing');
+stateCb({ payload: { maximized: true, fullscreen: false, always_on_top: true } });
+if (tMax.textContent !== '❐' || tMax.getAttribute('aria-pressed') !== 'true'
+    || tRoot.dataset.windowMaximized !== 'true' || tRoot.dataset.windowPinned !== 'true') {
+  throw new Error('Maximized/pinned window chrome state did not sync');
+}
 
 await tMin.dispatch('click');
 await tMax.dispatch('click');
@@ -513,6 +540,15 @@ const expectedActions = ['minimize', 'toggle_maximize', 'hide_to_tray'];
 const gotActions = invoked.filter((x) => x.cmd === 'moss_window_action').map((x) => x.payload?.action);
 if (JSON.stringify(gotActions) !== JSON.stringify(expectedActions)) {
   throw new Error(`Unexpected moss_window_action sequence: ${JSON.stringify(invoked)}`);
+}
+
+await winTauri.dispatch('keydown', { key: 'F11' });
+await winTauri.dispatch('keydown', { key: 'r', ctrlKey: true });
+await winTauri.dispatch('keydown', { key: 'F5' });
+const shortcutActions = invoked.filter((x) => x.cmd === 'moss_window_action')
+  .map((x) => x.payload?.action).slice(expectedActions.length);
+if (JSON.stringify(shortcutActions) !== JSON.stringify(['toggle_fullscreen', 'reload', 'reload'])) {
+  throw new Error(`Unexpected keyboard window actions: ${JSON.stringify(shortcutActions)}`);
 }
 
 const trayCb = trayHandlers.get('moss-tray-action');
@@ -541,6 +577,74 @@ console.log('DESKTOP_BRIDGE_MOCK_OK');
     )
 
 
+def test_local_model_discovery() -> None:
+    from local_model_discovery import resolve_local_model_spec
+
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        default = root / "default.gguf"
+        default.write_bytes(b"baseline")
+        with patch.dict(os.environ, {"MOSS_LOCAL_WEIGHTS": "", "MOSS_LOCAL_MODEL": ""}):
+            _check(resolve_local_model_spec(default, search_roots=[]) ==
+                   (default, "moss-chat-qwen35-4b"), "Default local model fallback changed")
+
+            q35 = root / "Qwen3.5-4B-Q4_K_M.gguf"
+            q38 = root / "Qwen3.8-4B-Q5_K_M.gguf"
+            q36 = root / "Qwen3.6-4B-Q6_K.gguf"
+            q4_q5 = root / "Qwen4-4B-Q5_K_M.gguf"
+            q4_q4 = root / "Qwen4-4B-Q4_K_M.gguf"
+            for model_file, expected_alias in (
+                (q35, "moss-chat-qwen35-4b"),
+                (q36, "moss-chat-qwen36-4b"),
+                (q38, "moss-chat-qwen38-4b"),
+                (q4_q5, "moss-chat-qwen4-4b"),
+                (q4_q4, "moss-chat-qwen4-4b"),
+            ):
+                model_file.write_bytes(b"gguf")
+                resolved = resolve_local_model_spec(default, search_roots=[root])
+                _check(resolved == (model_file, expected_alias),
+                       f"Local model priority mismatch: {resolved!r}")
+
+            with patch.dict(os.environ, {
+                "MOSS_LOCAL_WEIGHTS": str(q35), "MOSS_LOCAL_MODEL": "my-local-model",
+            }):
+                _check(resolve_local_model_spec(default, search_roots=[root]) ==
+                       (q35, "my-local-model"), "Explicit model weights/alias lost priority")
+
+
+def test_v1013_native_contracts() -> None:
+    src_dir = TAURI_ROOT / "src"
+    rust = {name: (src_dir / name).read_text(encoding="utf-8")
+            for name in ("lib.rs", "tray.rs", "window_state.rs")}
+    _check_rust_balanced_delimiters(rust["window_state.rs"], "window_state.rs")
+    window = rust["window_state.rs"]
+    lib = rust["lib.rs"]
+    tray = rust["tray.rs"]
+    for token in ("x: i32", "y: i32", "width: u32", "height: u32", "maximized: bool",
+                  "always_on_top: bool", "960", "640", "1440", "900", "available_monitors()",
+                  "work_area()", ".clamp(", "restore_centered", "serde_json::to_vec_pretty",
+                  "fs::rename", "WRITE_INTERVAL"):
+        _check(token in window, f"window_state.rs missing geometry/persistence contract {token!r}")
+    for token in ("window_state.json", "app_local_data_dir()", "PinnedState(AtomicBool",
+                  "set_always_on_top(pinned)", "WindowEvent::Moved", "WindowEvent::Resized",
+                  "WindowEvent::CloseRequested", "RunEvent::Exit", "moss_window_state",
+                  "moss-window-state", '"toggle_always_on_top"', '"reload"'):
+        _check(token in lib, f"lib.rs missing native window contract {token!r}")
+    for token in ("add_PermissionRequested", "COREWEBVIEW2_PERMISSION_STATE_ALLOW",
+                  "COREWEBVIEW2_PERMISSION_KIND_MICROPHONE", "COREWEBVIEW2_PERMISSION_KIND_CAMERA",
+                  "COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ", "http://127.0.0.1:18221",
+                  "http://localhost:18221"):
+        _check(token in lib, f"WebView2 permission hook missing {token!r}")
+    for token in ('"always_on_top"', '"reload"', "Toggle Always On Top", "Reload Console",
+                  '"show_hide"', '"zen"', '"brain"', '"restart_backend"', '"quit"'):
+        _check(token in tray, f"tray.rs missing action {token!r}")
+    build = (TAURI_ROOT / "build.rs").read_text(encoding="utf-8")
+    cap = json.loads((TAURI_ROOT / "capabilities" / "default.json").read_text(encoding="utf-8"))
+    _check("moss_window_state" in build, "build.rs missing moss_window_state IPC command")
+    _check("allow-moss-window-state" in set(cap.get("permissions") or []),
+           "capabilities missing moss_window_state permission")
+
+
 def main() -> None:
     test_manifests_and_ci()
     print("[v9.6 1/4] Cargo.toml, tauri.conf.json, capabilities, Info.plist, package.json, build scripts & CI YAML PASS")
@@ -550,6 +654,10 @@ def main() -> None:
     print("[v9.6 3/4] desktop-shell/ui/index.html fui_lint (0 blocker / 0 major / 0 minor) PASS")
     test_desktop_bridge_and_fui_wiring()
     print("[v9.6 4/4] desktop-bridge.js ESM hygiene, i18n parity & browser/Tauri mock test PASS")
+    test_local_model_discovery()
+    print("[v10.13] Local GGUF generation, quantization, and environment precedence PASS")
+    test_v1013_native_contracts()
+    print("[v10.13] WebView2 permissions, window geometry/pinning, and tray IPC contracts PASS")
     print("V96_DESKTOP_SHELL_OK")
 
 

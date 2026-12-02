@@ -47,6 +47,20 @@ export function createDesktopBridge({
   const cleanups = [];
   let destroyed = false;
 
+  const syncChrome = (state) => {
+    if (destroyed || !state || typeof state.maximized !== 'boolean') return;
+    const maximized = state.maximized;
+    if (maxBtn) {
+      maxBtn.textContent = maximized ? '❐' : '□';
+      maxBtn.setAttribute('aria-pressed', String(maximized));
+    }
+    if (rootEl?.dataset) {
+      rootEl.dataset.windowMaximized = String(maximized);
+      rootEl.dataset.windowPinned = String(Boolean(state.always_on_top));
+    }
+  };
+  void window.__TAURI_INTERNALS__.invoke('moss_window_state').then(syncChrome).catch(() => {});
+
   const dispatchTrayAction = (rawPayload) => {
     if (destroyed) return;
     const action = typeof rawPayload === 'string'
@@ -83,44 +97,54 @@ export function createDesktopBridge({
   bindBtn(maxBtn, 'toggle_maximize');
   bindBtn(closeBtn, 'hide_to_tray');
 
-  const tauriListen = typeof window !== 'undefined' ? window.__TAURI__?.event?.listen : null;
-  if (typeof tauriListen === 'function') {
-    let unlistenFn = null;
-    Promise.resolve(tauriListen('moss-tray-action', (ev) => dispatchTrayAction(ev?.payload)))
-      .then((unlisten) => {
-        if (destroyed && typeof unlisten === 'function') unlisten();
-        else unlistenFn = unlisten;
-      })
-      .catch(() => {});
-    cleanups.push(() => {
-      if (typeof unlistenFn === 'function') unlistenFn();
-    });
-  } else {
+  const subscribe = (name, handler) => {
+    const tauriListen = window.__TAURI__?.event?.listen;
+    if (typeof tauriListen === 'function') {
+      let unlistenFn = null;
+      Promise.resolve(tauriListen(name, (ev) => handler(ev?.payload)))
+        .then((unlisten) => {
+          if (destroyed && typeof unlisten === 'function') unlisten();
+          else unlistenFn = unlisten;
+        }).catch(() => {});
+      cleanups.push(() => { if (typeof unlistenFn === 'function') unlistenFn(); });
+      return;
+    }
     const internals = typeof window !== 'undefined' ? window.__TAURI_INTERNALS__ : null;
     if (internals && typeof internals.transformCallback === 'function') {
       try {
-        const cbId = internals.transformCallback((ev) => dispatchTrayAction(ev?.payload), false);
+        const cbId = internals.transformCallback((ev) => handler(ev?.payload), false);
         void internals.invoke('plugin:event|listen', {
-          event: 'moss-tray-action',
+          event: name,
           target: { kind: 'Any' },
           handler: cbId,
         }).then((eventId) => {
           if (destroyed && eventId !== undefined && eventId !== null) {
-            void internals.invoke('plugin:event|unlisten', { event: 'moss-tray-action', eventId }).catch(() => {});
+            void internals.invoke('plugin:event|unlisten', { event: name, eventId }).catch(() => {});
           } else if (eventId !== undefined && eventId !== null) {
             cleanups.push(() => {
-              void internals.invoke('plugin:event|unlisten', { event: 'moss-tray-action', eventId }).catch(() => {});
+              void internals.invoke('plugin:event|unlisten', { event: name, eventId }).catch(() => {});
             });
           }
         }).catch(() => {});
       } catch { /* ignore when event plugin unavailable */ }
     }
-  }
+  };
+  subscribe('moss-tray-action', dispatchTrayAction);
+  subscribe('moss-window-state', syncChrome);
 
   if (typeof window !== 'undefined') {
     const onDomEvent = (ev) => dispatchTrayAction(ev?.detail ?? ev?.payload);
     window.addEventListener('moss-tray-action', onDomEvent);
     cleanups.push(() => window.removeEventListener('moss-tray-action', onDomEvent));
+    const onKeyDown = (ev) => {
+      const action = ev.key === 'F11' ? 'toggle_fullscreen'
+        : (ev.key === 'F5' || (ev.ctrlKey && ev.key?.toLowerCase() === 'r')) ? 'reload' : null;
+      if (!action) return;
+      ev.preventDefault();
+      void invokeWindowAction(action);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    cleanups.push(() => window.removeEventListener('keydown', onKeyDown));
   }
   if (typeof document !== 'undefined') {
     const onFsChange = () => {

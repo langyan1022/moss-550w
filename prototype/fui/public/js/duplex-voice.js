@@ -1,6 +1,6 @@
 import { activateVoice } from './agent-voice.moss.js?v=fui-live';
 import { normalizeSpoken } from '/static/voice-wake.js?v=spoken-stop';
-import { classifyPlaybackUtterance, createSlidingVoiceGate } from './duplex-policy.js';
+import { classifyPlaybackUtterance, createSlidingVoiceGate, isPlaybackEcho } from './duplex-policy.js';
 import { safeUuid } from './safe-web.js';
 
 const ACTIVE = new Set(['thinking', 'pending', 'saving']);
@@ -28,6 +28,7 @@ export function createDuplexVoice(output, {
   const voiceGate = createSlidingVoiceGate({ windowSize: 10, minHits: 8, rmsThreshold: 0.024 });
   let backchannelResumeTimer = 0;
   let speechStartedAt = 0;
+  let lastSpeechEndedAt = 0;
 
   function clearBackchannelResume() {
     clearTimeout(backchannelResumeTimer);
@@ -148,8 +149,9 @@ export function createDuplexVoice(output, {
     draw: (time, freq, sampleRate) => {
       onMicFrame(time ? {time, freq, sampleRate} : null);
       if (time && output.isSpeaking?.() && !output.isPaused?.() && (recordState || wakeInterrupt.checked)) {
-        const echoMatch = speechStartedAt > 0 && (performance.now() - speechStartedAt) < 160;
-        const gate = voiceGate.push(time, { echoMatch });
+        const now = performance.now();
+        const echoMatch = speechStartedAt > 0 && now - speechStartedAt < 160;
+        const gate = voiceGate.push(time, { echoMatch, speakerRms: output.getSpeakerRms?.() || 0, now });
         if (gate.triggered) {
           voiceGate.reset();
           if (output.isSpeakingStatement?.() && output.pauseSpeech?.()) {
@@ -170,6 +172,15 @@ export function createDuplexVoice(output, {
     send: (text, calendarTurn, replyTurn) => {
       clearBackchannelResume();
       voiceGate.reset();
+      const now = performance.now();
+      if (output.isSpeaking?.() || output.isPaused?.() ||
+          (lastSpeechEndedAt > 0 && now - lastSpeechEndedAt < 1200)) {
+        const echo = isPlaybackEcho(text, output.getRecentSpokenTexts?.(6000) || []);
+        if (echo.isEcho) {
+          if (output.isPaused?.()) output.resumeSpeech?.();
+          return true;
+        }
+      }
       if (output.isSpeaking?.() || output.isPaused?.()) {
         const verdict = classifyPlaybackUtterance(text, {
           speakingStatement: output.isSpeakingStatement?.() !== false,
@@ -247,11 +258,13 @@ export function createDuplexVoice(output, {
   });
   window.addEventListener('moss-speech-start', () => {
     speechStartedAt = performance.now();
+    lastSpeechEndedAt = 0;
     voiceGate.reset();
   });
   for (const evName of ['moss-speech-end', 'moss-speech-stop', 'moss-speech-error']) {
     window.addEventListener(evName, () => {
       speechStartedAt = 0;
+      lastSpeechEndedAt = performance.now();
       clearBackchannelResume();
       voiceGate.reset();
     });

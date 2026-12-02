@@ -40,7 +40,6 @@ pub struct RuntimePaths {
     pub python_exe: PathBuf,
     pub serve_script: PathBuf,
     pub log_path: PathBuf,
-    pub instance_json: PathBuf,
 }
 
 struct BackendInner {
@@ -480,14 +479,12 @@ pub fn resolve_runtime(resource_dir: Option<&Path>) -> Result<RuntimePaths, Stri
     let serve_script = prototype_dir.join("serve.py");
     let python_exe = find_python_executable(&prototype_dir);
     let log_path = prototype_dir.join("logs").join("desktop-shell.log");
-    let instance_json = prototype_dir.join("data").join("instance.json");
 
     Ok(RuntimePaths {
         prototype_dir,
         python_exe,
         serve_script,
         log_path,
-        instance_json,
     })
 }
 
@@ -573,8 +570,15 @@ fn find_python_executable(prototype_dir: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         let candidates = [
-            prototype_dir.join(".venv").join("Scripts").join("python.exe"),
-            prototype_dir.join("..").join(".venv").join("Scripts").join("python.exe"),
+            prototype_dir
+                .join(".venv")
+                .join("Scripts")
+                .join("python.exe"),
+            prototype_dir
+                .join("..")
+                .join(".venv")
+                .join("Scripts")
+                .join("python.exe"),
         ];
         for path in candidates {
             if path.is_file() {
@@ -589,8 +593,16 @@ fn find_python_executable(prototype_dir: &Path) -> PathBuf {
         let candidates = [
             prototype_dir.join(".venv").join("bin").join("python"),
             prototype_dir.join(".venv").join("bin").join("python3"),
-            prototype_dir.join("..").join(".venv").join("bin").join("python"),
-            prototype_dir.join("..").join(".venv").join("bin").join("python3"),
+            prototype_dir
+                .join("..")
+                .join(".venv")
+                .join("bin")
+                .join("python"),
+            prototype_dir
+                .join("..")
+                .join(".venv")
+                .join("bin")
+                .join("python3"),
         ];
         for path in candidates {
             if path.is_file() {

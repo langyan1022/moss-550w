@@ -79,6 +79,7 @@ export function createVoiceEngine({
     ctx: null, analyser: null, resuming: null, openingOutput: null,
     source: null, abort: null, id: null, counter: 0, active: false,
     raf: 0, paused: false, audioEnd: 0, spokenText: '', held: null, prepared: null,
+    speakerRms: 0, speakerRmsAt: 0, recentSpoken: [],
   };
   let lastSpeechState = null;
   let lastImportRequest = -Infinity;
@@ -338,6 +339,7 @@ export function createVoiceEngine({
 
   function interruptSpeech() {
     const epoch = outputEpoch.nextEpoch();
+    const hadOutput = Boolean(tts.source);
     discardPrepared();
     const id = tts.id;
     tts.id = null;
@@ -348,6 +350,8 @@ export function createVoiceEngine({
     tts.held = null;
     tts.audioEnd = 0;
     tts.spokenText = '';
+    tts.speakerRmsAt = performance.now();
+    if (!hadOutput) tts.speakerRms = 0;
     if (tts.paused) {
       tts.paused = false;
       tts.ctx?.resume?.().catch(() => {});
@@ -385,6 +389,18 @@ export function createVoiceEngine({
   }
   function getRemainingMs() {
     return (!tts.active || !tts.ctx || !tts.audioEnd) ? 0 : Math.max(0, (tts.audioEnd - tts.ctx.currentTime) * 1000);
+  }
+
+  function getSpeakerRms() {
+    const elapsed = Math.max(0, performance.now() - tts.speakerRmsAt);
+    if (tts.source && !tts.paused && elapsed < 100) return tts.speakerRms;
+    return elapsed < 450 ? tts.speakerRms * (1 - elapsed / 450) : 0;
+  }
+
+  function getRecentSpokenTexts(windowMs = 6000) {
+    const now = performance.now();
+    const span = Number.isFinite(windowMs) && windowMs >= 0 ? windowMs : 6000;
+    return tts.recentSpoken.filter(({ at }) => now - at <= span).map(({ text }) => text);
   }
 
   function prepareImports() {
@@ -713,6 +729,8 @@ export function createVoiceEngine({
     getActiveMicInfo: () => activeMicInfo,
     isMicActive: () => micActive,
     isSpeaking: () => tts.active,
+    getSpeakerRms,
+    getRecentSpokenTexts,
     getOutputEpoch: () => outputEpoch.currentEpoch(),
     bumpOutputEpoch: () => outputEpoch.nextEpoch(),
     pauseSpeech,

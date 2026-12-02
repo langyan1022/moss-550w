@@ -23,6 +23,7 @@
     "allow-moss-backend-status",
     "allow-moss-restart-backend",
     "allow-moss-window-action",
+    "allow-moss-window-state",
     "allow-moss-open-logs-dir",
     "allow-moss-quit-app"
   ]

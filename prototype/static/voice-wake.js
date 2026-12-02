@@ -10,7 +10,7 @@ export function wakeCommand(text) {
 }
 
 export function normalizeSpoken(text) {
-  return text.normalize("NFKC").replace(/[\s\p{P}]+/gu, "");
+  return text.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]+/gu, "");
 }
 
 export function admitsConversationSpeech(text, voicedSeconds) {
@@ -21,7 +21,7 @@ export function admitsConversationSpeech(text, voicedSeconds) {
 
 export function newSpeechInPlayback(text, references) {
   if (!references.length) return text;
-  const joined = references.join("");
+  const joined = normalizeSpoken(references.join(""));
   return text.split(/[，,。！？!?；;]+/u).map(part => part.trim()).filter(part => {
     const word = normalizeSpoken(part);
     if (word.length < 3 || joined.includes(word)) return false;

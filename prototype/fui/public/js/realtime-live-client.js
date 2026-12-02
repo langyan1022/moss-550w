@@ -6,13 +6,13 @@
  * AudioBufferSourceNodes, live caption/tool callbacks, and guaranteed pagehide cleanup.
  * Pure factory — zero bare DOM queries, zero dynamic code execution.
  */
-import { createOutputEpoch } from './duplex-policy.js';
+import { computeRealtimeUplinkGain, createOutputEpoch } from './duplex-policy.js';
 import { openBestMicStream } from './mic-selector.js';
 
 const DEFAULT_OUTPUT_RATE = 24000;
 const UPLINK_SAMPLE_RATE = 16000;
 
-function resampleFloat32ToPcm16(input, sourceRate) {
+function resampleFloat32ToPcm16(input, sourceRate, gain = 1) {
   if (!input?.length) return new Uint8Array(0);
   const srcRate = Number(sourceRate) || 48000;
   const outLen = Math.max(1, Math.floor((input.length * UPLINK_SAMPLE_RATE) / srcRate));
@@ -23,7 +23,7 @@ function resampleFloat32ToPcm16(input, sourceRate) {
     const end = Math.min(input.length, Math.max(start + 1, Math.floor(((i + 1) * srcRate) / UPLINK_SAMPLE_RATE)));
     let acc = 0;
     for (let j = start; j < end; j += 1) acc += input[j];
-    const sample = Math.max(-1, Math.min(1, acc / (end - start)));
+    const sample = Math.max(-1, Math.min(1, (acc / (end - start)) * gain));
     view.setInt16(i * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
   }
   return new Uint8Array(buffer);
@@ -90,7 +90,29 @@ export function createRealtimeLiveClient({
   let playAnalyser = null;
   let playRaf = 0;
   let nextPlayAt = 0;
+  let playSpeakerRms = 0;
+  let lastDownlinkAt = 0;
   const activeSources = new Set();
+
+  function effectiveDownlinkRms(now) {
+    if (activeSources.size) {
+      lastDownlinkAt = now;
+      return playSpeakerRms;
+    }
+    const elapsed = now - lastDownlinkAt;
+    return elapsed >= 0 && elapsed < 350 ? playSpeakerRms * (1 - elapsed / 350) : 0;
+  }
+
+  function sendUplinkFrame(samples) {
+    const now = performance.now();
+    const gain = computeRealtimeUplinkGain({
+      micRms: computeRms(samples),
+      speakerRms: effectiveDownlinkRms(now),
+      now,
+      lastSpeakerAt: lastDownlinkAt,
+    });
+    sendPcmChunk(resampleFloat32ToPcm16(samples, micCtx?.sampleRate, gain));
+  }
 
   function emitState(state, extra = {}) {
     onState?.({
@@ -112,6 +134,8 @@ export function createRealtimeLiveClient({
     }
     activeSources.clear();
     nextPlayAt = 0;
+    playSpeakerRms = 0;
+    lastDownlinkAt = 0;
     cancelAnimationFrame(playRaf);
     playRaf = 0;
     if (speaking) {
@@ -139,7 +163,10 @@ export function createRealtimeLiveClient({
         lastPlayFrameAt = now;
         playAnalyser.getByteFrequencyData(freq);
         playAnalyser.getFloatTimeDomainData(time);
-        onAudioFrame?.({ freq, time, rms: computeRms(time), sampleRate: playCtx.sampleRate });
+        const rms = computeRms(time);
+        playSpeakerRms = playSpeakerRms * 0.65 + rms * 0.35;
+        lastDownlinkAt = now;
+        onAudioFrame?.({ freq, time, rms, sampleRate: playCtx.sampleRate });
       }
       playRaf = requestAnimationFrame(pump); // fui-lint-ignore: R15 active only while realtime audio buffers are playing
     };
@@ -165,6 +192,8 @@ export function createRealtimeLiveClient({
     if (Number.isInteger(msgEpoch) && !epochGuard.isCurrent(msgEpoch)) return;
     const floatSamples = pcm16BytesToFloat32(bytes);
     if (!floatSamples.length) return;
+    playSpeakerRms = Math.max(playSpeakerRms * 0.65, computeRms(floatSamples));
+    lastDownlinkAt = performance.now();
     const ctx = ensurePlayContext();
     const rate = Number(sampleRate) > 0 ? Number(sampleRate) : DEFAULT_OUTPUT_RATE;
     const audioBuf = ctx.createBuffer(1, floatSamples.length, rate);
@@ -188,6 +217,7 @@ export function createRealtimeLiveClient({
       try { src.disconnect(); } catch { /* ignore */ }
       if (activeSources.size === 0 && speaking) {
         speaking = false;
+        lastDownlinkAt = performance.now();
         cancelAnimationFrame(playRaf);
         playRaf = 0;
         onAudioFrame?.(null);
@@ -358,20 +388,14 @@ export function createRealtimeLiveClient({
         return;
       }
       const worklet = new AudioWorkletNode(micCtx, 'moss-voice-capture', {
-        processorOptions: { emitPcm16: true },
+        processorOptions: { emitPcm16: false },
       });
       micSilentGain = micCtx.createGain();
       micSilentGain.gain.value = 0;
       worklet.port.onmessage = ({ data }) => {
         if (runGen !== generation || !active) return;
-        if (data?.pcm16 instanceof Uint8Array || data?.pcm16 instanceof ArrayBuffer) {
-          const bytes = data.pcm16 instanceof Uint8Array ? data.pcm16 : new Uint8Array(data.pcm16);
-          sendPcmChunk(bytes);
-        } else if (data instanceof Float32Array) {
-          sendPcmChunk(resampleFloat32ToPcm16(data, micCtx?.sampleRate));
-        } else if (data?.f32 instanceof Float32Array) {
-          sendPcmChunk(resampleFloat32ToPcm16(data.f32, micCtx?.sampleRate));
-        }
+        const samples = data instanceof Float32Array ? data : data?.f32;
+        if (samples instanceof Float32Array) sendUplinkFrame(samples);
       };
       micSource.connect(worklet);
       worklet.connect(micSilentGain);
@@ -381,7 +405,7 @@ export function createRealtimeLiveClient({
       const proc = micCtx.createScriptProcessor(2048, 1, 1);
       proc.onaudioprocess = (ev) => {
         if (runGen !== generation || !active) return;
-        sendPcmChunk(resampleFloat32ToPcm16(ev.inputBuffer.getChannelData(0), micCtx?.sampleRate));
+        sendUplinkFrame(ev.inputBuffer.getChannelData(0));
       };
       micSource.connect(proc);
       proc.connect(micCtx.destination);

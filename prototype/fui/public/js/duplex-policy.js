@@ -191,16 +191,35 @@ export function createSlidingVoiceGate({
   windowSize = 10,
   minHits = 8,
   rmsThreshold = 0.024,
+  echoMargin = 1.35,
+  echoFloorOffset = 0.015,
+  echoTailMs = 450,
 } = {}) {
   const size = Math.max(1, Math.floor(windowSize));
   const needed = Math.max(1, Math.min(size, Math.floor(minHits)));
   const baseThreshold = Number.isFinite(rmsThreshold) && rmsThreshold > 0 ? rmsThreshold : 0.024;
   const ring = [];
   let hits = 0;
+  let lastSpeakerRms = 0;
+  let lastSpeakerAt = -Infinity;
 
   return {
-    push(frameOrRms, { echoMatch = false, threshold } = {}) {
+    push(frameOrRms, { echoMatch = false, threshold, speakerRms = 0, now = Date.now() } = {}) {
       const rms = computeFrameRms(frameOrRms);
+      const effThreshold = Number.isFinite(threshold) && threshold > 0 ? threshold : baseThreshold;
+      const stamp = Number.isFinite(now) ? now : Date.now();
+      const liveSpeaker = Number.isFinite(speakerRms) && speakerRms > 0.012 ? speakerRms : 0;
+      if (liveSpeaker) {
+        lastSpeakerRms = liveSpeaker;
+        lastSpeakerAt = stamp;
+      }
+      const elapsed = Math.max(0, stamp - lastSpeakerAt);
+      const effectiveSpeakerRms = liveSpeaker || (elapsed < echoTailMs
+        ? lastSpeakerRms * (1 - elapsed / echoTailMs) : 0);
+      const echoFloorActive = effectiveSpeakerRms > 0.012;
+      const dynamicThreshold = echoFloorActive
+        ? Math.min(0.18, Math.max(effThreshold, effectiveSpeakerRms * echoMargin + echoFloorOffset))
+        : effThreshold;
       if (echoMatch) {
         ring.length = 0;
         hits = 0;
@@ -211,10 +230,11 @@ export function createSlidingVoiceGate({
           hits: 0,
           windowLength: 0,
           rms,
+          dynamicThreshold,
+          echoFloorActive,
         };
       }
-      const effThreshold = Number.isFinite(threshold) && threshold > 0 ? threshold : baseThreshold;
-      const voiced = rms >= effThreshold;
+      const voiced = rms >= dynamicThreshold;
       const bit = voiced ? 1 : 0;
       ring.push(bit);
       hits += bit;
@@ -228,11 +248,15 @@ export function createSlidingVoiceGate({
         hits,
         windowLength: ring.length,
         rms,
+        dynamicThreshold,
+        echoFloorActive,
       };
     },
     reset() {
       ring.length = 0;
       hits = 0;
+      lastSpeakerRms = 0;
+      lastSpeakerAt = -Infinity;
     },
     snapshot() {
       return {
@@ -244,6 +268,72 @@ export function createSlidingVoiceGate({
       };
     },
   };
+}
+
+function normalizeEchoText(value) {
+  return String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/gu, '')
+    .replace(/bilibili|b站/gu, '哔哩哔哩')
+    .replace(/moss|莫斯|摩斯/gu, 'moss')
+    .replace(/[\p{P}\p{S}\s]/gu, '');
+}
+
+function lcsRatio(needle, haystack) {
+  if (!needle || !haystack) return 0;
+  const row = new Uint16Array(needle.length + 1);
+  for (const char of haystack) {
+    let previous = 0;
+    for (let i = 1; i <= needle.length; i += 1) {
+      const saved = row[i];
+      row[i] = needle[i - 1] === char ? previous + 1 : Math.max(row[i], row[i - 1]);
+      previous = saved;
+    }
+  }
+  return row[needle.length] / needle.length;
+}
+
+/** Classify a transcript against recently spoken output, keeping commands audible. */
+export function isPlaybackEcho(text, references = []) {
+  const raw = String(text ?? '').trim();
+  const command = raw.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, '');
+  if (HARD_STOP_RE.test(command) || PURE_BACKCHANNEL_RE.test(command) || CONTINUE_BACKCHANNEL_RE.test(command)) {
+    return { isEcho: false, reason: 'command_or_backchannel', score: 0 };
+  }
+  const normText = normalizeEchoText(raw);
+  const refs = (Array.isArray(references) ? references : [references])
+    .map((ref) => normalizeEchoText(ref?.text ?? ref)).filter(Boolean);
+  if (!normText || !refs.length) return { isEcho: false, reason: 'distinct', score: 0 };
+  if (normText.length >= 2 && refs.some((ref) => ref.includes(normText))) {
+    return { isEcho: true, reason: 'exact_substring', score: 1 };
+  }
+  if (normText.length < 4) return { isEcho: false, reason: 'distinct', score: 0 };
+
+  const joined = refs.join('');
+  let contained = 0;
+  for (let i = 0; i < normText.length - 1; i += 1) {
+    if (joined.includes(normText.slice(i, i + 2))) contained += 1;
+  }
+  const grams = contained / (normText.length - 1);
+  const gramMinimum = normText.length >= 8 ? 0.42 : 0.5;
+  if (grams >= gramMinimum) return { isEcho: true, reason: 'bigram', score: grams };
+
+  let lcs = 0;
+  for (let i = 0; i < refs.length; i += 1) {
+    for (let width = 1; width <= Math.min(3, refs.length - i); width += 1) {
+      const window = refs.slice(i, i + width).join('');
+      lcs = Math.max(lcs, lcsRatio(normText, window));
+    }
+  }
+  if (lcs >= 0.62) return { isEcho: true, reason: 'lcs', score: lcs };
+  return { isEcho: false, reason: 'distinct', score: Math.max(grams, lcs) };
+}
+
+/** The caller supplies the current downlink envelope, including its 350 ms tail decay. */
+export function computeRealtimeUplinkGain({ micRms, speakerRms, now, lastSpeakerAt } = {}) {
+  if (!Number.isFinite(now) || !Number.isFinite(lastSpeakerAt) || lastSpeakerAt <= 0 ||
+      now - lastSpeakerAt < 0 || now - lastSpeakerAt > 350 ||
+      !Number.isFinite(speakerRms) || speakerRms < 0) return 1;
+  const floor = Math.min(0.14, Math.max(0.014, speakerRms * 0.95 + 0.008));
+  return Number.isFinite(micRms) && micRms < floor ? 0.15 : 1;
 }
 
 /**

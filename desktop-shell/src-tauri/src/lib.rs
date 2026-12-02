@@ -1,7 +1,9 @@
 mod backend;
 mod tray;
+mod window_state;
 
 use backend::{BackendManager, BackendStatus};
+use serde::Serialize;
 use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +12,42 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, State, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 pub struct QuitState(AtomicBool);
+pub struct PinnedState(AtomicBool);
+
+#[derive(Clone, Serialize)]
+struct WindowChromeState {
+    maximized: bool,
+    fullscreen: bool,
+    always_on_top: bool,
+}
+
+fn chrome_state<R: Runtime>(app: &AppHandle<R>) -> Result<WindowChromeState, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("Main window not available")?;
+    let pinned = app.state::<PinnedState>().0.load(Ordering::SeqCst);
+    Ok(WindowChromeState {
+        maximized: window.is_maximized().map_err(|e| e.to_string())?,
+        fullscreen: window.is_fullscreen().map_err(|e| e.to_string())?,
+        always_on_top: pinned,
+    })
+}
+
+fn emit_window_state<R: Runtime>(app: &AppHandle<R>) {
+    if let Ok(state) = chrome_state(app) {
+        let _ = app.emit("moss-window-state", state);
+    }
+}
+
+fn save_main_state<R: Runtime>(app: &AppHandle<R>, force: bool) {
+    if let (Some(store), Some(pinned), Some(window)) = (
+        app.try_state::<window_state::WindowStateStore>(),
+        app.try_state::<PinnedState>(),
+        app.get_webview_window("main"),
+    ) {
+        store.capture(&window, pinned.0.load(Ordering::SeqCst), force);
+    }
+}
 
 impl Default for QuitState {
     fn default() -> Self {
@@ -35,7 +73,10 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
         // brief topmost toggle guarantees raising the window on double-click / tray / hotkey.
         let _ = window.set_always_on_top(true);
         let _ = window.set_focus();
-        let _ = window.set_always_on_top(false);
+        let pinned = app
+            .try_state::<PinnedState>()
+            .is_some_and(|state| state.0.load(Ordering::SeqCst));
+        let _ = window.set_always_on_top(pinned);
     }
 }
 
@@ -78,7 +119,7 @@ fn moss_window_action<R: Runtime>(app: AppHandle<R>, action: String) -> Result<(
         .get_webview_window("main")
         .ok_or_else(|| "Main window not available".to_string())?;
 
-    match action.as_str() {
+    let result = match action.as_str() {
         "minimize" => window.minimize().map_err(|e| e.to_string()),
         "toggle_maximize" => {
             if window.is_maximized().unwrap_or(false) {
@@ -94,20 +135,108 @@ fn moss_window_action<R: Runtime>(app: AppHandle<R>, action: String) -> Result<(
             let next = !window.is_fullscreen().unwrap_or(false);
             window.set_fullscreen(next).map_err(|e| e.to_string())
         }
+        "toggle_always_on_top" => {
+            let pinned = app.state::<PinnedState>();
+            let next = !pinned.0.load(Ordering::SeqCst);
+            window.set_always_on_top(next).map_err(|e| e.to_string())?;
+            pinned.0.store(next, Ordering::SeqCst);
+            Ok(())
+        }
+        "reload" => window.reload().map_err(|e| e.to_string()),
         "show" => {
             show_main_window(&app);
             Ok(())
         }
         "start_drag" => window.start_dragging().map_err(|e| e.to_string()),
         other => Err(format!("Unsupported window action: {other}")),
+    };
+    if result.is_ok()
+        && matches!(
+            action.as_str(),
+            "toggle_maximize"
+                | "toggle_fullscreen"
+                | "enter_fullscreen"
+                | "exit_fullscreen"
+                | "toggle_always_on_top"
+        )
+    {
+        save_main_state(&app, true);
+        emit_window_state(&app);
     }
+    result
+}
+
+#[tauri::command]
+fn moss_window_state<R: Runtime>(app: AppHandle<R>) -> Result<WindowChromeState, String> {
+    chrome_state(&app)
+}
+
+#[cfg(target_os = "windows")]
+fn install_webview_permissions<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    };
+    use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
+    use windows::core::PWSTR;
+
+    let window = app
+        .get_webview_window("main")
+        .ok_or("Main window not available")?;
+    window
+        .with_webview(move |platform| {
+            let result = (|| -> windows::core::Result<()> {
+                let webview = unsafe { platform.controller().CoreWebView2()? };
+                let mut token = 0;
+                unsafe {
+                    webview.add_PermissionRequested(
+                        &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                            let Some(args) = args else { return Ok(()) };
+                            let mut uri = PWSTR::null();
+                            args.Uri(&mut uri)?;
+                            let uri = take_pwstr(uri).to_ascii_lowercase();
+                            let trusted = ["http://127.0.0.1:18221", "http://localhost:18221"]
+                                .iter()
+                                .any(|origin| {
+                                    uri == *origin || uri.starts_with(&format!("{origin}/"))
+                                });
+                            if !trusted {
+                                return Ok(());
+                            }
+                            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                            args.PermissionKind(&mut kind)?;
+                            if matches!(
+                                kind,
+                                COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                                    | COREWEBVIEW2_PERMISSION_KIND_CAMERA
+                                    | COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ
+                            ) {
+                                args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                            }
+                            Ok(())
+                        })),
+                        &mut token,
+                    )?;
+                }
+                Ok(())
+            })();
+            if let Err(err) = result {
+                eprintln!("[moss-desktop] WebView2 permission hook failed: {err}");
+            }
+        })
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn moss_open_logs_dir(backend: State<'_, BackendManager>) -> Result<String, String> {
     let logs_dir = backend.logs_dir()?;
-    fs::create_dir_all(&logs_dir)
-        .map_err(|err| format!("Failed to ensure logs directory {}: {err}", logs_dir.display()))?;
+    fs::create_dir_all(&logs_dir).map_err(|err| {
+        format!(
+            "Failed to ensure logs directory {}: {err}",
+            logs_dir.display()
+        )
+    })?;
 
     #[cfg(target_os = "windows")]
     let spawn_result = Command::new("explorer").arg(&logs_dir).spawn();
@@ -136,11 +265,21 @@ pub fn run() {
             show_main_window(app);
         }))
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let quit_state = window.app_handle().state::<QuitState>();
-                if !quit_state.is_quitting() {
-                    api.prevent_close();
-                    let _ = window.hide();
+            if window.label() == "main" {
+                match event {
+                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                        save_main_state(window.app_handle(), false);
+                        emit_window_state(window.app_handle());
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        save_main_state(window.app_handle(), true);
+                        let quit_state = window.app_handle().state::<QuitState>();
+                        if !quit_state.is_quitting() {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
@@ -148,6 +287,19 @@ pub fn run() {
             let resource_dir = app.path().resource_dir().ok();
             let backend = app.state::<BackendManager>().inner().clone();
             backend.set_resource_dir(resource_dir);
+
+            let state_dir = app.path().app_local_data_dir()?;
+            let store = window_state::WindowStateStore::new(state_dir.join("window_state.json"));
+            let pinned = store.pinned();
+            app.manage(PinnedState(AtomicBool::new(pinned)));
+            if let Some(window) = app.get_webview_window("main") {
+                store.restore(&window).map_err(std::io::Error::other)?;
+            }
+            app.manage(store);
+            emit_window_state(app.handle());
+
+            #[cfg(target_os = "windows")]
+            install_webview_permissions(app.handle()).map_err(std::io::Error::other)?;
 
             if let Err(err) = tray::setup_tray(app.handle()) {
                 eprintln!("[moss-desktop] failed to initialize system tray: {err}");
@@ -174,12 +326,14 @@ pub fn run() {
             });
 
             show_main_window(app.handle());
+            save_main_state(app.handle(), true);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             moss_backend_status,
             moss_restart_backend,
             moss_window_action,
+            moss_window_state,
             moss_open_logs_dir,
             moss_quit_app,
         ]);
@@ -194,6 +348,10 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            save_main_state(app_handle, true);
+            if let Some(store) = app_handle.try_state::<window_state::WindowStateStore>() {
+                store.flush();
+            }
             let backend = app_handle.state::<BackendManager>();
             backend.shutdown_graceful();
         }
