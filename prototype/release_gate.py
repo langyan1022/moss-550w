@@ -385,8 +385,8 @@ def run_stage_unit():
     results["v106_brain_bili_and_holo_stage"] = run_cmd([sys.executable, "verify_v106_brain_bili_and_holo_stage.py"], label="verify_v106_brain_bili_and_holo_stage.py")
     print(f"  [PASS] verify_v106_brain_bili_and_holo_stage ({results['v106_brain_bili_and_holo_stage']['seconds']}s, {results['v106_brain_bili_and_holo_stage']['tail']})")
 
-    results["asr_comprehensive_224"] = run_cmd([sys.executable, "verify_asr_comprehensive_200.py"], label="verify_asr_comprehensive_200.py (224 samples)")
-    print(f"  [PASS] verify_asr_comprehensive_200 ({results['asr_comprehensive_224']['seconds']}s, {results['asr_comprehensive_224']['tail']})")
+    results["asr_comprehensive"] = run_cmd([sys.executable, "verify_asr_comprehensive_200.py"], label="verify_asr_comprehensive_200.py (>=400 samples)")
+    print(f"  [PASS] verify_asr_comprehensive_200 ({results['asr_comprehensive']['seconds']}s, {results['asr_comprehensive']['tail']})")
 
     results["duplex_policy"] = run_cmd(["node", "fui/scripts/verify-duplex-policy.cjs"], label="verify-duplex-policy.cjs")
     print(f"  [PASS] verify-duplex-policy ({results['duplex_policy']['seconds']}s, {results['duplex_policy']['tail']})")

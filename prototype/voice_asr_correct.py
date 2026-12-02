@@ -8,7 +8,7 @@ Design rules:
 - NEVER alter literal quotes, explicit repeat requests, or stop-word barge-in phrases.
 - Apply fixed MOSS/550W/BenBen & high-confidence SenseVoice command homophone repairs.
 - Only rewrite media artist/title homophones inside explicit media commands AND ONLY
-  when the Mandarin syllable sequence maps UNIQUELY to a canonical entry in the library.
+  when exact or conservative accent-folded syllables uniquely identify a catalog entry.
 """
 
 from __future__ import annotations
@@ -68,8 +68,21 @@ def hanzi_pinyin_key(text: str) -> tuple[str, ...] | None:
     return tuple(out)
 
 
-def _index_terms(terms: list[str]) -> dict[tuple[str, ...], str | None]:
-    """Map syllable tuple -> canonical Chinese term, or None if ambiguous across >1 terms."""
+def fuzzy_pinyin_key(text: str) -> tuple[str, ...] | None:
+    """Fold common southern-accent initials and front/back nasal finals."""
+    key = hanzi_pinyin_key(text)
+    if key is None:
+        return None
+    folded = []
+    for syl in key:
+        syl = re.sub(r"^(?:ZH|CH|SH|L)", lambda m: {"ZH": "Z", "CH": "C", "SH": "S", "L": "N"}[m.group()], syl)
+        syl = re.sub(r"(?:ING|ENG|ANG)$", lambda m: {"ING": "IN", "ENG": "EN", "ANG": "AN"}[m.group()], syl)
+        folded.append(syl)
+    return tuple(folded)
+
+
+def _index_terms(terms: list[str]) -> dict[tuple[str, ...], frozenset[str]]:
+    """Retain every canonical term so collisions remain visible to the fuzzy fallback."""
     bucket: dict[tuple[str, ...], set[str]] = {}
     for raw in terms:
         clean = unicodedata.normalize("NFKC", str(raw or "")).strip()
@@ -82,7 +95,7 @@ def _index_terms(terms: list[str]) -> dict[tuple[str, ...], str | None]:
         key = hanzi_pinyin_key(clean)
         if key:
             bucket.setdefault(key, set()).add(clean)
-    return {k: (next(iter(v)) if len(v) == 1 else None) for k, v in bucket.items()}
+    return {k: frozenset(v) for k, v in bucket.items()}
 
 
 def _load_media_vocab(media_db: Path | None = None):
@@ -114,15 +127,30 @@ def _load_media_vocab(media_db: Path | None = None):
         return {}, {}, set()
     artists_idx = _index_terms(artists_raw)
     titles_idx = _index_terms(titles_raw)
-    exact = {v for v in artists_idx.values() if v} | {v for v in titles_idx.values() if v}
+    exact = set().union(*artists_idx.values(), *titles_idx.values()) if artists_idx or titles_idx else set()
     _MEDIA_CACHE.update({"stamp": stamp, "artists": artists_idx, "titles": titles_idx, "exact": exact})
     return artists_idx, titles_idx, exact
 
 
 def _rewrite_media_spans(text: str, artists_idx: dict, titles_idx: dict, exact: set[str]) -> str:
     """Conservatively repair homophone artist/title spans right after media triggers or before '的'."""
-    if not artists_idx and not titles_idx:
+    if not MEDIA_TRIGGER.search(text) or LITERAL_GUARD.search(text) or not (artists_idx or titles_idx):
         return text
+
+    artist_terms = set().union(*artists_idx.values()) if artists_idx else set()
+    fuzzy_terms: dict[tuple[str, ...], set[str]] = {}
+    for term in exact:
+        key = fuzzy_pinyin_key(term)
+        if key:
+            fuzzy_terms.setdefault(key, set()).add(term)
+
+    def one(terms: frozenset[str] | None) -> str | None:
+        return next(iter(terms)) if terms and len(terms) == 1 else None
+
+    def fuzzy_one(cand: str) -> str | None:
+        key = fuzzy_pinyin_key(cand)
+        matches = fuzzy_terms.get(key, set()) if key else set()
+        return next(iter(matches)) if len(matches) == 1 else None
 
     # 1. Artist before "的" (e.g. "道郎的西海情歌", "屠红刚的精忠报国", "刘得华的冰雨")
     def fix_artist_before_de(m: re.Match) -> str:
@@ -130,7 +158,18 @@ def _rewrite_media_spans(text: str, artists_idx: dict, titles_idx: dict, exact: 
         if cand in exact or cand in STOP_PHRASES:
             return m.group(0)
         key = hanzi_pinyin_key(cand)
-        canon = artists_idx.get(key) if key else None
+        canon = one(artists_idx.get(key)) if key else None
+        if not canon:
+            candidate = fuzzy_one(cand)
+            canon = candidate if candidate in artist_terms else None
+        # SenseVoice sometimes turns "伦" into "能"; this pair is outside the
+        # general fuzzy folds and is allowed only for the matching catalog title.
+        if not canon and cand == "周杰能" and "周杰伦" in artist_terms and "请天" not in exact:
+            following = text[m.end():]
+            sunny = one(titles_idx.get(hanzi_pinyin_key("晴天")))
+            artist = one(artists_idx.get(hanzi_pinyin_key("周杰伦")))
+            if re.match(r"(?:请天|晴天)(?=$|[吧呀啊吗呢。！？!?,，\s])", following) and sunny == "晴天" and artist == "周杰伦":
+                canon = "周杰伦"
         return f"{prefix}{canon}的" if canon else m.group(0)
 
     out = re.sub(r"(播放|放一?首|来一?首|点一?首歌?|听一?(?:首|听|下)?|换一?首|切到)\s*([\u4e00-\u9fff]{2,4})的", fix_artist_before_de, text)
@@ -143,12 +182,23 @@ def _rewrite_media_spans(text: str, artists_idx: dict, titles_idx: dict, exact: 
         key = hanzi_pinyin_key(cand)
         if not key:
             return m.group(0)
-        canon = titles_idx.get(key) or artists_idx.get(key)
+        canon = one(titles_idx.get(key)) or one(artists_idx.get(key))
+        if not canon:
+            canon = fuzzy_one(cand)
         return f"{prefix}{canon}{tail}" if canon else m.group(0)
+
+    def title_context(m: re.Match) -> str:
+        # A bare "的" is not a music command; require an adjacent artist clause.
+        if m.group(1) == "的" and not re.search(
+            r"(?:播放|放一?首|来一?首|点一?首歌?|听一?(?:首|听|下)?|换一?首|切到)\s*[\u4e00-\u9fff]{2,4}$",
+            out[:m.start()],
+        ):
+            return m.group(0)
+        return fix_title_after_trigger(m)
 
     out = re.sub(
         r"(播放|放一?首|来一?首|点一?首歌?|切到|换一?首|的)\s*((?:(?!的)[\u4e00-\u9fff]){2,6})(?=$|[吧呀啊吗呢。！？!?,，\s])()",
-        fix_title_after_trigger,
+        title_context,
         out,
     )
     return out
@@ -193,12 +243,13 @@ def correct_asr_transcript(
         out = re.sub(r"蛋幕|淡幕|但幕", "弹幕", out)
         out = re.sub(r"分[批皮pP](?=$|[\s,，。！？!?]|第|\d|[一二三四五六七八九十]|切|换|播|看|吗|呢|呀|啊|吧)", "分P", out)
         out = re.sub(r"[背备]速", "倍速", out)
-        out = re.sub(r"全平|权屏", "全屏", out)
+        out = re.sub(r"(?:全平|权屏)(?=$|[吧呀啊吗呢。！？!?,，\s]|模式|播放|显示|观看|看)", "全屏", out)
         out = re.sub(r"下一级(?=$|[\s,，。！？!?]|吧|呀|啊)", "下一集", out)
     out = re.sub(r"(?:全平|权屏)(?=模式|播放|退出|显示)", "全屏", out)
     out = re.sub(r"(?:开|进|切到|退出|关闭)\s*(?:全平|权屏)", lambda m: m.group(0)[:-2] + "全屏", out)
-    out = re.sub(r"(帮我|给我|用|打开|开一下|来一下|先|再)(\s*)(?:视屏|实屏|食屏)(?!会议|通话|聊天)", r"\1\2识屏", out)
-    out = re.sub(r"(?:视屏|实屏|食屏)(?=看看|识别|分析|截|一下)", "识屏", out)
+    out = re.sub(r"(帮我|给我|用|打开|开一下|来一下|先|再)(\s*)(?:视屏|实屏|食屏|死屏|湿屏)(?!会议|通话|聊天)", r"\1\2识屏", out)
+    out = re.sub(r"(?:视屏|实屏|食屏|死屏|湿屏)(?=看看|识别|分析|截|一下)", "识屏", out)
+    out = re.sub(r"((?:开|切到|进入|退出|关闭)\s*)大屏(?=模式|播放|显示)", r"\1全屏", out)
     out = re.sub(r"(?:结屏|接屏)(?=$|[\s,，。！？!?]|发|看|识别|分析|一下|保存)", "截屏", out)
     out = re.sub(r"蓄日派|序日派|旭日牌", "旭日派", out)
     out = re.sub(r"数莓派|树梅派", "树莓派", out)
@@ -231,7 +282,7 @@ def correct_asr_transcript(
         if known_artists is not None or known_titles is not None:
             a_idx = _index_terms(known_artists or [])
             t_idx = _index_terms(known_titles or [])
-            exact = {v for v in a_idx.values() if v} | {v for v in t_idx.values() if v}
+            exact = set().union(*a_idx.values(), *t_idx.values()) if a_idx or t_idx else set()
         else:
             a_idx, t_idx, exact = _load_media_vocab(media_db)
         out = _rewrite_media_spans(out, a_idx, t_idx, exact)

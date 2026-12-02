@@ -1,6 +1,6 @@
-"""MOSS 550W Comprehensive ASR Benchmark & Regression Suite (220+ samples).
+"""MOSS 550W Comprehensive ASR Benchmark & Regression Suite (400+ samples).
 
-Covers 7 orthogonal ASR verification axes:
+Covers 10 orthogonal ASR verification axes:
   G1: Core MOSS / 550W / BenBen / System Hotwords (35 samples)
   G2: Bilibili Video / Multi-P / Speed / Fullscreen / AI Vision Hotwords (35 samples)
   G3: Dynamic Media Catalog Artist & Song Homophones + Ambiguity Guard (40 samples)
@@ -8,8 +8,11 @@ Covers 7 orthogonal ASR verification axes:
   G5: Strict Zero-False-Positive Negative Guards (40 samples)
   G6: Acoustic Frontend (Silero VAD Trim + Quiet AGC + Hallucination Guard + Real SenseVoice WAVs) (28 samples)
   G7: Smart-Turn v3.2 Endpointing Curve & Real Mic Device Selector Ranking (16 samples)
+  G8: Fuzzy Mandarin Accent Media Matches and Ambiguity Guards (60 samples)
+  G9: Extended Colloquial Commands and Strict Negative Prose (80 samples)
+  G10: Real SenseVoice Acoustic, Noise, Speed, and Streaming Stress (40 samples)
 
-Total: 224 deterministic + real-acoustic ASR samples.
+Total: 404 deterministic + real-acoustic ASR samples.
 """
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ from voice import asr_engine
 from voice.smart_turn import predict_turn_completion, suggest_silence_ms
 from voice_asr_correct import correct_asr_transcript
 from voice_input import LocalVoice
+from verify_asr_acoustic_stress import run_acoustic_stress
 
 
 ARTISTS = [
@@ -295,6 +299,186 @@ def _group_5_zero_false_positives() -> list[tuple[str, bool, str]]:
     return [(f"G5:{i:02d}", _fix(raw) == raw, f"FALSE_POSITIVE: {raw!r} -> {_fix(raw)!r}") for i, raw in enumerate(untouched, 1)]
 
 
+def _group_8_fuzzy_accent_media() -> list[tuple[str, bool, str]]:
+    """Media-command accent repairs; ambiguous keys and literal text must survive."""
+    pairs = [
+        ("播放屠洪干的精中报国", "播放屠洪刚的精忠报国"),
+        ("来一首屠红干的精忠报国", "来一首屠洪刚的精忠报国"),
+        ("放首屠洪干的歌", "放首屠洪刚的歌"),
+        ("放一首邹杰伦的请天", "放一首周杰伦的晴天"),
+        ("播放邹杰轮的青花瓷", "播放周杰伦的青花瓷"),
+        ("切到邹杰伦的稻香", "切到周杰伦的稻香"),
+        ("放一首周杰能的请天", "放一首周杰伦的晴天"),
+        ("播放岑奕迅的孤勇者", "播放陈奕迅的孤勇者"),
+        ("来首岑一寻的孤永者", "来首陈奕迅的孤勇者"),
+        ("切到岑奕迅的浮夸", "切到陈奕迅的浮夸"),
+        ("播放牛德华的冰雨", "播放刘德华的冰雨"),
+        ("来一首牛得华的冰鱼", "来一首刘德华的冰雨"),
+        ("放首牛德华的歌", "放首刘德华的歌"),
+        ("播放郭芬的甘心情愿", "播放郭峰的甘心情愿"),
+        ("来首郭芬的刚心琴愿", "来首郭峰的甘心情愿"),
+        ("播放薛子谦的演员", "播放薛之谦的演员"),
+        ("放首薛资谦的演员", "放首薛之谦的演员"),
+        ("播放尼健的贝加尔湖畔", "播放李健的贝加尔湖畔"),
+        ("来一首你见的贝加尔湖胖", "来一首李健的贝加尔湖畔"),
+        ("播放王飞的红斗", "播放王菲的红豆"),
+        ("播放林骏杰的江兰", "播放林俊杰的江南"),
+        ("来首邓子棋的光年资外", "来首邓紫棋的光年之外"),
+        ("播放刀郎的西海琴歌", "播放刀郎的西海情歌"),
+        ("放一首周杰伦的琴天", "放一首周杰伦的晴天"),
+        ("切到陈一寻的孤勇则", "切到陈奕迅的孤勇者"),
+        ("播放陈粒的奇妙能你歌", "播放陈粒的奇妙能力歌"),
+        ("播放西海琴歌", "播放西海情歌"),
+        ("来首西海亲歌", "来首西海情歌"),
+        ("播放金忠报国", "播放精忠报国"),
+        ("来首金中报国", "来首精忠报国"),
+        ("播放宾雨", "播放冰雨"),
+        ("放首彬雨", "放首冰雨"),
+        ("播放琴天", "播放晴天"),
+        ("来一首亲天", "来一首晴天"),
+        ("播放贝加尔湖胖", "播放贝加尔湖畔"),
+        ("来首贝加尔湖胖", "来首贝加尔湖畔"),
+        ("播放刚心情愿", "播放甘心情愿"),
+        ("播放甘心琴愿", "播放甘心情愿"),
+        ("播放刚心琴愿", "播放甘心情愿"),
+        ("播放消凑", "播放消愁"),
+        ("放一首消凑", "放一首消愁"),
+        ("播放间南", "播放江南"),
+        ("播放江兰", "播放江南"),
+        ("来首间兰", "来首江南"),
+        ("播放亲花瓷", "播放青花瓷"),
+        ("播放稻先", "播放稻香"),
+        ("播放孤勇则", "播放孤勇者"),
+        ("播放光年资外", "播放光年之外"),
+        ("播放关年之外", "播放光年之外"),
+        ("换一首断桥藏雪", "换一首断桥残雪"),
+    ]
+    assert len(pairs) == 50
+    rows = []
+    for i, (raw, expected) in enumerate(pairs, 1):
+        actual = _fix(raw)
+        rows.append((f"G8:{i:02d}", actual == expected, f"{raw!r} -> {actual!r} != {expected!r}"))
+
+    unchanged = [
+        ("播放暂停", TITLES),
+        ("放一首继续", TITLES),
+        ("刀郎的西海琴歌真好听", TITLES),
+        ("岑奕迅的浮夸真好听", TITLES),
+        ("复述：播放邹杰伦的晴天", TITLES),
+        ("逐字记录：放首牛德华的冰雨", TITLES),
+        ("播放江兰", [*TITLES, "间南"]),
+        ("播放光年资外", [*TITLES, "关年之外"]),
+        ("放首刚心琴愿", [*TITLES, "刚心情愿"]),
+        ("播放精宗报国", [*TITLES, "金忠报国"]),
+    ]
+    assert len(unchanged) == 10
+    for i, (raw, titles) in enumerate(unchanged, 51):
+        actual = correct_asr_transcript(raw, known_artists=ARTISTS, known_titles=titles)
+        rows.append((f"G8:{i:02d}", actual == raw, f"FUZZY_FALSE_POSITIVE: {raw!r} -> {actual!r}"))
+    assert len(rows) == 60
+    return rows
+
+
+def _group_9_extended_colloquial_and_negatives() -> list[tuple[str, bool, str]]:
+    """Forty live command artifacts plus forty prose/quote false-positive traps."""
+    commands = [
+        ("打开死屏看看这个报错", "打开识屏看看这个报错"),
+        ("帮我死屏分析一下这页", "帮我识屏分析一下这页"),
+        ("用死屏识别这张图", "用识屏识别这张图"),
+        ("先死屏看看屏幕", "先识屏看看屏幕"),
+        ("来一下死屏看看这段文字", "来一下识屏看看这段文字"),
+        ("打开湿屏看看屏幕上写了啥", "打开识屏看看屏幕上写了啥"),
+        ("用湿屏分析当前页面", "用识屏分析当前页面"),
+        ("帮我湿屏识别这个图标", "帮我识屏识别这个图标"),
+        ("湿屏看看菜单在哪", "识屏看看菜单在哪"),
+        ("先湿屏分析一下这个错误", "先识屏分析一下这个错误"),
+        ("把B站视频开全平", "把B站视频开全屏"),
+        ("退出全平后暂停视频", "退出全屏后暂停视频"),
+        ("大屏电视切到全平播放", "大屏电视切到全屏播放"),
+        ("用客厅大屏播放视频", "用客厅大屏播放视频"),
+        ("继续播放视频，别暂停", "继续播放视频，别暂停"),
+        ("暂停一下，再继续播放", "暂停一下，再继续播放"),
+        ("去必站搜一个数码区UP主", "去B站搜一个数码区UP主"),
+        ("在避站看看自动驾驶视频", "在B站看看自动驾驶视频"),
+        ("打开b占的弹幕", "打开B站的弹幕"),
+        ("把B站蛋幕关了", "把B站弹幕关了"),
+        ("B站视频开两备速", "B站视频开两倍速"),
+        ("帮我换到视频分皮第二集", "帮我换到视频分P第二集"),
+        ("切到视频分批第三集", "切到视频分P第三集"),
+        ("视频播放下一级", "视频播放下一集"),
+        ("麦克服声音太小了", "麦克风声音太小了"),
+        ("检查迈克风有没有设备", "检查麦克风有没有设备"),
+        ("麦克峰现在有杂音", "麦克风现在有杂音"),
+        ("打开全双攻和唤醒词", "打开全双工和唤醒词"),
+        ("换醒词改成小莫", "唤醒词改成小莫"),
+        ("把智能加居灯关掉", "把智能家居灯关掉"),
+        ("给我记一条变签", "给我记一条便签"),
+        ("看看遍签里昨天写了什么", "看看便签里昨天写了什么"),
+        ("明早九点在日历里加个会议", "明早九点在日历里加个会议"),
+        ("半个中头后提醒我喝水", "半个钟头后提醒我喝水"),
+        ("半个终头后叫我开会", "半个钟头后叫我开会"),
+        ("查一下指示库里的笔记", "查一下知识库里的笔记"),
+        ("存到职识库里面", "存到知识库里面"),
+        ("来一份太势简报", "来一份态势简报"),
+        ("生成态势减报给我", "生成态势简报给我"),
+        ("8G显卡现存是不是满了", "8G显卡显存是不是满了"),
+    ]
+    assert len(commands) == 40
+    rows = []
+    for i, (raw, expected) in enumerate(commands, 1):
+        actual = _fix(raw)
+        rows.append((f"G9:{i:02d}", actual == expected, f"{raw!r} -> {actual!r} != {expected!r}"))
+
+    untouched = [
+        "复述原文：打开死屏看看这个报错",
+        "原样保存：湿屏打开之后显示全平",
+        "逐字记录：必站的蛋幕全平",
+        "他说“周杰伦的歌要播放两遍”",
+        "照念：把视频开全平",
+        "这块大屏幕的色彩很好",
+        "大屏前站着很多人",
+        "产品经理把大屏方案写进了文档",
+        "全平面几何不是全屏模式",
+        "我继续暂停这个项目的讨论",
+        "他暂停了正在进行的实验",
+        "继续走，不用等我",
+        "今天我心情很平静",
+        "手机死屏后无法触控",
+        "这块液晶屏湿屏了，需要修理",
+        "死屏故障一般由排线松动导致",
+        "湿屏布把玻璃擦干净",
+        "大屏幕外壳是金属材质",
+        "全平是个地形术语",
+        "我分批处理这些报销单",
+        "下一级工程任务由另一个团队负责",
+        "现存文献有三百多份",
+        "博物馆现存藏品不少",
+        "他放手一搏拿到了奖学金",
+        "请把那块玻璃递给我",
+        "我有把握完成这件事",
+        "门把手坏了需要更换",
+        "电影里有一段主角在唱歌",
+        "王菲的红豆真好听",
+        "牛德华是我小说里的虚构人物",
+        "周杰能这个名字只是占位符",
+        "江兰是一个地名，不是歌曲",
+        "精中报国是这篇论文中的错别字例子",
+        "刀郎这个名字的由来很有意思",
+        "这首诗提到了贝加尔湖畔",
+        "关于暂停和继续的定义要统一",
+        "昨天我在公园散步看到了晚霞",
+        "请将第二页原封不动地打印出来",
+        "“放一首周杰能的请天”是识别错误示例",
+        "先把整个问题说明白再讨论方案",
+    ]
+    assert len(untouched) == 40
+    for i, raw in enumerate(untouched, 41):
+        actual = _fix(raw)
+        rows.append((f"G9:{i:02d}", actual == raw, f"FALSE_POSITIVE: {raw!r} -> {actual!r}"))
+    assert len(rows) == 80
+    return rows
+
+
 async def _group_6_acoustic_and_real_sensevoice() -> tuple[list[tuple[str, bool, str]], dict]:
     results: list[tuple[str, bool, str]] = []
     stats = {"real_wavs_tested": 0, "real_wav_avg_ms": 0.0, "real_wav_latencies_ms": []}
@@ -504,6 +688,11 @@ async def main() -> None:
     g6_res, acoustic_stats = await _group_6_acoustic_and_real_sensevoice()
     groups.append(("G6_acoustic_sensevoice", g6_res))
     groups.append(("G7_smart_turn_and_mic", _group_7_smart_turn_and_mic_selector()))
+    groups.append(("G8_fuzzy_accent_media", _group_8_fuzzy_accent_media()))
+    groups.append(("G9_extended_colloquial_and_negatives", _group_9_extended_colloquial_and_negatives()))
+    g10_res, g10_stats = await run_acoustic_stress(ROOT)
+    groups.append(("G10_acoustic_snr_speed_stream_stress", g10_res))
+    acoustic_stats.update(g10_stats)
 
     total = 0
     passed = 0
@@ -520,6 +709,8 @@ async def main() -> None:
             if not ok:
                 failures.append((name, detail))
 
+    assert total >= 400, f"Expected at least 400 comprehensive samples, got {total}"
+
     elapsed = perf_counter() - t0
     if failures:
         print("\nFAILURES:")
@@ -529,6 +720,8 @@ async def main() -> None:
 
     print(
         f"ASR_COMPREHENSIVE_200: {passed}/{total} passed ({elapsed:.2f}s) "
+        f"real_acoustic_avg_ms={g10_stats['real_acoustic_avg_ms']:.1f} "
+        f"real_acoustic_max_ms={g10_stats['real_acoustic_max_ms']:.1f} "
         f"acoustic={json.dumps(acoustic_stats)} -> {json.dumps(summary)}"
     )
 
