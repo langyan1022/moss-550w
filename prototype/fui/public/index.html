@@ -916,6 +916,14 @@
             <canvas class="moss-neural-deck__canvas" id="brain-neural-canvas" width="640" height="144" aria-hidden="true"></canvas>
             <div class="moss-neural-deck__stages" id="brain-neural-stages"></div>
           </div>
+          <div class="moss-emotion-arc" id="brain-emotion-arc">
+            <div class="moss-emotion-arc__head">
+              <span class="fui-label" data-i18n="brain.emotion_arc_title">会话情感脉冲时间轴</span>
+              <span class="moss-card__meta fui-num" id="brain-emotion-arc-meta"></span>
+            </div>
+            <canvas class="moss-emotion-arc__canvas" id="brain-emotion-arc-canvas" width="640" height="84" aria-hidden="true"></canvas>
+            <div class="moss-emotion-arc__summary fui-num" id="brain-emotion-arc-summary"></div>
+          </div>
           <ul class="moss-trace-pipeline-list" id="brain-traces-list"></ul>
         </div>
       </section>
@@ -1404,7 +1412,10 @@
           <div class="moss-set-card" id="set-emotion-palette-card">
             <div class="moss-row moss-row--tight moss-voice-engine-head">
               <span class="fui-label" id="set-emotion-palette-title" data-i18n="settings.emotion_palette_title">550W 全链路情感色板</span>
-              <span class="fui-badge fui-num" id="set-emotion-count" data-state="data">18</span>
+              <div class="moss-row moss-row--tight">
+                <button class="fui-btn" id="set-emotion-audition" type="button" data-i18n="settings.emotion_audition">试听音色</button>
+                <span class="fui-badge fui-num" id="set-emotion-count" data-state="data">18</span>
+              </div>
             </div>
             <p class="moss-card__meta" data-i18n="settings.emotion_palette_hint">点击任意情感标签可即时联动笨笨 OLED 点阵表情并查看语音韵律参数（C / CS 通用）。</p>
             <div class="moss-emo-palette" id="set-emotion-palette" role="group" aria-labelledby="set-emotion-palette-title"></div>

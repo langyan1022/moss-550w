@@ -235,10 +235,7 @@ def install_brain_cognition_routes(
 
     async def brain_overview(request):
         ident = request.get("moss_identity") or {}
-        return _json(_brain_overview_payload(
-            is_admin=ident.get("role", "CS") == "CS",
-            owner_code=ident.get("code") or moss.DEFAULT_OWNER,
-        ))
+        return _json(_brain_overview_payload(is_admin=ident.get("role", "CS") == "CS", owner_code=ident.get("code") or moss.DEFAULT_OWNER))
 
     async def brain_traces(request):
         owner = _owner(request)
@@ -249,10 +246,23 @@ def install_brain_cognition_routes(
             except ValueError:
                 pass
         traces = moss.recent_turn_traces(owner_code=owner, limit=limit)
-        return _json({
-            "owner_code": owner, "traces": traces, "recent_traces": traces,
-            "soul_audit": moss.soul.audit_snapshot(owner_code=owner),
-        })
+        return _json({"owner_code": owner, "traces": traces, "recent_traces": traces, "soul_audit": moss.soul.audit_snapshot(owner_code=owner)})
+
+    async def brain_emotions_timeline(request):
+        owner = _owner(request)
+        chat_id = str(request.query.get("chat_id") or "").strip() or None
+        limit = 24
+        if "limit" in request.query:
+            try:
+                limit = max(1, min(60, int(request.query["limit"])))
+            except ValueError:
+                pass
+        try:
+            return _json(moss.emotion_timeline_snapshot(owner_code=owner, chat_id=chat_id, limit=limit))
+        except PermissionError as exc:
+            return _err(str(exc), 403)
+        except ValueError as exc:
+            return _err(str(exc), 404)
 
     async def brain_consolidate(request):
         result = await moss.consolidator.run_consolidation_async(trigger="api")
@@ -365,10 +375,7 @@ def install_brain_cognition_routes(
 
     async def push_vapid_key(request):
         owner = _owner(request)
-        return _json({
-            "enabled": True, "publicKey": moss.webpush.public_key,
-            "subscriptions": moss.webpush.subscription_count(owner_code=owner), "owner_code": owner,
-        })
+        return _json({"enabled": True, "publicKey": moss.webpush.public_key, "subscriptions": moss.webpush.subscription_count(owner_code=owner), "owner_code": owner})
 
     async def push_subscribe(request):
         owner = _owner(request)
@@ -432,9 +439,7 @@ def install_brain_cognition_routes(
     async def vision_to_sag(request):
         from window_image import answer_image, prepare_window_image as _default_prepare_img
         from context_tools import recognize_capture as _default_recognize
-
-        prep_fn = prepare_window_image or _default_prepare_img
-        ocr_fn = recognize_capture or _default_recognize
+        prep_fn, ocr_fn = prepare_window_image or _default_prepare_img, recognize_capture or _default_recognize
         try:
             body = await request.clone(client_max_size=image_max_json).json()
             if not isinstance(body, dict) or not isinstance(body.get("image"), str):
@@ -452,8 +457,7 @@ def install_brain_cognition_routes(
                 except Exception:
                     summary = ""
             if not summary.strip():
-                summary = (await ocr_fn(png_bytes)).strip()
-                method = "local_ocr"
+                summary, method = (await ocr_fn(png_bytes)).strip(), "local_ocr"
             if not summary.strip():
                 return _err("未能从画面中提取出有效文字或事实信息。", 422)
             ev = moss.sag.upsert_event(content=summary, title=custom_title or f"镜头识图 · {summary[:28]}", source="vision")
@@ -466,33 +470,24 @@ def install_brain_cognition_routes(
             return _err(str(exc) or "图像格式无效或无法读取。", 400)
 
     app.add_routes([
-        web.get("/api/rsi", rsi_status),
-        web.post("/api/rsi/iterate", rsi_iterate),
-        web.post("/api/rsi/eval", rsi_eval),
-        web.delete(r"/api/rsi/lessons/{lesson_id:[0-9]{1,9}}", rsi_retire),
-        web.get("/api/sag", sag_status),
-        web.post("/api/sag/ingest", sag_ingest),
-        web.post("/api/sag/query", sag_query),
-        web.post("/api/sag/invalidate", sag_invalidate),
-        web.get("/api/brain/overview", brain_overview),
-        web.get("/api/brain/traces", brain_traces),
+        web.get("/api/rsi", rsi_status), web.post("/api/rsi/iterate", rsi_iterate),
+        web.post("/api/rsi/eval", rsi_eval), web.delete(r"/api/rsi/lessons/{lesson_id:[0-9]{1,9}}", rsi_retire),
+        web.get("/api/sag", sag_status), web.post("/api/sag/ingest", sag_ingest),
+        web.post("/api/sag/query", sag_query), web.post("/api/sag/invalidate", sag_invalidate),
+        web.get("/api/brain/overview", brain_overview), web.get("/api/brain/traces", brain_traces),
+        web.get("/api/brain/emotions/timeline", brain_emotions_timeline),
         web.post("/api/brain/consolidate", brain_consolidate),
-        web.get("/api/soul", soul_snapshot),
-        web.post("/api/soul/profile", soul_profile_upsert),
+        web.get("/api/soul", soul_snapshot), web.post("/api/soul/profile", soul_profile_upsert),
         web.delete(r"/api/soul/profile/{key:.+}", soul_profile_delete),
         web.post("/api/soul/beliefs", soul_belief_upsert),
         web.delete(r"/api/soul/beliefs/{belief_id:[0-9]{1,9}}", soul_belief_delete),
-        web.post("/api/soul/distill", soul_distill_now),
-        web.get("/api/soul/export", soul_export_md),
+        web.post("/api/soul/distill", soul_distill_now), web.get("/api/soul/export", soul_export_md),
         web.post("/api/proactive/config", proactive_config),
         web.post("/api/proactive/digest/flush", proactive_digest_flush),
         web.post("/api/proactive/bandit/reset", proactive_bandit_reset),
         web.post("/api/proactive/briefing", proactive_briefing),
         web.post(r"/api/proactive/alerts/{alert_id:[0-9]{1,9}}/dismiss", proactive_dismiss),
-        web.get("/api/push/vapid-key", push_vapid_key),
-        web.post("/api/push/subscribe", push_subscribe),
-        web.post("/api/push/unsubscribe", push_unsubscribe),
-        web.post("/api/push/test", push_test),
-        web.post("/api/push/feedback", push_feedback),
-        web.post("/api/context/vision-to-sag", vision_to_sag),
+        web.get("/api/push/vapid-key", push_vapid_key), web.post("/api/push/subscribe", push_subscribe),
+        web.post("/api/push/unsubscribe", push_unsubscribe), web.post("/api/push/test", push_test),
+        web.post("/api/push/feedback", push_feedback), web.post("/api/context/vision-to-sag", vision_to_sag),
     ])

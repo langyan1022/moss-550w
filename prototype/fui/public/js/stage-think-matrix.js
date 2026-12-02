@@ -128,7 +128,8 @@ export function createStageThinkMatrix({ containerEl, canvasEl, phaseEl, elapsed
   function syncDomReadouts(state, nowWall, force = false) {
     if (!state) return;
     if (elapsedEl) {
-      const txt = `${Math.max(0, (nowWall - state.startedAtMs) / 1000).toFixed(2).padStart(5, '0')}s`;
+      const sec = Math.max(0, (nowWall - state.startedAtMs) / 1000).toFixed(2).padStart(5, '0');
+      const txt = t('think.elapsed', { sec });
       if (txt !== lastElapsedTxt || force) { lastElapsedTxt = txt; elapsedEl.textContent = txt; }
     }
     const stage = STAGES[state.phaseIdx] || STAGES[0];

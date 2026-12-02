@@ -8,6 +8,7 @@ import { escapeHtml as esc } from './hud/utils.js';
 import { createSoulMemoryView } from './brain/soul-memory-view.js';
 import { createTracePulseView } from './brain/trace-pulse-view.js';
 import { createNeuralVisualizer } from './brain/neural-visualizer.js';
+import { createEmotionArcView } from './brain/emotion-arc-view.js';
 export { renderGenerativeWidget } from './brain/gen-widget.js';
 
 /* ── Brain Control Deck Controller (#dlg-brain) + Proactive Toast ── */
@@ -214,7 +215,28 @@ export function createBrainDeckController({
     metaEl: document.getElementById('brain-neural-meta'),
     stageBarEl: document.getElementById('brain-neural-stages'),
   });
-  const syncNeuralViz = () => neuralViz.setVisible(Boolean(dlg?.open && activeTab === 'rsi'));
+  const emotionArcView = createEmotionArcView({
+    containerEl: document.getElementById('brain-emotion-arc'),
+    canvasEl: document.getElementById('brain-emotion-arc-canvas'),
+    metaEl: document.getElementById('brain-emotion-arc-meta'),
+    summaryEl: document.getElementById('brain-emotion-arc-summary'),
+    onSelectTurn: (turnId, point) => {
+      if (!turnId) return;
+      if (tracePulseView.selectTurnById(turnId, { replay: true })) return;
+      neuralViz.selectTrace(point ? {
+        turnId: point.turn_id, createdAt: point.created_at, userPreview: '',
+        route: 'history', model: '', replyMs: null,
+        tools: [], soulHits: [], sagHits: [], rsiApplied: [], rsiSuppressed: [],
+        emotion: point,
+        stages: { perceive: true, memory: false, route: true, tools: false, synthesize: true, affect: true },
+      } : null, { replay: true });
+    },
+  });
+  const syncNeuralViz = () => {
+    const isRsi = Boolean(dlg?.open && activeTab === 'rsi');
+    neuralViz.setVisible(isRsi);
+    if (isRsi) emotionArcView.refreshI18n();
+  };
 
   function setTab(name) {
     activeTab = name || 'rsi';
@@ -391,11 +413,26 @@ export function createBrainDeckController({
     }
   }
 
+  async function refreshEmotionTimeline() {
+    if (getMode?.() !== 'live') return null;
+    try {
+      const timeline = await apiJson('/api/brain/emotions/timeline');
+      emotionArcView.render(timeline);
+      return timeline;
+    } catch {
+      return null;
+    }
+  }
+
   async function refresh() {
     if (getMode?.() !== 'live') return null;
     try {
-      const data = await apiJson('/api/brain/overview');
+      const [data, timeline] = await Promise.all([
+        apiJson('/api/brain/overview'),
+        apiJson('/api/brain/emotions/timeline').catch(() => null),
+      ]);
       renderOverview(data);
+      if (timeline) emotionArcView.render(timeline);
       return data;
     } catch {
       return null;
@@ -533,6 +570,8 @@ export function createBrainDeckController({
     onLog: onAddLog,
     isAdmin: () => getMode?.() === 'live' && document.body.dataset.authRole !== 'C',
     neuralViz,
+    onSelectTurn: (turnId) => emotionArcView.setSelectedTurn(turnId),
+    onTracesRefreshed: () => { void refreshEmotionTimeline(); },
   });
   pulseEnableEl?.addEventListener('change', savePulseCfg);
   pulseDndEl?.addEventListener('change', savePulseCfg);
@@ -741,6 +780,7 @@ export function createBrainDeckController({
   });
   onLocaleChange(() => {
     tracePulseView.refreshI18n();
+    emotionArcView.refreshI18n();
   });
 
   // Gentle 20s poll while Brain Deck dialog is open (alerts arrive immediately via SSE moss-brain-alert)

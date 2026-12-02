@@ -22,9 +22,22 @@ export const CAMERAS = [
   { id: 'whole',       code: '06 · WHOLE',  short: 'WHOLE',  key: 'cam.whole' },
 ];
 
+const EMO_FAM = {
+  calm: 'core', focused: 'core', analytical: 'core', whisper: 'core',
+  warm: 'warmth', empathetic: 'warmth', encouraging: 'warmth', proud: 'warmth',
+  happy: 'joy', amused: 'joy', playful: 'joy', sarcastic: 'joy',
+  curious: 'wonder', surprised: 'wonder', awe: 'wonder', somber: 'gravity', alert: 'gravity', urgent: 'gravity',
+};
+const EMOTION_RESONANCE = {
+  warmth: { color: '#ffbe4f', orbitState: 'warn', cadence: 0.88 }, joy: { color: '#52e58c', orbitState: undefined, cadence: 1.18 },
+  wonder: { color: '#5ce6ff', orbitState: undefined, cadence: 1.08 }, gravity: { color: '#ff4d3d', orbitState: 'crit', cadence: 1.24 },
+  core: { color: '#4ad8f5', orbitState: undefined, cadence: 0.96 },
+};
+
 export function createStageController({ onPose, onStatusChange } = {}) {
   const qs = new URLSearchParams(location.search);
   let canvas = document.getElementById('moss-model');
+  const stageRootEl = document.getElementById('stage-canvas-wrap') || canvas?.parentElement || null;
   const loadBox = document.getElementById('model-loading');
   const standbyNotice = document.getElementById('stage-standby-notice');
   const reload3dBtn = document.getElementById('stage-reload-3d');
@@ -77,6 +90,8 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   let currentPhase = 'standby'; // standby | listening | thinking | speaking
   let currentBannerActive = false;
   let currentModelLabel = 'DEEPSEEK';
+  let emotionResonance = null;
+  let lastResonanceTheme = '';
   const CLOSEUP_CAMERAS = new Set(['instruments', 'optics', 'right']);
   let orbitRaf = 0;
   let lastOrbitTick = performance.now();
@@ -446,9 +461,44 @@ export function createStageController({ onPose, onStatusChange } = {}) {
         sampleRate: frame?.sampleRate || 48000,
         dbfs: effectiveDbfs,
         level: effectiveLevel,
+        emotion: emotionResonance ? { id: emotionResonance.id, family: emotionResonance.family, intensity: emotionResonance.intensity, color: emotionResonance.color } : null,
       },
     }));
   }
+
+  function setEmotionResonance(emotion) {
+    const raw = emotion && typeof emotion === 'object' ? emotion : null;
+    const id = raw?.id ? String(raw.id).trim().toLowerCase() : '';
+    const famRaw = raw?.family ? String(raw.family).trim().toLowerCase() : (EMO_FAM[id] || '');
+    const family = famRaw in EMOTION_RESONANCE ? famRaw : (id || famRaw ? 'core' : '');
+    if (!family) {
+      emotionResonance = null;
+    } else {
+      const rawInt = Number(raw?.intensity);
+      const intensity = Number.isFinite(rawInt) ? Math.max(0.35, Math.min(0.98, rawInt)) : 0.68;
+      const defState = family === 'gravity' ? 'warn' : (family === 'core' || family === 'wonder' ? 'data' : 'ok');
+      emotionResonance = {
+        id: id || family, family, intensity, color: EMOTION_RESONANCE[family].color,
+        state: String(raw?.state || '').trim().toLowerCase() || defState,
+        label_zh: String(raw?.label_zh || '').trim(), label_en: String(raw?.label_en || '').trim(),
+      };
+    }
+    for (const el of [stageRootEl, plateEl]) {
+      if (!el?.dataset) continue;
+      if (emotionResonance) { el.dataset.emotionFamily = emotionResonance.family; el.dataset.emotionId = emotionResonance.id; }
+      else { delete el.dataset.emotionFamily; delete el.dataset.emotionId; }
+    }
+    const themeColor = emotionResonance ? emotionResonance.color : '#ff766d';
+    if (themeColor !== lastResonanceTheme) {
+      lastResonanceTheme = themeColor;
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('moss-theme', { detail: { color: themeColor, family: emotionResonance?.family || null, intensity: emotionResonance?.intensity || 0 } }));
+      }
+    }
+    drawOrbitFrame(0);
+    if (activeBands === silentBands) dispatchLensSignal(currentPhase, null);
+  }
+  const getEmotionResonance = () => (emotionResonance ? { ...emotionResonance } : null);
 
   /* ── Stage Glowing Sine-Wave Orbit Audio Visualiser (fui-audio.js) ── */
   function updateOrbitLabel() {
@@ -468,9 +518,12 @@ export function createStageController({ onPose, onStatusChange } = {}) {
 
   function syntheticActiveBands(now) {
     const out = new Float32Array(44);
-    const amp = currentPhase === 'speaking' ? 0.58 : currentPhase === 'listening' ? 0.45 : currentPhase === 'thinking' ? 0.24 : 0.12;
+    const emoCfg = emotionResonance ? EMOTION_RESONANCE[emotionResonance.family] : null;
+    const cadence = (!frozen && !reduced.matches && emoCfg) ? emoCfg.cadence * (0.85 + emotionResonance.intensity * 0.3) : 1;
+    const amp = (currentPhase === 'speaking' ? 0.58 : currentPhase === 'listening' ? 0.45 : currentPhase === 'thinking' ? 0.24 : 0.12)
+      * (emoCfg && !reduced.matches ? 0.88 + emotionResonance.intensity * 0.22 : 1);
     for (let i = 0; i < 44; i++) {
-      const wave = 0.5 + 0.5 * Math.sin(now * (currentPhase === 'standby' ? 0.0024 : 0.0062) + i * 0.36);
+      const wave = 0.5 + 0.5 * Math.sin(now * (currentPhase === 'standby' ? 0.0024 : 0.0062) * cadence + i * 0.36);
       const bell = Math.exp(-((i - 20) ** 2) / 220);
       out[i] = Math.min(1, amp * bell * (0.35 + 0.65 * wave));
     }
@@ -491,7 +544,9 @@ export function createStageController({ onPose, onStatusChange } = {}) {
       ? activeBands
       : (isIdle ? silentBands : syntheticActiveBands(performance.now()));
 
-    const orbitState = currentPhase === 'listening' ? 'crit' : currentPhase === 'thinking' ? 'warn' : undefined;
+    const emoCfg = emotionResonance ? EMOTION_RESONANCE[emotionResonance.family] : null;
+    const orbitState = currentPhase === 'listening' ? 'crit' : currentPhase === 'thinking' ? 'warn' : emoCfg?.orbitState;
+    const orbitDt = isAnimated && emoCfg ? dt * emoCfg.cadence * (0.85 + emotionResonance.intensity * 0.3) : dt;
 
     if (audioVisualStyle === 'spectrum' || audioVisualStyle === 'bars') {
       const specBands = isIdle && isAnimated ? syntheticActiveBands(performance.now()) : bands;
@@ -504,7 +559,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     } else {
       drawOrbit(orbitCanvas, orbit, {
         bands,
-        dt: isAnimated ? (isIdle ? dt * 2.1 : dt) : 0,
+        dt: isAnimated ? (isIdle ? orbitDt * 2.1 : orbitDt) : 0,
         layout: 'line',
         waves: 3,
         glow: true,
@@ -796,6 +851,8 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     selectCamera,
     updatePhase,
     updateLiveOps,
+    setEmotionResonance,
+    getEmotionResonance,
     pushAudioFrame,
     attachMediaElement,
     stopMediaTap,
@@ -806,27 +863,19 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     getAudioStyle,
     setSceneEnabled,
     destroy() {
-      loadEpoch += 1;
-      unmountScene?.();
-      unmountScene = null;
-      clearLoadWatch();
-      cancelAnimationFrame(orbitRaf);
-      cancelAnimationFrame(mediaFrameRaf);
-      canvasObserver?.disconnect();
-      orbitObserver?.disconnect();
+      loadEpoch += 1; unmountScene?.(); unmountScene = null; clearLoadWatch();
+      cancelAnimationFrame(orbitRaf); cancelAnimationFrame(mediaFrameRaf);
+      canvasObserver?.disconnect(); orbitObserver?.disconnect();
       document.removeEventListener('visibilitychange', syncOrbitLoop);
       reduced.removeEventListener('change', syncOrbitLoop);
-      mediaAudioCtx?.close?.().catch(() => {});
-      mediaAudioCtx = null;
-      mediaAnalyser = null;
+      mediaAudioCtx?.close?.().catch(() => {}); mediaAudioCtx = null; mediaAnalyser = null;
     },
     getStatus() {
       const idx = Math.max(0, CAMERAS.findIndex((c) => c.id === activeCamera));
       return {
-        sceneActive: standbyNotice?.hidden !== false,
-        cameraId: activeCamera,
-        cameraIndex: idx,
-        cameraKey: CAMERAS[idx]?.key || 'cam.interview',
+        sceneActive: standbyNotice?.hidden !== false, cameraId: activeCamera,
+        cameraIndex: idx, cameraKey: CAMERAS[idx]?.key || 'cam.interview',
+        emotionResonance: getEmotionResonance(),
       };
     },
     cycleCamera() {

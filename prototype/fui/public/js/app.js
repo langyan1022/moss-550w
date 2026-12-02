@@ -430,6 +430,7 @@ const api = createMossApi({
     const latestTurn = (state.turns || []).at(-1) || null;
     const latestReplied = [...(state.turns || [])].reverse().find((tr) => tr?.status === 'replied' || tr?.emotion?.id) || null;
     voiceCoord.setActiveEmotion?.(latestReplied?.emotion || null);
+    stage?.setEmotionResonance?.(latestReplied?.emotion || null);
     const latestTs = latestTurn?.replied_at ? Date.parse(latestTurn.replied_at) : latestTurn?.created_at ? Date.parse(latestTurn.created_at) : 0;
     benben?.updateContext({
       thinking: lastStateWorking,
@@ -802,7 +803,10 @@ const modals = createModalsController({
 });
 
 const consoleSettings = createSettingsController({
-  onPreviewEmotion: (item) => benben?.previewMood?.(item?.benben_mood, 6500),
+  onPreviewEmotion: (item) => {
+    benben?.previewMood?.(item?.benben_mood, 6500);
+    stage?.setEmotionResonance?.(item);
+  },
 });
 
 // Language switch

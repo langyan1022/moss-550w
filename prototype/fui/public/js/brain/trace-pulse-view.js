@@ -89,6 +89,8 @@ export function createTracePulseView({
   onLog,
   isAdmin,
   neuralViz,
+  onSelectTurn,
+  onTracesRefreshed,
 }) {
   const {
     tracesRefreshBtn,
@@ -133,6 +135,17 @@ export function createTracePulseView({
     lastVizKey = nextKey;
     lastVizSig = traceSig(rec);
     neuralViz?.selectTrace(rec || null, { replay });
+    onSelectTurn?.(rec?.turnId || '');
+  }
+
+  function selectTurnById(turnId, { replay = true } = {}) {
+    const target = String(turnId || '').trim();
+    if (!target) return false;
+    const records = lastTraces.map(normalizeTraceRecord).filter(Boolean);
+    const match = records.find((r) => String(r.turnId || '') === target);
+    if (!match) return false;
+    selectTraceRow(match, { replay });
+    return true;
   }
 
   const mutedCheckboxes = () => (
@@ -179,6 +192,7 @@ export function createTracePulseView({
       lastVizKey = '';
       lastVizSig = '';
       neuralViz?.selectTrace(null, { replay: false });
+      onSelectTurn?.('');
       if (tracesListEl) {
         tracesListEl.innerHTML = `<li class="moss-modal-row"><span class="moss-card__meta">${esc(t('brain.traces_empty'))}</span></li>`;
       }
@@ -199,6 +213,7 @@ export function createTracePulseView({
       lastVizKey = selKey;
       lastVizSig = selSig;
       neuralViz?.selectTrace(selectedRec, { replay: isBrandNewTurn });
+      onSelectTurn?.(selectedRec?.turnId || '');
     }
 
     if (!tracesListEl) return;
@@ -356,6 +371,7 @@ export function createTracePulseView({
       const items = res.recent_traces || res.traces || [];
       renderTraces(items);
       if (res.soul_audit) renderSoulAudit(res.soul_audit);
+      await onTracesRefreshed?.();
     } catch (err) {
       onLog?.({ time: Date.now(), source: 'TRACE', text: err.message, level: 'warn' });
     } finally {
@@ -454,6 +470,7 @@ export function createTracePulseView({
   return {
     renderOverview,
     refreshTraces,
+    selectTurnById,
     getPulseExtraConfig,
     refreshI18n,
   };

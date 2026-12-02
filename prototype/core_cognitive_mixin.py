@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from uuid import uuid4
 
+from emotion_timeline import adaptive_affect_prompt_hint, build_emotion_timeline
 from mcp_modern import ACTIVE_MCP_BROKER, ACTIVE_MCP_PROGRESS
 from memory_store import (
     ignore_personal_memory,
@@ -454,6 +455,65 @@ class _MossCognitiveMixin:
                 owner_code=own,
             )
 
+    def _load_owner_emotion_turns(self, owner: str, *, chat_id: str | None = None, limit: int = 24) -> list[dict]:
+        with self._db_lock:
+            if chat_id:
+                rows = self.db.execute(
+                    "SELECT t.id, t.doc FROM turns t JOIN chats c ON c.id = t.chat_id "
+                    "WHERE t.chat_id=? AND COALESCE(c.owner_code, 'MOSS')=? "
+                    "AND json_extract(t.doc, '$.status') IN ('replied', 'error') "
+                    "ORDER BY t.rowid DESC LIMIT ?",
+                    (chat_id, owner, limit),
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    "SELECT t.id, t.doc FROM turns t JOIN chats c ON c.id = t.chat_id "
+                    "WHERE COALESCE(c.owner_code, 'MOSS')=? "
+                    "AND json_extract(t.doc, '$.status') IN ('replied', 'error') "
+                    "ORDER BY t.rowid DESC LIMIT ?",
+                    (owner, limit),
+                ).fetchall()
+        turns: list[dict] = []
+        for tid, raw_doc in reversed(rows):
+            try:
+                doc = json.loads(raw_doc)
+                if isinstance(doc, dict):
+                    doc.setdefault("id", tid)
+                    turns.append(doc)
+            except (TypeError, json.JSONDecodeError):
+                continue
+        return turns
+
+    def emotion_timeline_snapshot(
+        self,
+        *,
+        owner_code: str | None = None,
+        chat_id: str | None = None,
+        limit: int = 24,
+    ) -> dict:
+        """Build an owner-isolated, secret-free emotion timeline snapshot for Brain Deck."""
+        owner = self.normalize_owner(owner_code)
+        lim = max(1, min(60, int(limit or 24)))
+        target_chat = str(chat_id or "").strip() or None
+        if target_chat:
+            self.require_chat_owner(target_chat, owner)
+        turns = self._load_owner_emotion_turns(owner, chat_id=target_chat, limit=lim)
+        return {
+            "owner_code": owner,
+            "chat_id": target_chat or "",
+            **build_emotion_timeline(turns, limit=lim),
+        }
+
+    def _affective_streak_hint(self, chat_id: str | None = None, owner_code: str | None = None) -> str:
+        """Return a lightweight adaptive empathy coaching hint when trailing stress_streak >= 2."""
+        try:
+            owner = self.normalize_owner(owner_code)
+            target_chat = str(chat_id or "").strip() or None
+            turns = self._load_owner_emotion_turns(owner, chat_id=target_chat, limit=6)
+            return adaptive_affect_prompt_hint(turns)
+        except Exception:
+            return ""
+
     async def ask_scheduled_prompt(
         self,
         prompt_text: str,
@@ -494,6 +554,13 @@ class _MossCognitiveMixin:
             import assistant_brain as _ab
 
             holo_fn = _ab.answer
+        affect_hint = self._affective_streak_hint(None, owner)
+        sched_instructions = (
+            "（当前为后台定时 AI 推演任务，仅允许使用只读信息工具并直接给出简洁行动结论；"
+            "若为条件巡检且一切正常无需提醒，请仅回复 NO_ALERT。）"
+        )
+        if affect_hint:
+            sched_instructions = f"{sched_instructions}\n{affect_hint}"
         prev_obs = before_model_request.set(None)
         try:
             b_tok = ACTIVE_MCP_BROKER.set(self.mcp_broker)
@@ -504,7 +571,7 @@ class _MossCognitiveMixin:
                     turn,
                     token,
                     history=[],
-                    instructions="（当前为后台定时 AI 推演任务，仅允许使用只读信息工具并直接给出简洁行动结论；若为条件巡检且一切正常无需提醒，请仅回复 NO_ALERT。）",
+                    instructions=sched_instructions,
                     allowed_tools=eff_tools,
                 )
             finally:
@@ -518,6 +585,8 @@ class _MossCognitiveMixin:
             }
         finally:
             before_model_request.reset(prev_obs)
+            if hasattr(self, "_clear_thinking_stage"):
+                self._clear_thinking_stage(tid)
             self._ephemeral_turns.pop(tid, None)
 
     def _schedule_webpush(self, alert: dict):

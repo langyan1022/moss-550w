@@ -2,20 +2,16 @@ import asyncio
 import base64
 from collections import OrderedDict
 from contextlib import nullcontext, suppress
-import hashlib
 import inspect
-from io import BytesIO
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
 import threading
 from time import perf_counter
 from uuid import uuid4
-import wave
 
 import win32job
 
@@ -25,22 +21,27 @@ from voice import pronunciation as _pronunciation
 from voice.pronunciation import apply_pronunciations, inspect_pronunciations
 from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
 from voice_backends import SpeechBackendRegistry
+from voice_cache_utils import (
+    ANNOUNCEMENT_CACHE_LIMIT,
+    RECORDED_LINES,
+    STATUS_REPLY,
+    STATUS_REPLY_CACHE_LIMIT,
+    STATUS_VOICE_FILES,
+    announcement_cache_path,
+    atomic_write_and_prune,
+    compute_files_stamp,
+    is_status_reply_text,
+    is_valid_wav_bytes,
+    is_valid_wav_header,
+    record_worker_timings,
+    resolve_status_cache_path,
+    status_voice_files,
+)
 
 SPEECH_RATES = {"reply": 1.15, "media": 1.18, "confirm": 1.10, "notice": 1.08,
                 "warm": 1.05, "verse": 0.90, "verse-warm": 0.90}
 SPEECH_STEPS = 12
 LINE_CACHE_LIMIT = 36
-STATUS_REPLY_CACHE_LIMIT = 32
-STATUS_VOICE_FILES = ("reference.wav", "pronunciation.py", "pronunciations.json", "spoken_numbers.py",
-                      "managed_worker.py", "clone_omnivoice.py", "omni_room.py", "weight_snapshot.py",
-                      "gpu-weight-registration.json", "stock_voice_prompt.py",
-                      "reference-seeds/registration.json", "reference-seeds/neutral-cpu.pt")
-_DIGIT = r"[一二三四五六七八九]"
-_LEVEL = rf"百分之(?:零|一百|{_DIGIT}?十{_DIGIT}?|{_DIGIT})"
-_SUPPLY = r"(?:已接电(?:，正在充电)?|未接电|使用电池)"
-_BATTERY = rf"电量 ?{_LEVEL}(?:，{_SUPPLY}|（{_SUPPLY}）)。"
-_VOLUME = rf"系统音量(?:为 ?)?{_LEVEL}(?:，(?:当前)?[已未]静音)?。"
-STATUS_REPLY = re.compile(rf"(?:{_BATTERY}(?:\n?{_VOLUME})?|{_VOLUME}(?:\n?{_BATTERY})?)")
 MIC_WARM_SECONDS = 25
 MIC_ACTIVITY_MIN_AVAILABLE = 12 * GIB
 MIC_CUDA_MIN_FREE_MIB = 3800
@@ -52,26 +53,6 @@ IMPORT_PREPARE_SECONDS = 12
 STANDBY_MEMORY_CHECK_SECONDS = 5
 STANDBY_MIN_AVAILABLE = 8 * GIB
 STANDBY_IMPORT_RESERVE = 3 * GIB
-RECORDED_LINES = {
-    ("warm", "我在。"): "here.wav",
-    ("reply", "你好。"): "hello.wav",
-    ("reply", "早上好。"): "good-morning.wav",
-    ("reply", "早安。"): "morning-peace.wav",
-    ("reply", "中午好。"): "good-noon.wav",
-    ("reply", "下午好。"): "good-afternoon.wav",
-    ("reply", "晚上好。"): "good-evening.wav",
-    ("reply", "晚安。"): "good-night.wav",
-    ("reply", "不客气。"): "welcome.wav",
-    ("reply", "好，先到这里。"): "done.wav",
-    ("reply", "[sigh]"): "sigh.wav",
-    ("reply", "[laughter]"): "laughter.wav",
-    ("confirm", "草稿准备好了，现在保存吗？"): "confirm-draft.wav",
-    ("reply", "已保存。"): "saved-draft.wav",
-    ("notice", "这次没能完成。详情在对话里。"): "action-incomplete.wav",
-    ("reply", "文件已归类，位置在对话里。"): "file-organized.wav",
-    ("reply", "便签在对话里。"): "note-shown.wav",
-    ("reply", "好的。"): "acknowledge.wav",
-}
 
 class SpeechInputError(ValueError):
     pass
@@ -149,37 +130,36 @@ class MossSpeech:
             if not self.closing:
                 self._release_after(IMPORT_PREPARE_SECONDS)
 
-    async def prepare_microphone(self, key, *, eligible, prime=True):
-        if self.backends.active in ("streaming_local", "cloud_tts"):
-            return False
-        if self.session_warm_ready and eligible():
-            return True
-        if (self._mic_task and not self._mic_task.done()):
-            if self._mic_key == key and not self.closing and eligible():
-                try:
-                    return await asyncio.shield(self._mic_task)
-                except asyncio.CancelledError:
-                    if not self._mic_task or not self._mic_task.cancelled():
-                        raise
-            return False
-        if (self.closing or self.lock.locked() or self._used_worker or self._mic_key
-                or self._session_key or key in self._closed_mics or not eligible()):
-            return False
-        memory = memory_sample()
-        minimum = 8 * GIB if prime else MIC_ACTIVITY_MIN_AVAILABLE
-        if min(memory.available, memory.available_pagefile) < minimum:
-            return False
-        self._mic_key = key
-        loop = asyncio.get_running_loop()
-        self._mic_timer = loop.call_later(
-            MIC_WARM_SECONDS, lambda: self._spawn_bg(self.release_microphone(key)))
-        task = self._mic_task = loop.create_task(self._load_for_microphone(key, eligible, prime))
+    @staticmethod
+    async def _await_shield(task: asyncio.Task) -> bool:
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
             if not task.cancelled():
                 raise
             return False
+
+    async def prepare_microphone(self, key, *, eligible, prime=True):
+        if self.backends.active in ("streaming_local", "cloud_tts"):
+            return False
+        if self.session_warm_ready and eligible():
+            return True
+        if self._mic_task and not self._mic_task.done():
+            if self._mic_key == key and not self.closing and eligible():
+                return await self._await_shield(self._mic_task)
+            return False
+        if (self.closing or self.lock.locked() or self._used_worker or self._mic_key
+                or self._session_key or key in self._closed_mics or not eligible()):
+            return False
+        memory = memory_sample()
+        if min(memory.available, memory.available_pagefile) < (8 * GIB if prime else MIC_ACTIVITY_MIN_AVAILABLE):
+            return False
+        self._mic_key = key
+        loop = asyncio.get_running_loop()
+        self._mic_timer = loop.call_later(
+            MIC_WARM_SECONDS, lambda: self._spawn_bg(self.release_microphone(key)))
+        task = self._mic_task = loop.create_task(self._load_for_microphone(key, eligible, prime))
+        return await self._await_shield(task)
 
     async def _load_for_microphone(self, key, eligible, prime):
         async with self.lock:
@@ -219,9 +199,15 @@ class MossSpeech:
                         await self._stop()
             return ready
 
+    @staticmethod
+    def _mark_closed(store: OrderedDict, key) -> None:
+        store[key] = None
+        store.move_to_end(key)
+        if len(store) > 32:
+            store.popitem(last=False)
+
     def _forget_microphone(self):
-        self._mic_key = None
-        self._mic_cancel = None
+        self._mic_key = self._mic_cancel = None
         if self._mic_timer:
             self._mic_timer.cancel()
             self._mic_timer = None
@@ -230,11 +216,7 @@ class MossSpeech:
         key = self._mic_key if key is None else key
         if key is None:
             return
-        # A page can close while its start request is still arriving on another connection.
-        self._closed_mics[key] = None
-        self._closed_mics.move_to_end(key)
-        if len(self._closed_mics) > 32:
-            self._closed_mics.popitem(last=False)
+        self._mark_closed(self._closed_mics, key)
         if key != self._mic_key:
             return
         self._forget_microphone()
@@ -247,8 +229,7 @@ class MossSpeech:
                 await self._stop()
 
     def _forget_session(self):
-        self._session_key = None
-        self._session_eligible = None
+        self._session_key = self._session_eligible = None
         self._session_warm_ready = False
 
     async def prepare_session(self, key, *, eligible, ttl_seconds=SESSION_WARM_SECONDS, prime=True):
@@ -271,32 +252,17 @@ class MossSpeech:
             self._watch_session(asyncio.get_running_loop().time() + ttl_seconds)
             return True
         if self._session_task and not self._session_task.done():
-            if self._session_key == key:
-                try:
-                    return await asyncio.shield(self._session_task)
-                except asyncio.CancelledError:
-                    if not self._session_task or not self._session_task.cancelled():
-                        raise
-            return False
-        if (self.lock.locked() or self._mic_key
-                or (self._session_key is not None and self._session_key != key)):
+            return await self._await_shield(self._session_task) if self._session_key == key else False
+        if self.lock.locked() or self._mic_key or (self._session_key is not None and self._session_key != key):
             return False
         memory = memory_sample()
         if min(memory.available, memory.available_pagefile) < SESSION_MIN_AVAILABLE:
             return False
-        self._session_key = key
-        self._session_eligible = eligible
-        self._session_ttl = ttl_seconds
+        self._session_key, self._session_eligible, self._session_ttl = key, eligible, ttl_seconds
         self._session_warm_ready = False
-        loop = asyncio.get_running_loop()
-        task = self._session_task = loop.create_task(
+        task = self._session_task = asyncio.get_running_loop().create_task(
             self._load_for_session(key, eligible, ttl_seconds, prime))
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            if not task.cancelled():
-                raise
-            return False
+        return await self._await_shield(task)
 
     async def _load_for_session(self, key, eligible, ttl_seconds, prime):
         async with self.lock:
@@ -340,10 +306,7 @@ class MossSpeech:
     async def release_session(self, key=None, *, force_stop=False):
         target = self._session_key if key is None else key
         if target is not None:
-            self._closed_sessions[target] = None
-            self._closed_sessions.move_to_end(target)
-            if len(self._closed_sessions) > 32:
-                self._closed_sessions.popitem(last=False)
+            self._mark_closed(self._closed_sessions, target)
             if target != self._session_key and not force_stop:
                 return
             if target == self._session_key:
@@ -457,62 +420,34 @@ class MossSpeech:
             raise ConnectionAbortedError()
 
     def _announcement_path(self, text, room_amount=100):
-        models = self.studio / "models/models--k2-fsa--OmniVoice/refs/main"
-        room_version = f"steps{SPEECH_STEPS}-room1" if room_amount == 100 else f"steps{SPEECH_STEPS}-room-percent{room_amount}"
-        version = [models.read_text(encoding="utf-8").strip(), text, room_version, str(SPEECH_RATES["media"])]
-        for name in ("clone_omnivoice.py", "reference.wav", "pronunciations.json", "omni_room.py"):
-            path = _pronunciation.LEXICON if name == "pronunciations.json" else self.root / name
-            version.append(str(path.stat().st_mtime_ns))
-        digest = hashlib.sha256("\0".join(version).encode("utf-8")).hexdigest()
-        return self.announcements / (digest + ".wav")
+        return announcement_cache_path(
+            self.announcements,
+            ref_file=self.studio / "models/models--k2-fsa--OmniVoice/refs/main",
+            root=self.root, lexicon_path=_pronunciation.LEXICON,
+            text=text, room_amount=room_amount, steps=SPEECH_STEPS, media_rate=SPEECH_RATES["media"],
+        )
 
     def _status_voice_stamp(self):
-        files = (self.studio / "models/models--k2-fsa--OmniVoice/refs/main",
-                 *(_pronunciation.LEXICON if name == "pronunciations.json" else self.root / name
-                   for name in STATUS_VOICE_FILES))
-        if registration := os.environ.get("MOSS_OMNIVOICE_REGISTRATION"):
-            files += (Path(registration),)
-        neutral_cuda = self.root / "reference-seeds/neutral-cuda.pt"
-        if neutral_cuda.is_file():
-            files += (neutral_cuda,)
-        try:
-            return tuple((path, info.st_size, info.st_mtime_ns) for path in files for info in (path.stat(),))
-        except OSError:
-            return None
+        return compute_files_stamp(status_voice_files(
+            self.studio, self.root, _pronunciation.LEXICON,
+            registration_env=os.environ.get("MOSS_OMNIVOICE_REGISTRATION"),
+        ))
 
     def _status_cache_path(self, key):
-        category, text, room_amount = key[:3]
-        if (len(key) > 3 and key[3]) or category != "reply" or not STATUS_REPLY.fullmatch(text):
-            return None, None
-        stamp = self._status_voice_stamp()
-        if stamp is None:
-            return None, None
-        if not self._status_fingerprint or self._status_fingerprint[0] != stamp:
-            fingerprint = hashlib.sha256()
-            try:
-                for path, _, _ in stamp:
-                    fingerprint.update(hashlib.sha256(path.read_bytes()).digest())
-            except OSError:
-                return None, None
-            if self._status_voice_stamp() != stamp:
-                return None, None
-            self._status_fingerprint = stamp, fingerprint.hexdigest()
-        material = ("status-reply-v1", self._status_fingerprint[1], category, text, str(room_amount),
-                    str(SPEECH_STEPS), str(SPEECH_RATES[category]),
-                    os.environ.get("MOSS_OMNIVOICE_REGISTERED_REFERENCE", "1"))
-        digest = hashlib.sha256("\0".join(material).encode("utf-8")).hexdigest()
-        return self.status_replies / (digest + ".wav"), stamp
+        rate = SPEECH_RATES.get(key[0], SPEECH_RATES["reply"]) if key else SPEECH_RATES["reply"]
+        path, stamp, fp_cache = resolve_status_cache_path(
+            self.status_replies, key,
+            get_stamp=self._status_voice_stamp,
+            cached_fingerprint=self._status_fingerprint,
+            steps=SPEECH_STEPS, rate=rate,
+            registered_ref=os.environ.get("MOSS_OMNIVOICE_REGISTERED_REFERENCE", "1"),
+        )
+        self._status_fingerprint = fp_cache
+        return path, stamp
 
     @staticmethod
     def _valid_status_wave(data):
-        if len(data) <= 44 or len(data) != int.from_bytes(data[4:8], "little") + 8:
-            return False
-        try:
-            with wave.open(BytesIO(data), "rb") as audio:
-                frames = audio.getnframes()
-                return frames > 0 and len(audio.readframes(frames)) == frames * audio.getnchannels() * audio.getsampwidth()
-        except (EOFError, wave.Error):
-            return False
+        return is_valid_wav_bytes(data)
 
     def _prepare_spoken_input(self, text, category):
         if not isinstance(category, str) or category not in SPEECH_RATES:
@@ -520,11 +455,9 @@ class MossSpeech:
         if not isinstance(text, str) or not text.strip() or len(text) > 220:
             raise SpeechInputError("每次播报需要 1 至 220 个字符")
         cleaned = text.strip()
-        # Preserve the recorded clips, status cache keys and the number normalizer's
-        # complete spans. Explicit user and contextual readings still take priority.
         if (category, cleaned) in RECORDED_LINES or (
                 category == "reply" and cleaned.startswith(("电量", "系统音量"))
-                and STATUS_REPLY.fullmatch(spoken_numbers(cleaned))):
+                and is_status_reply_text(spoken_numbers(cleaned))):
             protected = [(0, len(cleaned))]
         else:
             protected = [m.span() for m in NUMBER_TOKENS.finditer(cleaned)] if category != "media" else ()
@@ -589,32 +522,20 @@ class MossSpeech:
         category, text, room_amount = key[:3]
         status_path, voice_stamp = self._status_cache_path(key)
         if category == "media" and not (len(key) > 3 and key[3]):
-            path = self._announcement_path(text, room_amount)
-            self.announcements.mkdir(exist_ok=True)
-            staging = path.with_suffix(".partial")
-            staging.write_bytes(data)
-            staging.replace(path)
-            saved = sorted(self.announcements.glob("*.wav"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
-            for old in saved[48:]:
-                old.unlink(missing_ok=True)
+            atomic_write_and_prune(
+                self.announcements, self._announcement_path(text, room_amount),
+                data, max_files=ANNOUNCEMENT_CACHE_LIMIT,
+            )
         if status_path:
             # A running engine with an older voice snapshot cannot create entries for a newer one.
-            if self.worker is not None and self._status_worker_stamp != voice_stamp:
+            if (self.worker is not None and self._status_worker_stamp != voice_stamp) or not is_valid_wav_bytes(data):
                 return
-            if not self._valid_status_wave(data):
-                return
-        if status_path and persist_status:
-            with suppress(OSError):
-                self.status_replies.mkdir(exist_ok=True)
-                staging = self.status_replies / (uuid4().hex + ".partial")
-                try:
-                    staging.write_bytes(data)
-                    staging.replace(status_path)
-                finally:
-                    staging.unlink(missing_ok=True)
-                saved = sorted(self.status_replies.glob("*.wav"), key=lambda p:p.stat().st_mtime_ns, reverse=True)
-                for old in saved[STATUS_REPLY_CACHE_LIMIT:]:
-                    old.unlink(missing_ok=True)
+            if persist_status:
+                with suppress(OSError):
+                    atomic_write_and_prune(
+                        self.status_replies, status_path, data,
+                        max_files=STATUS_REPLY_CACHE_LIMIT, unique_staging=True,
+                    )
         self._remember(status_path if status_path else key, data)
 
     def _remember(self, key, data):
@@ -624,40 +545,56 @@ class MossSpeech:
             while len(self.lines) > LINE_CACHE_LIMIT:
                 self.lines.popitem(last=False)
 
+    async def _render_external_segments(self, target_backend, segments, category, prosody, room_amount, disconnected):
+        if type(room_amount) is not int or not 0 <= room_amount <= 150:
+            raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
+        if self.closing or disconnected():
+            raise ConnectionAbortedError()
+        await self.backends.ensure_gpu_exclusive(target_backend)
+        style = prosody["streaming_style"] or None
+        emo_kw = {"emotion": prosody["emotion_id"], "style": style} if prosody["emotion_id"] else {}
+        waves = []
+        for segment in segments:
+            if self.closing or disconnected():
+                raise ConnectionAbortedError()
+            if target_backend == "streaming_local":
+                wav_bytes = await self.backends.synthesize_streaming_local(
+                    segment, category=category, speed=prosody["speed"], **emo_kw,
+                )
+            else:
+                wav_bytes = await self.backends.synthesize_cloud_tts(segment, category=category, **emo_kw)
+            waves.append(wav_bytes)
+        self._last_rendered_backend = target_backend
+        return waves
+
+    async def _ensure_omnivoice_gpu(self):
+        if self.backends.resident_gpu_backend not in (None, "omnivoice"):
+            await self.backends.ensure_gpu_exclusive("omnivoice")
+        else:
+            self.backends.mark_gpu_resident("omnivoice")
+
     async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100, emotion: str | None = None):
         started = perf_counter()
         cleaned, _ = self._prepare_spoken_input(text, category)
         prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
         target_backend = self.backends.resolve_backend_for(cleaned, category)
         if target_backend in ("streaming_local", "cloud_tts"):
-            if type(room_amount) is not int or not 0 <= room_amount <= 150:
-                raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
-            if self.closing or disconnected():
-                raise ConnectionAbortedError()
             if cached_only:
+                if type(room_amount) is not int or not 0 <= room_amount <= 150:
+                    raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
+                if self.closing or disconnected():
+                    raise ConnectionAbortedError()
                 return None
-            await self.backends.ensure_gpu_exclusive(target_backend)
-            style = prosody["streaming_style"] or None
-            emo_kw = {"emotion": prosody["emotion_id"], "style": style} if prosody["emotion_id"] else {}
-            if target_backend == "streaming_local":
-                wav_bytes = await self.backends.synthesize_streaming_local(
-                    cleaned, category=category, speed=prosody["speed"], **emo_kw,
-                )
-            else:
-                wav_bytes = await self.backends.synthesize_cloud_tts(
-                    cleaned, category=category, **emo_kw,
-                )
-            self._last_rendered_backend = target_backend
+            waves = await self._render_external_segments(target_backend, (cleaned,), category, prosody, room_amount, disconnected)
             if timings is not None:
                 timings["tts"] = (perf_counter() - started) * 1000
-            return wav_bytes
+            return waves[0]
 
-        if self.backends.resident_gpu_backend not in (None, "omnivoice"):
-            await self.backends.ensure_gpu_exclusive("omnivoice")
-        else:
-            self.backends.mark_gpu_resident("omnivoice")
-        data, mode = await self._render_many([self._spoken(text, category)], category, disconnected, cached_only, timings,
-                                             room_amount=room_amount, emotion=prosody["emotion_id"])
+        await self._ensure_omnivoice_gpu()
+        data, mode = await self._render_many(
+            [self._spoken(text, category)], category, disconnected, cached_only, timings,
+            room_amount=room_amount, emotion=prosody["emotion_id"],
+        )
         self._last_rendered_backend = "omnivoice"
         if timings is not None:
             elapsed = (perf_counter() - started) * 1000
@@ -673,39 +610,19 @@ class MossSpeech:
                 or any(not isinstance(t, str) or not t.strip() or len(t) > 160 for t in texts)
                 or sum(map(len, texts)) > 240):
             raise SpeechInputError("需要两个非空文本段，每段最多 160 个字符，合计最多 240 个字符")
-        joined = "".join(t.strip() for t in texts)
         prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
-        target_backend = self.backends.resolve_backend_for(joined, category)
+        target_backend = self.backends.resolve_backend_for("".join(t.strip() for t in texts), category)
         if target_backend in ("streaming_local", "cloud_tts"):
-            if type(room_amount) is not int or not 0 <= room_amount <= 150:
-                raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
-            if self.closing or disconnected():
-                raise ConnectionAbortedError()
-            await self.backends.ensure_gpu_exclusive(target_backend)
-            style = prosody["streaming_style"] or None
-            emo_kw = {"emotion": prosody["emotion_id"], "style": style} if prosody["emotion_id"] else {}
-            waves = []
-            for segment in texts:
-                if self.closing or disconnected():
-                    raise ConnectionAbortedError()
-                if target_backend == "streaming_local":
-                    wav_bytes = await self.backends.synthesize_streaming_local(
-                        segment.strip(), category=category, speed=prosody["speed"], **emo_kw,
-                    )
-                else:
-                    wav_bytes = await self.backends.synthesize_cloud_tts(
-                        segment.strip(), category=category, **emo_kw,
-                    )
-                waves.append(wav_bytes)
-            self._last_rendered_backend = target_backend
+            waves = await self._render_external_segments(
+                target_backend, [s.strip() for s in texts], category, prosody, room_amount, disconnected,
+            )
             return waves, target_backend
 
-        if self.backends.resident_gpu_backend not in (None, "omnivoice"):
-            await self.backends.ensure_gpu_exclusive("omnivoice")
-        else:
-            self.backends.mark_gpu_resident("omnivoice")
-        result = await self._render_many([self._spoken(t, category) for t in texts], category, disconnected, False,
-                                         room_amount=room_amount, emotion=prosody["emotion_id"])
+        await self._ensure_omnivoice_gpu()
+        result = await self._render_many(
+            [self._spoken(t, category) for t in texts], category, disconnected, False,
+            room_amount=room_amount, emotion=prosody["emotion_id"],
+        )
         self._last_rendered_backend = "omnivoice"
         return result
 
@@ -751,29 +668,9 @@ class MossSpeech:
                 await self._start()
                 if timings is not None and spawning:
                     timings["spawn"] = (perf_counter() - started) * 1000
-                supports_cancel_kw = False
-                accepts_5_or_kwargs = False
-                try:
-                    reply_sig = inspect.signature(self._worker_reply)
-                    params = list(reply_sig.parameters.values())
-                    supports_cancel_kw = (
-                        "cancel_event" in reply_sig.parameters
-                        or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
-                    )
-                    accepts_5_or_kwargs = (
-                        supports_cancel_kw
-                        or len(params) >= 5
-                        or any(p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) for p in params)
-                    )
-                except (TypeError, ValueError):
-                    supports_cancel_kw = False
-                    accepts_5_or_kwargs = False
+                supports_cancel_kw, accepts_5_or_kwargs = self._worker_reply_caps()
                 use_memory = (type(self) is MossSpeech) and accepts_5_or_kwargs
-                folder_ctx = (
-                    nullcontext(None)
-                    if use_memory
-                    else tempfile.TemporaryDirectory(prefix="moss-agent-speech-")
-                )
+                folder_ctx = nullcontext(None) if use_memory else tempfile.TemporaryDirectory(prefix="moss-agent-speech-")
                 cancel = Path(tempfile.gettempdir()) / f"moss-speech-cancel-{uuid4().hex}.flag"
                 with folder_ctx as folder:
                     paths = [] if folder is None else [Path(folder) / f"{i}.wav" for i in range(len(missing))]
@@ -787,22 +684,15 @@ class MossSpeech:
                            "flow_smooth": category not in ("verse", "verse-warm"),
                            **({"emotion": emo_id} if emo_id else {})}
                     if use_memory:
-                        req["memory_transport"] = True
-                        req["lines_text"] = [key[1] for key in missing]
+                        req.update(memory_transport=True, lines_text=[key[1] for key in missing])
                     elif len(missing) == 1:
                         req.update(text=missing[0][1], output=str(paths[0]))
                     else:
                         req["lines"] = [[key[1], str(path)] for key, path in zip(missing, paths)]
                     started = perf_counter()
                     try:
-                        if supports_cancel_kw:
-                            reply = await self._worker_reply(
-                                req, cancel, disconnected, timeout=150 * len(missing), cancel_event=cancel_event,
-                            )
-                        else:
-                            reply = await self._worker_reply(
-                                req, cancel, disconnected, timeout=150 * len(missing),
-                            )
+                        extra_kw = {"cancel_event": cancel_event} if supports_cancel_kw else {}
+                        reply = await self._worker_reply(req, cancel, disconnected, timeout=150 * len(missing), **extra_kw)
                     finally:
                         if self._active_cancel_event is cancel_event:
                             self._active_cancel_event = None
@@ -814,21 +704,7 @@ class MossSpeech:
                     if reply["code"] != 0:
                         raise RuntimeError("本机 MOSS 音色合成失败，请重新播放")
                     if timings is not None:
-                        info = reply["info"]
-                        timings["worker"] = (perf_counter() - started) * 1000
-                        # imports 是该进程历史导入时间。预导入的部分可能早于当前请求。
-                        for source, name in (("imports_s", "imports"), ("load_seconds", "load"),
-                                             ("generation_seconds", "generate")):
-                            timings[name] = info[source] * 1000
-                        timings["mix"] = info.get("room_s", 0) * 1000
-                        for source, name in (("room_import_s", "room_import"), ("room_wait_s", "room_wait")):
-                            if source in info:
-                                timings[name] = info[source] * 1000
-                        for source, name in (("load_checkpoint_and_codec_s", "checkpoint"),
-                                             ("place_generator_s", "place_model"), ("reference_prompt_s", "reference"),
-                                             ("place_decoder_s", "place_codec")):
-                            if source in info["load_durations_s"]:
-                                timings[name] = info["load_durations_s"][source] * 1000
+                        record_worker_timings(timings, reply["info"], (perf_counter() - started) * 1000)
                     if isinstance(reply.get("audios_b64"), list):
                         try:
                             output = [base64.b64decode(item, validate=True) for item in reply["audios_b64"]]
@@ -836,7 +712,7 @@ class MossSpeech:
                             raise RuntimeError("MOSS 语音进程返回的内存音频编码无效") from exc
                     else:
                         output = await asyncio.to_thread(lambda: [path.read_bytes() for path in paths])
-                    if len(output) != len(missing) or any(len(data) < 45 or data[:4] != b"RIFF" or data[8:12] != b"WAVE" for data in output):
+                    if len(output) != len(missing) or any(not is_valid_wav_header(data) for data in output):
                         raise RuntimeError("MOSS 语音进程没有输出有效音频")
                     persist_ok = reply["info"].get("fallback") is None
                     for key, data in zip(missing, output):
@@ -854,6 +730,18 @@ class MossSpeech:
                         self._watch_session(asyncio.get_running_loop().time() + max(self.idle_seconds, self._session_ttl))
                     else:
                         self._release_after(self.idle_seconds, standby=generated)
+
+    def _worker_reply_caps(self):
+        try:
+            sig = inspect.signature(self._worker_reply)
+            params = list(sig.parameters.values())
+            kw_ok = "cancel_event" in sig.parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+            mem_ok = kw_ok or len(params) >= 5 or any(
+                p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) for p in params
+            )
+            return kw_ok, mem_ok
+        except (TypeError, ValueError):
+            return False, False
 
     async def _worker_reply(self, req, cancel, disconnected, timeout, cancel_event: asyncio.Event | None = None):
         try:
@@ -873,12 +761,10 @@ class MossSpeech:
                                 await asyncio.to_thread(cancel.touch)
                     line = reading.result()
                 finally:
-                    if cancel_wait is not None and not cancel_wait.done():
-                        cancel_wait.cancel()
-                        await asyncio.gather(cancel_wait, return_exceptions=True)
-                    if not reading.done():
-                        reading.cancel()
-                        await asyncio.gather(reading, return_exceptions=True)
+                    for pending in (cancel_wait, reading):
+                        if pending is not None and not pending.done():
+                            pending.cancel()
+                            await asyncio.gather(pending, return_exceptions=True)
             if self.closing:
                 raise ConnectionAbortedError()
             if not line:
@@ -899,9 +785,7 @@ class MossSpeech:
 
     async def _stop(self):
         worker, self.worker = self.worker, None
-        self._batch_capable = False
-        self._used_worker = False
-        self._session_warm_ready = False
+        self._batch_capable = self._used_worker = self._session_warm_ready = False
         group, self.worker_group = self.worker_group, None
         try:
             if worker and worker.returncode is None:
@@ -930,8 +814,7 @@ class MossSpeech:
             if group:
                 group.Close()
 
-    async def unload_for_backend_switch(self):
-        """Release OmniVoice worker & warmups without closing MossSpeech so another GPU TTS backend can run."""
+    async def _cancel_warmups(self, *, include_bg=False):
         if self._active_cancel_event is not None:
             self._active_cancel_event.set()
         self._cancel_release()
@@ -940,11 +823,16 @@ class MossSpeech:
         if self._session_cancel:
             with suppress(OSError):
                 await asyncio.to_thread(self._session_cancel.touch)
-        for pending in (self._mic_task, self._session_task):
+        tasks = (self._mic_task, self._session_task, *(list(self._bg_tasks) if include_bg else ()))
+        for pending in tasks:
             if pending and not pending.done():
                 pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
         self._mic_task = self._session_task = None
+
+    async def unload_for_backend_switch(self):
+        """Release OmniVoice worker & warmups without closing MossSpeech so another GPU TTS backend can run."""
+        await self._cancel_warmups(include_bg=False)
         await self.idle()
 
     async def idle(self):
@@ -953,19 +841,7 @@ class MossSpeech:
 
     async def close(self):
         self.closing = True
-        if self._active_cancel_event is not None:
-            self._active_cancel_event.set()
-        self._cancel_release()
-        self._forget_microphone()
-        self._forget_session()
-        if self._session_cancel:
-            with suppress(OSError):
-                await asyncio.to_thread(self._session_cancel.touch)
-        for pending in (self._mic_task, self._session_task, *list(self._bg_tasks)):
-            if pending and not pending.done():
-                pending.cancel()
-                await asyncio.gather(pending, return_exceptions=True)
-        self._mic_task = self._session_task = None
+        await self._cancel_warmups(include_bg=True)
         # 先结束属于本服务的推理作业，正在等待回复的 HTTP 请求才会释放锁。
         if self.worker_group:
             self.worker_group.Close()

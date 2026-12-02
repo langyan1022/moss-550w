@@ -2101,3 +2101,64 @@ body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region] {
 body[data-desktop-shell="tauri"] .moss-strip[data-tauri-drag-region]:active {
   cursor: grabbing;
 }
+
+/* ── 11. v9.7 Brain Emotion Arc Canvas & 3D Stage Family Resonance Accents ── */
+.moss-emotion-arc {
+  display: grid;
+  gap: var(--fui-space-1);
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-emotion-arc__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--fui-space-2);
+}
+.moss-emotion-arc__canvas {
+  display: block;
+  width: 100%;
+  height: 84px;
+  border: 1px solid var(--fui-line-1);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+  cursor: pointer;
+}
+.moss-emotion-arc__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fui-space-2);
+  font-size: var(--fui-num-sm);
+  color: var(--fui-text-dim);
+  min-width: 0;
+}
+.moss-stage[data-emotion-family="core"] .fui-stage__plate,
+.fui-stage__plate[data-emotion-family="core"] {
+  border-top: 1px solid var(--fui-data);
+  border-color: var(--fui-data);
+}
+.moss-stage[data-emotion-family="warmth"] .fui-stage__plate,
+.fui-stage__plate[data-emotion-family="warmth"] {
+  border-top: 1px solid var(--fui-warn);
+  border-color: var(--fui-warn);
+}
+.moss-stage[data-emotion-family="joy"] .fui-stage__plate,
+.fui-stage__plate[data-emotion-family="joy"] {
+  border-top: 1px solid var(--fui-ok);
+  border-color: var(--fui-ok);
+}
+.moss-stage[data-emotion-family="wonder"] .fui-stage__plate,
+.fui-stage__plate[data-emotion-family="wonder"] {
+  border-top: 1px solid var(--fui-tint-1);
+  border-color: var(--fui-tint-1);
+}
+.moss-stage[data-emotion-family="gravity"] .fui-stage__plate,
+.fui-stage__plate[data-emotion-family="gravity"] {
+  border-top: 1px solid var(--fui-crit);
+  border-color: var(--fui-crit);
+}

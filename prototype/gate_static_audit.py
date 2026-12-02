@@ -41,7 +41,9 @@ LEAF_NO_BRAIN_MODULES = (
     "turn_suggestions.py",
     "tactical_modes.py",
     "voice_backends.py",
+    "voice_cache_utils.py",
     "emotion_tags.py",
+    "emotion_timeline.py",
 )
 
 FILE_LINE_LIMITS = {
@@ -51,9 +53,11 @@ FILE_LINE_LIMITS = {
     "brain/handlers.py": 500,
     "brain/engine.py": 850,
     "brain_iot_routes.py": 580,
-    "voice_output.py": 980,
+    "voice_output.py": 900,
+    "voice_cache_utils.py": 240,
     "voice_backends.py": 920,
     "emotion_tags.py": 520,
+    "emotion_timeline.py": 380,
     "proactive_pulse.py": 920,
     "soul_memory.py": 850,
     "media_chat.py": 1150,
@@ -63,6 +67,7 @@ FILE_LINE_LIMITS = {
     "release_gate.py": 1000,
     "fui/public/js/app.js": 1050,
     "fui/public/js/brain-deck.js": 880,
+    "fui/public/js/console-settings.js": 750,
     "fui/public/js/dialogue.js": 880,
     "fui/public/js/hud-popups.js": 1100,
     "fui/public/js/mobile.js": 1150,
