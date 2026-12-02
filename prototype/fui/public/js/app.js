@@ -255,6 +255,11 @@ const cmdkPalette = createCmdkPaletteController({
     window.dispatchEvent(new CustomEvent('moss-open-brain', { detail: { tab: 'rsi' } }));
     setTimeout(() => document.getElementById('brain-emotion-arc')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
   },
+  onOpenDiagnostics: () => {
+    if (document.body.dataset.authRole === 'C') { modals.open('settings', { tab: 'audio' }); return; }
+    window.dispatchEvent(new CustomEvent('moss-open-brain', { detail: { tab: 'rsi' } }));
+    setTimeout(() => document.getElementById('brain-readiness-matrix')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+  },
   onAuditionEmotion: () => {
     modals.open('settings', { tab: 'audio' });
     setTimeout(() => {

@@ -14,6 +14,7 @@ import tempfile
 from aiohttp import web
 
 from cognitive_utils import is_sensitive_fs_path
+from system_readiness import build_system_readiness
 
 _NO_STORE = {"Cache-Control": "no-store"}
 _VISION_DEFAULT_PROMPT = (
@@ -236,6 +237,11 @@ def install_brain_cognition_routes(
     async def brain_overview(request):
         ident = request.get("moss_identity") or {}
         return _json(_brain_overview_payload(is_admin=ident.get("role", "CS") == "CS", owner_code=ident.get("code") or moss.DEFAULT_OWNER))
+
+    async def system_readiness(request):
+        ident = request.get("moss_identity") or {}
+        sp = getattr(moss, "speech", None) or request.app.get("moss_speech_service")
+        return _json(build_system_readiness(moss, speech=sp, is_admin=ident.get("role", "CS") == "CS"))
 
     async def brain_traces(request):
         owner = _owner(request)
@@ -475,7 +481,7 @@ def install_brain_cognition_routes(
         web.get("/api/sag", sag_status), web.post("/api/sag/ingest", sag_ingest),
         web.post("/api/sag/query", sag_query), web.post("/api/sag/invalidate", sag_invalidate),
         web.get("/api/brain/overview", brain_overview), web.get("/api/brain/traces", brain_traces),
-        web.get("/api/brain/emotions/timeline", brain_emotions_timeline),
+        web.get("/api/brain/emotions/timeline", brain_emotions_timeline), web.get("/api/system/readiness", system_readiness),
         web.post("/api/brain/consolidate", brain_consolidate),
         web.get("/api/soul", soul_snapshot), web.post("/api/soul/profile", soul_profile_upsert),
         web.delete(r"/api/soul/profile/{key:.+}", soul_profile_delete),

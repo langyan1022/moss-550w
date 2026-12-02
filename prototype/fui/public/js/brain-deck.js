@@ -9,6 +9,7 @@ import { createSoulMemoryView } from './brain/soul-memory-view.js';
 import { createTracePulseView } from './brain/trace-pulse-view.js';
 import { createNeuralVisualizer } from './brain/neural-visualizer.js';
 import { createEmotionArcView } from './brain/emotion-arc-view.js';
+import { createReadinessMatrixView } from './brain/readiness-matrix-view.js';
 export { renderGenerativeWidget } from './brain/gen-widget.js';
 
 /* ── Brain Control Deck Controller (#dlg-brain) + Proactive Toast ── */
@@ -237,6 +238,13 @@ export function createBrainDeckController({
     neuralViz.setVisible(isRsi);
     if (isRsi) emotionArcView.refreshI18n();
   };
+  const readinessView = createReadinessMatrixView({
+    containerEl: document.getElementById('brain-readiness-matrix'),
+    gridEl: document.getElementById('brain-readiness-grid'),
+    scoreEl: document.getElementById('brain-readiness-score'),
+    refreshBtn: document.getElementById('brain-readiness-refresh'),
+    onRefresh: () => refreshReadiness(),
+  });
 
   function setTab(name) {
     activeTab = name || 'rsi';
@@ -424,15 +432,32 @@ export function createBrainDeckController({
     }
   }
 
+  async function refreshReadiness() {
+    if (getMode?.() !== 'live') {
+      readinessView.render(null);
+      return null;
+    }
+    try {
+      const readiness = await apiJson('/api/system/readiness');
+      readinessView.render(readiness);
+      return readiness;
+    } catch {
+      readinessView.render(null);
+      return null;
+    }
+  }
+
   async function refresh() {
     if (getMode?.() !== 'live') return null;
     try {
-      const [data, timeline] = await Promise.all([
+      const [data, timeline, readiness] = await Promise.all([
         apiJson('/api/brain/overview'),
         apiJson('/api/brain/emotions/timeline').catch(() => null),
+        apiJson('/api/system/readiness').catch(() => null),
       ]);
       renderOverview(data);
       if (timeline) emotionArcView.render(timeline);
+      readinessView.render(readiness);
       return data;
     } catch {
       return null;
@@ -781,6 +806,7 @@ export function createBrainDeckController({
   onLocaleChange(() => {
     tracePulseView.refreshI18n();
     emotionArcView.refreshI18n();
+    readinessView.refreshI18n();
   });
 
   // Gentle 20s poll while Brain Deck dialog is open (alerts arrive immediately via SSE moss-brain-alert)

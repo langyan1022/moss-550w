@@ -5,6 +5,7 @@ import { createWeatherSubmissions, delegatedKindMeta, getDelegatedJob } from '/j
 import { createMobileVoiceBridge } from './mobile/voice-bridge.js';
 import { createMobileTacticalUi } from './mobile/tactical-ui.js';
 import { createMobileMediaBar } from './mobile/media-bar.js';
+import { buildExtrasHtml, createMobilePwaPushMcp } from './mobile/pwa-push-mcp.js';
 
 const feed = document.getElementById('m-feed');
 const form = document.getElementById('m-form');
@@ -16,19 +17,12 @@ const modelSel = document.getElementById('m-model');
 const ttsBtn = document.getElementById('m-tts');
 const micBtn = document.getElementById('m-mic');
 const newChatBtn = document.getElementById('m-new-chat');
-const alertBanner = document.getElementById('m-alert-banner');
-const alertBadge = document.getElementById('m-alert-badge');
-const alertTitle = document.getElementById('m-alert-title');
-const alertBody = document.getElementById('m-alert-body');
-const alertDismiss = document.getElementById('m-alert-dismiss');
-const mcpRack = document.getElementById('m-mcp-rack');
 const audioEl = document.getElementById('m-audio');
 const authOverlay = document.getElementById('m-auth');
 const authForm = document.getElementById('m-auth-form');
 const authInput = document.getElementById('m-auth-input');
 const authErr = document.getElementById('m-auth-err');
 const authChip = document.getElementById('m-auth-chip');
-const pushBtn = document.getElementById('m-push');
 const shellEl = document.querySelector('.m-shell');
 
 function mkBadge(state, text) {
@@ -56,7 +50,6 @@ const delegatedSubmissions = createWeatherSubmissions();
 let visibleLimit = 20;
 let firstRenderDone = false;
 let lastSpokenTurn = '';
-let activeAlertId = null;
 let isAdminRole = true;
 let activeOwnerCode = 'MOSS';
 let authRequiredMode = true;
@@ -125,110 +118,17 @@ async function loadModels() {
   } catch { /* ignore */ }
 }
 
-function showMobileAlert(al) {
-  if (!alertBanner || !al || al.dismissed) return;
-  activeAlertId = al.id ?? null;
-  alertBanner.hidden = false;
-  alertBanner.dataset.state = al.level || 'info';
-  if (alertBadge) alertBadge.textContent = String(al.badge || al.level || 'pulse').toUpperCase();
-  if (alertTitle) alertTitle.textContent = al.title || '主动感知提醒';
-  if (alertBody) alertBody.textContent = al.body || '';
-}
-
-alertBanner?.addEventListener('click', (ev) => {
-  if (ev.target === alertDismiss || !activeAlertId) return;
-  const curId = activeAlertId;
-  activeAlertId = null;
-  alertBanner.hidden = true;
-  if (curId && isAdminRole) {
-    void postJson(`/api/proactive/alerts/${encodeURIComponent(curId)}/dismiss`, { accepted: true });
-  }
-});
-
-alertDismiss?.addEventListener('click', () => {
-  const curId = activeAlertId;
-  activeAlertId = null;
-  if (alertBanner) alertBanner.hidden = true;
-  if (curId && isAdminRole) {
-    void postJson(`/api/proactive/alerts/${encodeURIComponent(curId)}/dismiss`, { accepted: false });
-  }
-});
-
-function _urlBase64ToUint8Array(base64String) {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replaceAll('-', '+').replaceAll('_', '/');
-  const rawData = atob(base64);
-  const out = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; i++) out[i] = rawData.charCodeAt(i);
-  return out;
-}
-
-let swRegistration = null;
-async function initMobilePwaAndPush() {
-  if (!('serviceWorker' in navigator)) return;
-  try {
-    swRegistration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-  } catch {
-    return;
-  }
-  if (!pushBtn || !('PushManager' in window) || !window.isSecureContext) return;
-  pushBtn.hidden = false;
-  try {
-    const existing = await swRegistration.pushManager.getSubscription();
-    pushBtn.setAttribute('aria-pressed', String(Boolean(existing)));
-    pushBtn.textContent = existing ? '推送 开' : '推送';
-  } catch { /* ignore */ }
-}
-
-pushBtn?.addEventListener('click', async () => {
-  if (!swRegistration?.pushManager) return;
-  pushBtn.disabled = true;
-  try {
-    const existing = await swRegistration.pushManager.getSubscription();
-    if (existing) {
-      await fetch('/api/push/unsubscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ endpoint: existing.endpoint }),
-      });
-      await existing.unsubscribe();
-      pushBtn.setAttribute('aria-pressed', 'false');
-      pushBtn.textContent = '推送';
-      return;
-    }
-    const perm = typeof Notification !== 'undefined' ? await Notification.requestPermission() : 'denied';
-    if (perm !== 'granted') {
-      flashLinkError('PUSH DENY');
-      return;
-    }
-    const keyRes = await fetch('/api/push/vapid-key', { cache: 'no-store' });
-    const keyData = await keyRes.json().catch(() => ({}));
-    if (!keyRes.ok || !keyData?.publicKey) {
-      flashLinkError(keyData?.error || `HTTP ${keyRes.status}`);
-      return;
-    }
-    const sub = await swRegistration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: _urlBase64ToUint8Array(keyData.publicKey),
-    });
-    const saveRes = await fetch('/api/push/subscribe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ subscription: sub.toJSON() }),
-    });
-    if (saveRes.ok) {
-      pushBtn.setAttribute('aria-pressed', 'true');
-      pushBtn.textContent = '推送 开';
-    } else {
-      const errData = await saveRes.json().catch(() => ({}));
-      await sub.unsubscribe().catch(() => {});
-      flashLinkError(errData?.error || `PUSH ${saveRes.status}`);
-    }
-  } catch (err) {
-    flashLinkError(err?.message || 'PUSH ERR');
-  } finally {
-    pushBtn.disabled = false;
-  }
+const pwaPushMcp = createMobilePwaPushMcp({
+  alertBanner: document.getElementById('m-alert-banner'),
+  alertBadge: document.getElementById('m-alert-badge'),
+  alertTitle: document.getElementById('m-alert-title'),
+  alertBody: document.getElementById('m-alert-body'),
+  alertDismiss: document.getElementById('m-alert-dismiss'),
+  mcpRack: document.getElementById('m-mcp-rack'),
+  pushBtn: document.getElementById('m-push'),
+  postJson,
+  onFlashError: flashLinkError,
+  getIsAdmin: () => isAdminRole,
 });
 
 const voiceBridge = createMobileVoiceBridge({
@@ -265,7 +165,8 @@ const tacticalUi = createMobileTacticalUi({
   isVoiceBusy: () => voiceBridge.isSpeaking() || voiceBridge.isMicActive(),
   shouldAutoSpeak: () => voiceBridge.shouldAutoSpeak(),
   onSpeakDelegated: (text) => voiceBridge.speakReply(text),
-  onDelegatedNotice: (notice) => { if (!activeAlertId) showMobileAlert(notice); },
+  onDelegatedNotice: (notice) => { if (!pwaPushMcp.hasActiveAlert()) pwaPushMcp.showMobileAlert(notice); },
+  onEmotionFilterChange: () => { if (latestMobileState) render(latestMobileState); },
   onModeApplied(data) {
     const pers = data?.applied?.personality;
     if (pers && [...persSel.options].some((o) => o.value === pers)) persSel.value = pers;
@@ -322,228 +223,6 @@ function syncChatSwitcher(state) {
   }
 }
 
-function buildExtrasHtml(turn) {
-  const tags = [];
-  if (turn.weather?.condition) {
-    const city = turn.weather.city || turn.weather.location || '';
-    const tempVal = turn.weather.temperature ?? turn.weather.temp_c;
-    const rangeVal = (turn.weather.temperature_min != null && turn.weather.temperature_max != null)
-      ? `${turn.weather.temperature_min}~${turn.weather.temperature_max}°C`
-      : '';
-    const tmp = tempVal != null ? `${tempVal}°C` : rangeVal;
-    tags.push(`WX · ${city} ${turn.weather.condition} ${tmp}`.trim());
-  }
-  const docLabel = turn.document?.title || turn.document?.filename || turn.document?.name || turn.file?.filename;
-  if (docLabel) {
-    tags.push(`DOC · ${docLabel}`);
-  }
-  if (Array.isArray(turn.local_overview) && turn.local_overview.length) {
-    tags.push(`HOST · ${turn.local_overview.length} ITEMS`);
-  }
-  if (turn.media?.selected?.kind === 'video') {
-    tags.push(`VID · ${turn.media.selected.title || turn.media.selected.media_id}`);
-  }
-  if (Array.isArray(turn.images) && turn.images.length) {
-    tags.push(`IMG · ${turn.images.length}`);
-  }
-  if (turn.receipt?.filename) {
-    tags.push(`DRAFT · ${turn.receipt.filename}`);
-  }
-  if (turn.desktop_confirmation?.action) {
-    tags.push(`EXEC · ${turn.desktop_confirmation.action}`);
-  }
-  return tags;
-}
-
-function renderMobileMcpRack(items, tasks = []) {
-  if (!mcpRack) return;
-  const list = Array.isArray(items) ? items : [];
-  const runningTasks = (Array.isArray(tasks) ? tasks : []).filter((tk) => tk && tk.status === 'running');
-  if (!list.length && !runningTasks.length) {
-    mcpRack.hidden = true;
-    mcpRack.replaceChildren();
-    return;
-  }
-  mcpRack.hidden = false;
-  const activeIds = new Set(list.map((it) => it.id));
-  const activeTaskIds = new Set(runningTasks.map((tk) => tk.id));
-  for (const child of [...mcpRack.children]) {
-    if (child.dataset.mcpTaskId && !activeTaskIds.has(child.dataset.mcpTaskId)) child.remove();
-    else if (child.dataset.elicitId && !activeIds.has(child.dataset.elicitId)) child.remove();
-  }
-  for (const tk of runningTasks) {
-    if (!tk.id) continue;
-    let card = mcpRack.querySelector(`[data-mcp-task-id="${CSS.escape(tk.id)}"]`);
-    const pct = tk.total ? Math.max(0, Math.min(100, Math.round((Number(tk.progress || 0) / Math.max(1e-6, Number(tk.total))) * 100))) : 35;
-    if (!card) {
-      card = document.createElement('div');
-      card.className = 'm-elicit-card';
-      card.dataset.kind = 'task';
-      card.dataset.mcpTaskId = tk.id;
-      card.innerHTML = `<div style="display:flex;justify-content:space-between;gap:6px"><strong class="m-mcp-title"></strong><span class="fui-badge" data-state="info">MCP</span></div>`
-        + `<div class="m-mcp-bar"><div class="m-mcp-bar__fill"></div></div><span class="fui-num m-mcp-meta"></span>`;
-      mcpRack.prepend(card);
-    }
-    const tEl = card.querySelector('.m-mcp-title');
-    if (tEl) tEl.textContent = `${tk.server || 'MCP'} · ${tk.tool || ''}`;
-    const fEl = card.querySelector('.m-mcp-bar__fill');
-    if (fEl) fEl.style.width = `${pct}%`;
-    const mEl = card.querySelector('.m-mcp-meta');
-    if (mEl) mEl.textContent = tk.message || `${pct}%`;
-  }
-  const rendered = new Set([...mcpRack.children].map((c) => c.dataset.elicitId).filter(Boolean));
-  for (const item of list) {
-    if (!item?.id || rendered.has(item.id)) continue;
-    const card = document.createElement('form');
-    card.className = 'm-elicit-card';
-    card.dataset.elicitId = item.id;
-    const head = document.createElement('div');
-    head.style.cssText = 'display:flex;justify-content:space-between;gap:6px;align-items:center';
-    const title = document.createElement('strong');
-    title.textContent = `${item.server || 'MCP'} (${String(item.mode || 'form').toUpperCase()})`;
-    const badge = document.createElement('span');
-    badge.className = 'fui-badge';
-    badge.dataset.state = 'warn';
-    badge.textContent = 'ELICIT';
-    head.append(title, badge);
-    const msg = document.createElement('p');
-    msg.style.margin = '0';
-    msg.textContent = item.message || '';
-    card.append(head, msg);
-    const fieldRefs = [];
-    const props = item.schema?.properties;
-    if (item.mode !== 'url' && props && typeof props === 'object') {
-      const reqSet = new Set(Array.isArray(item.schema.required) ? item.schema.required : []);
-      const formGrid = document.createElement('div');
-      formGrid.className = 'm-elicit-form';
-      for (const [key, spec] of Object.entries(props)) {
-        const s = spec && typeof spec === 'object' ? spec : {};
-        const wrap = document.createElement('label');
-        wrap.style.cssText = s.type === 'boolean' ? 'display:flex;align-items:center;gap:6px' : 'display:grid;gap:3px';
-        const lbl = document.createElement('span');
-        lbl.className = 'fui-label';
-        lbl.textContent = s.title || key;
-        let ctrl;
-        const isReq = reqSet.has(key);
-        if (Array.isArray(s.enum) && s.enum.length) {
-          ctrl = document.createElement('select');
-          ctrl.className = 'm-select';
-          if (!isReq) {
-            const blankOpt = document.createElement('option');
-            blankOpt.value = '';
-            blankOpt.textContent = '— 可选留空 —';
-            if (s.default === undefined) blankOpt.selected = true;
-            ctrl.append(blankOpt);
-          }
-          for (const optVal of s.enum) {
-            const opt = document.createElement('option');
-            opt.value = String(optVal);
-            opt.textContent = String(optVal);
-            if (s.default !== undefined && String(s.default) === String(optVal)) opt.selected = true;
-            ctrl.append(opt);
-          }
-          ctrl.required = isReq;
-          wrap.append(lbl, ctrl);
-        } else if (s.type === 'boolean') {
-          ctrl = document.createElement('input');
-          ctrl.type = 'checkbox';
-          ctrl.checked = Boolean(s.default);
-          wrap.append(ctrl, lbl);
-        } else {
-          ctrl = document.createElement('input');
-          ctrl.className = 'm-input';
-          ctrl.type = s.type === 'number' || s.type === 'integer' ? 'number' : /secret|token|password|key/i.test(key) ? 'password' : 'text';
-          if (s.type === 'number') ctrl.step = 'any';
-          else if (s.type === 'integer') ctrl.step = '1';
-          if (s.default !== undefined) ctrl.value = String(s.default);
-          ctrl.required = isReq;
-          wrap.append(lbl, ctrl);
-        }
-        ctrl.disabled = !isAdminRole;
-        formGrid.append(wrap);
-        fieldRefs.push({ key, spec: s, ctrl, required: reqSet.has(key) });
-      }
-      card.append(formGrid);
-    }
-    if (item.mode === 'url' && typeof item.url === 'string' && /^https?:\/\//i.test(item.url)) {
-      const link = document.createElement('a');
-      link.className = 'fui-btn fui-btn--primary';
-      link.href = item.url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = '打开授权页';
-      card.append(link);
-    }
-    const actions = document.createElement('div');
-    actions.className = 'm-elicit-actions';
-    if (!isAdminRole) {
-      const note = document.createElement('span');
-      note.className = 'fui-label';
-      note.textContent = '仅 CS 管理员可确认此交互';
-      actions.append(note);
-    } else {
-      const sendDecision = async (action) => {
-        for (const b of actions.querySelectorAll('button')) b.disabled = true;
-        const content = {};
-        if (action === 'accept') {
-          for (const { key, spec, ctrl, required } of fieldRefs) {
-            if (Array.isArray(spec.enum) && spec.enum.length) {
-              const rawSel = String(ctrl.value ?? '');
-              if (rawSel === '' && !required) continue;
-              const matchedEnum = spec.enum.find((v) => String(v) === rawSel);
-              content[key] = matchedEnum !== undefined ? matchedEnum : rawSel;
-            } else if (spec.type === 'boolean') {
-              content[key] = Boolean(ctrl.checked);
-            } else if (spec.type === 'integer' || spec.type === 'number') {
-              const raw = String(ctrl.value ?? '').trim();
-              if (!raw) {
-                if (!required) continue;
-                flashLinkError(`${spec.title || key} 不能为空`);
-                for (const b of actions.querySelectorAll('button')) b.disabled = false;
-                return;
-              }
-              const parsed = spec.type === 'integer' ? Number.parseInt(raw, 10) : Number(raw);
-              if (!Number.isFinite(parsed) || (spec.type === 'integer' && !Number.isInteger(Number(raw)))) {
-                flashLinkError(`${spec.title || key} 须为数字`);
-                for (const b of actions.querySelectorAll('button')) b.disabled = false;
-                return;
-              }
-              content[key] = parsed;
-            } else {
-              const strVal = String(ctrl.value ?? '');
-              if (strVal === '' && !required) continue;
-              content[key] = strVal;
-            }
-          }
-        }
-        const ok = await postJson(`/api/mcp/elicitations/${encodeURIComponent(item.id)}`, action === 'accept' ? { action, content } : { action });
-        if (ok) {
-          card.remove();
-          if (!mcpRack.children.length) mcpRack.hidden = true;
-        } else {
-          for (const b of actions.querySelectorAll('button')) b.disabled = false;
-        }
-      };
-      const okBtn = document.createElement('button');
-      okBtn.type = 'submit';
-      okBtn.className = 'fui-btn fui-btn--primary';
-      okBtn.textContent = '确认';
-      const decBtn = document.createElement('button');
-      decBtn.type = 'button';
-      decBtn.className = 'fui-btn';
-      decBtn.textContent = '拒绝';
-      decBtn.addEventListener('click', () => void sendDecision('decline'));
-      card.addEventListener('submit', (ev) => {
-        ev.preventDefault();
-        void sendDecision('accept');
-      });
-      actions.append(okBtn, decBtn);
-    }
-    card.append(actions);
-    mcpRack.append(card);
-  }
-}
-
 function getMobileState() {
   return latestMobileState || { chat_id: chatId, owner_code: activeOwnerCode, turns: [] };
 }
@@ -573,10 +252,11 @@ function render(state) {
   if (chatSwitched) {
     visibleLimit = 20;
     voiceBridge.stopSpeakAudio();
+    tacticalUi.resetEmotionFilter();
     lastSpokenTurn = state.turns?.at(-1)?.id || '';
   }
   syncChatSwitcher(state);
-  renderMobileMcpRack(state.mcp_elicitations || [], state.mcp_tasks || []);
+  pwaPushMcp.renderMobileMcpRack(state.mcp_elicitations || [], state.mcp_tasks || []);
   if (Array.isArray(state.personalities) && state.personalities.length && persSel.options.length !== state.personalities.length) {
     persSel.replaceChildren();
     for (const item of state.personalities) {
@@ -595,8 +275,13 @@ function render(state) {
     modelSel.value = state.model_id;
   }
   const allTurns = state.turns || [];
-  const startIdx = Math.max(0, allTurns.length - visibleLimit);
-  const turns = startIdx > 0 ? allTurns.slice(startIdx) : allTurns;
+  tacticalUi.syncEmotionFilter(allTurns);
+  const emoFamily = tacticalUi.getEmotionFamily();
+  const displayTurns = emoFamily === 'all'
+    ? allTurns
+    : allTurns.filter((tr) => tr?.emotion?.family === emoFamily || tr?.status === 'thinking' || tr?.status === 'pending' || tr?.status === 'saving');
+  const startIdx = Math.max(0, displayTurns.length - visibleLimit);
+  const turns = startIdx > 0 ? displayTurns.slice(startIdx) : displayTurns;
   const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 64;
   mediaBarCtrl.sync(allTurns);
   const opTag = activeOwnerCode === 'MOSS' ? 'OP-01' : `OP-${activeOwnerCode}`;
@@ -794,7 +479,7 @@ function render(state) {
       }
       if (actions.children.length) a.append(actions);
     }
-    tacticalUi.syncSuggestions(a, turn, idx === turns.length - 1);
+    tacticalUi.syncSuggestions(a, turn, turn === allTurns.at(-1));
   }
   if (nearBottom) feed.scrollTop = feed.scrollHeight;
   const latest = allTurns.at(-1);
@@ -866,7 +551,7 @@ chatSel?.addEventListener('change', async () => {
   const target = chatSel.value;
   if (!target || target === chatId) return;
   const r = await postJson('/api/switch-chat', { id: target });
-  if (r && Array.isArray(r.turns)) render(r);
+  if (r && Array.isArray(r.turns)) { tacticalUi.resetEmotionFilter(); render(r); }
   else if (prev) chatSel.value = prev;
 });
 persSel.addEventListener('change', async () => {
@@ -884,7 +569,9 @@ newChatBtn.addEventListener('click', () => {
   if (pendingNewChat) return;
   newChatBtn.disabled = true;
   pendingNewChat = postJson('/api/new-chat', {})
-    .then((r) => { if (r && Array.isArray(r.turns)) render(r); })
+    .then((r) => {
+      if (r && Array.isArray(r.turns)) { tacticalUi.resetEmotionFilter(); render(r); }
+    })
     .finally(() => {
       pendingNewChat = null;
       newChatBtn.disabled = false;
@@ -930,16 +617,12 @@ function connectLive() {
     try { acceptMobileState(JSON.parse(ev.data)); } catch { /* ignore */ }
   });
   es.addEventListener('brain-alert', (ev) => {
-    try { showMobileAlert(JSON.parse(ev.data)); } catch { /* ignore */ }
+    try { pwaPushMcp.showMobileAlert(JSON.parse(ev.data)); } catch { /* ignore */ }
   });
   es.addEventListener('brain-alert-sync', (ev) => {
     try {
       const data = JSON.parse(ev.data);
-      const ids = Array.isArray(data?.dismissed_ids) ? data.dismissed_ids : [];
-      if (activeAlertId && ids.includes(activeAlertId)) {
-        activeAlertId = null;
-        if (alertBanner) alertBanner.hidden = true;
-      }
+      pwaPushMcp.syncDismissedAlerts(data?.dismissed_ids);
     } catch { /* ignore */ }
   });
   es.addEventListener('auth-required', () => {
@@ -973,17 +656,15 @@ function applyRole(info) {
     latestRevision = -1;
     firstRenderDone = false;
     lastSpokenTurn = '';
-    activeAlertId = null;
     voiceBridge.stopSpeakAudio();
     tacticalUi.reset();
     window.dispatchEvent(new CustomEvent('moss-auth-switched'));
-    if (alertBanner) alertBanner.hidden = true;
-    if (mcpRack) { mcpRack.replaceChildren(); mcpRack.hidden = true; }
+    pwaPushMcp.clearAlert();
+    pwaPushMcp.clearMcpRack();
     feed.replaceChildren();
     mediaBarCtrl.sync([]);
-  } else if (!isAdminRole && mcpRack) {
-    mcpRack.replaceChildren();
-    mcpRack.hidden = true;
+  } else if (!isAdminRole) {
+    pwaPushMcp.clearMcpRack();
   }
   if (authChip) {
     authChip.textContent = `${isAdminRole ? 'CS' : 'C'} · ${activeOwnerCode}`;
@@ -1044,5 +725,5 @@ authForm.addEventListener('submit', async (ev) => {
     return;
   }
   connectLive();
-  void initMobilePwaAndPush();
+  void pwaPushMcp.initMobilePwaAndPush();
 })();

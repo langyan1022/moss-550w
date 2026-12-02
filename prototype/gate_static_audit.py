@@ -44,6 +44,7 @@ LEAF_NO_BRAIN_MODULES = (
     "voice_cache_utils.py",
     "emotion_tags.py",
     "emotion_timeline.py",
+    "system_readiness.py",
 )
 
 FILE_LINE_LIMITS = {
@@ -59,6 +60,7 @@ FILE_LINE_LIMITS = {
     "voice_backends.py": 920,
     "emotion_tags.py": 520,
     "emotion_timeline.py": 380,
+    "system_readiness.py": 300,
     "proactive_pulse.py": 920,
     "soul_memory.py": 850,
     "media_chat.py": 1150,
@@ -70,13 +72,15 @@ FILE_LINE_LIMITS = {
     "fui/public/js/brain-deck.js": 880,
     "fui/public/js/console-settings.js": 750,
     "fui/public/js/dialogue.js": 880,
-    "fui/public/js/hud-popups.js": 1100,
-    "fui/public/js/mobile.js": 1150,
+    "fui/public/js/gestures.js": 920,
+    "fui/public/js/hud-popups.js": 860,
+    "fui/public/js/mobile.js": 880,
     "fui/public/js/mobile/tactical-ui.js": 780,
     "fui/public/js/modals.js": 1000,
     "fui/public/js/stage.js": 920,
     "fui/public/js/telemetry.js": 780,
     "fui/public/js/voice.js": 880,
+    "fui/public/js/voice-coordinator.js": 920,
     "fui/public/styles/console.css": 3500,
     "fui/public/styles/console-neural.css": 1650,
     "fui/public/styles/console-emotion-think.css": 850,

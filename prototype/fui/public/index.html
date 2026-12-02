@@ -890,6 +890,14 @@
 
       <!-- Tab 1: RSI -->
       <section class="moss-stack" data-brain-pane="rsi">
+        <div class="moss-readiness" id="brain-readiness-matrix">
+          <div class="moss-readiness__head">
+            <span class="fui-label" data-i18n="readiness.title">550W 起飞前就绪矩阵</span>
+            <span class="fui-badge fui-num" id="brain-readiness-score" data-state="idle">—</span>
+            <button class="fui-btn" id="brain-readiness-refresh" type="button" data-i18n="readiness.refresh">刷新自检</button>
+          </div>
+          <div class="moss-readiness__grid" id="brain-readiness-grid"></div>
+        </div>
         <div class="moss-row">
           <p class="moss-card__meta" id="brain-rsi-status" style="flex:1"></p>
           <button class="fui-btn" id="brain-rsi-eval-btn" type="button" data-i18n="brain.dpo_eval">DPO 离线评测</button>

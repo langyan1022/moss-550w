@@ -77,7 +77,7 @@ if ($MemoryUrl -and $state.memory_url -ne $MemoryUrl) { throw 'Close the current
 if (($PSBoundParameters.ContainsKey('QwenBackend') -and $state.qwen_backend -ne $QwenBackend) -or
     ($VulkanDevice -and $state.vulkan_device -ne $VulkanDevice) -or
     ($PSBoundParameters.ContainsKey('AllowCpu') -and $state.allow_cpu -ne $AllowCpu.IsPresent)) {
-    throw '关闭当前服务后才能更改本机 Qwen 的启动选项。运行 .\chat.ps1 -Stop。'
+    throw 'Close the current MOSS service with .\chat.ps1 -Stop before changing local Qwen startup options.'
 }
 Write-Output "$url/"
 if ($Open) { Start-Process "$url/" }

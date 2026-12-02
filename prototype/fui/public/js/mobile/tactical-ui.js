@@ -7,7 +7,7 @@
  *  5) Read-Only Voice Engine Backend Chip (`VOX:AUTO` / `VOX:OMNI` / `VOX:STRM` / `VOX:CLD`)
  *  6) One-Click Reply Copy / SAG Save / Code Block Copy & Delegated VOX Queue Delegation
  *
- * Factory-injected DOM & callbacks — zero bare document.getElementById calls.
+ * Factory-injected DOM & callbacks — zero bare DOM ID/selector lookups.
  */
 import { escapeHtml } from '../hud/utils.js';
 import { getLocale, t } from '../i18n.js';
@@ -44,6 +44,8 @@ const THINK_STAGES = [
   ['synthesize', '05', 'think.stage_synthesize'],
   ['affect', '06', 'think.stage_affect'],
 ];
+const EMO_FILTER_FAMILIES = ['all', 'core', 'warmth', 'joy', 'wonder', 'gravity'];
+const ACTIVE_TURN_STATES = new Set(['thinking', 'pending', 'saving']);
 
 function mkEl(tag, className = '', text = '') {
   const node = document.createElement(tag);
@@ -94,15 +96,10 @@ function buildToolStepNode(tr) {
   row.dataset.state = tr?.status === 'error' ? 'crit' : tr?.status === 'running' ? 'warn' : 'ok';
   const label = String(tr?.label || tr?.name || 'TOOL').trim();
   const args = tr?.args ? ` (${String(tr.args).slice(0, 36)})` : '';
-  const metaText = tr?.status === 'running'
-    ? 'RUN…'
-    : tr?.status === 'error'
-      ? (tr?.error ? `ERR · ${String(tr.error).slice(0, 24)}` : 'ERR')
+  const metaText = tr?.status === 'running' ? 'RUN…'
+    : tr?.status === 'error' ? (tr?.error ? `ERR · ${String(tr.error).slice(0, 24)}` : 'ERR')
       : (Number.isFinite(Number(tr?.ms)) ? `${Math.round(Number(tr.ms))}ms` : 'OK');
-  row.append(
-    mkEl('span', 'm-tool-step__name', `${label}${args}`),
-    mkEl('span', 'm-tool-step__meta', metaText),
-  );
+  row.append(mkEl('span', 'm-tool-step__name', `${label}${args}`), mkEl('span', 'm-tool-step__meta', metaText));
   return row;
 }
 
@@ -154,25 +151,16 @@ export function createMobileTacticalUi({
   renameBtn, renameBar, renameInput, renameCancelBtn,
   getActiveChat, onChatRenamed, onSendText, onAuthRequired, onFlashError, onModeApplied,
   onStopSpeak, isVoiceBusy, shouldAutoSpeak, onSpeakDelegated, onDelegatedNotice,
+  onEmotionFilterChange,
 }) {
   const expandedTraceIds = new Set();
-  let isAdmin = false;
-  let trayOpen = false;
-  let skillsAbort = null;
-  let lastSkillsFetchAt = 0;
+  let isAdmin = false, trayOpen = false, skillsLoading = false, skillsAbort = null, lastSkillsFetchAt = 0;
   let skillsCache = [];
-  let skillsLoading = false;
-  let currentMode = 'companion';
-  let modesList = DEFAULT_TACTICAL_MODES;
-  let modeStripOpen = false;
-  let modeBusy = false;
-  let modeAbort = null;
-  let modeLoadedOwner = null;
-  let renameBarOpen = false;
-  let renameBusy = false;
-  let renameAbort = null;
-  let activeRenameChatId = '';
+  let currentMode = 'companion', modesList = DEFAULT_TACTICAL_MODES;
+  let modeStripOpen = false, modeBusy = false, modeAbort = null, modeLoadedOwner = null;
+  let renameBarOpen = false, renameBusy = false, renameAbort = null, activeRenameChatId = '';
   let backendChip = voiceBackendEl || null;
+  let activeEmoFamily = 'all', emoFilterEl = null, lastEmoTurns = [];
 
   const voxQueue = createMobileDelegatedVoxQueue({
     voxCaptionEl,
@@ -220,13 +208,10 @@ export function createMobileTacticalUi({
 
   async function postJsonRequest(url, payload, signal) {
     const resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      ...(signal ? { signal } : {}),
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload), ...(signal ? { signal } : {}),
     });
-    const data = await resp.json().catch(() => null);
-    return { ok: resp.ok, status: resp.status, data };
+    return { ok: resp.ok, status: resp.status, data: await resp.json().catch(() => null) };
   }
 
   function setRenameBarOpen(next) {
@@ -255,25 +240,16 @@ export function createMobileTacticalUi({
     const cid = String(getActiveChat?.()?.id || activeRenameChatId || '').trim();
     if (!cid) return;
     const title = String(renameInput?.value || '').replace(/[\r\n]+/g, ' ').trim();
-    if (!title || title.length > 60) {
-      onFlashError?.('标题须为 1~60 字');
-      renameInput?.focus();
-      return;
-    }
+    if (!title || title.length > 60) { onFlashError?.('标题须为 1~60 字'); renameInput?.focus(); return; }
     renameAbort = startAbort(renameAbort);
     renameBusy = true;
     const controls = renameBar ? [...renameBar.querySelectorAll('input, button')] : [];
     for (const el of controls) el.disabled = true;
     try {
-      const { ok, status, data } = await postJsonRequest(
-        `/api/chats/${encodeURIComponent(cid)}/rename`,
-        { title },
-        renameAbort.signal,
-      );
+      const { ok, status, data } = await postJsonRequest(`/api/chats/${encodeURIComponent(cid)}/rename`, { title }, renameAbort.signal);
       if (status === 401) { onAuthRequired?.(data?.error || '需要重新验证 4 位授权码'); return; }
       if (!ok) { onFlashError?.(data?.error || `HTTP ${status}`); return; }
-      const nextTitle = String(data?.title || title).trim() || title;
-      onChatRenamed?.({ chat_id: cid, title: nextTitle });
+      onChatRenamed?.({ chat_id: cid, title: String(data?.title || title).trim() || title });
       setRenameBarOpen(false);
     } catch (err) {
       if (err?.name !== 'AbortError') onFlashError?.('重命名失败');
@@ -286,9 +262,7 @@ export function createMobileTacticalUi({
   renameBtn?.addEventListener('click', () => setRenameBarOpen(!renameBarOpen));
   renameCancelBtn?.addEventListener('click', () => setRenameBarOpen(false));
   renameBar?.addEventListener('submit', (ev) => { ev.preventDefault(); void submitRename(); });
-  renameInput?.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') { ev.preventDefault(); setRenameBarOpen(false); }
-  });
+  renameInput?.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); setRenameBarOpen(false); } });
 
   function syncQuickBar() {
     if (!quickBar) return;
@@ -314,14 +288,11 @@ export function createMobileTacticalUi({
     modeStrip.hidden = !modeStripOpen;
     if (!modeStripOpen) return;
     modeStrip.replaceChildren(...modesList.map((m) => {
-      const id = String(m.id || '');
-      const mMeta = MODE_META[id] || { label: m.name_zh || id, state: 'data' };
+      const id = String(m.id || ''), mMeta = MODE_META[id] || { label: m.name_zh || id, state: 'data' };
       const btn = mkEl('button', 'fui-key fui-key--sm m-mode-opt', mMeta.label);
-      btn.type = 'button';
-      btn.dataset.mode = id;
+      btn.type = 'button'; btn.dataset.mode = id;
       btn.setAttribute('aria-pressed', String(id === currentMode));
-      btn.disabled = modeBusy;
-      btn.title = m.name_zh || mMeta.label;
+      btn.disabled = modeBusy; btn.title = m.name_zh || mMeta.label;
       btn.addEventListener('click', () => void selectTacticalMode(id));
       return btn;
     }));
@@ -350,8 +321,7 @@ export function createMobileTacticalUi({
 
   async function selectTacticalMode(modeId) {
     if (!modeId || modeBusy) return;
-    modeBusy = true;
-    renderModeUi();
+    modeBusy = true; renderModeUi();
     try {
       const { ok, status, data } = await postJsonRequest('/api/tactical-mode', { mode: modeId });
       if (status === 401) { onAuthRequired?.(data?.error || '需要重新验证 4 位授权码'); return; }
@@ -360,12 +330,7 @@ export function createMobileTacticalUi({
       currentMode = String(data?.mode || modeId);
       modeStripOpen = false;
       onModeApplied?.(data || { mode: currentMode });
-    } catch {
-      onFlashError?.('情境模式切换失败');
-    } finally {
-      modeBusy = false;
-      renderModeUi();
-    }
+    } catch { onFlashError?.('情境模式切换失败'); } finally { modeBusy = false; renderModeUi(); }
   }
 
   modeBtn?.addEventListener('click', () => setModeStripOpen(!modeStripOpen));
@@ -481,13 +446,10 @@ export function createMobileTacticalUi({
       tr.tools, tr.soul_hits, tr.sag_hits, tr.rsi_applied, tr.rsi_suppressed,
     ].map(toTextList);
     const pillParts = [
-      routeCode,
-      msVal !== null && `${msVal}ms`,
+      routeCode, msVal !== null && `${msVal}ms`,
       tools.length && t('trace.badge_tools', { n: tools.length }),
-      soulHits.length && `SOUL ${soulHits.length}`,
-      sagHits.length && `SAG ${sagHits.length}`,
-      rsiApplied.length && `RSI +${rsiApplied.length}`,
-      rsiSuppressed.length && `BLK ${rsiSuppressed.length}`,
+      soulHits.length && `SOUL ${soulHits.length}`, sagHits.length && `SAG ${sagHits.length}`,
+      rsiApplied.length && `RSI +${rsiApplied.length}`, rsiSuppressed.length && `BLK ${rsiSuppressed.length}`,
     ].filter(Boolean);
 
     const isOpen = expandedTraceIds.has(tid);
@@ -523,12 +485,9 @@ export function createMobileTacticalUi({
       + `<span class="fui-label">${escapeHtml(t('trace.route'))}</span><span>${escapeHtml(routeCode)}</span>`
       + `<span class="fui-label">${escapeHtml(t('trace.provider'))}</span><span>${escapeHtml(engineLabel)}</span>`
       + (msVal !== null ? `<span class="fui-label">${escapeHtml(t('trace.latency'))}</span><span>${msVal}ms</span>` : '')
-      + `</div>`
-      + `<div class="m-trace-detail__row"><span class="fui-label">${escapeHtml(t('trace.tools'))}</span><div class="m-trace-detail__chips">${toolChips}</div></div>`
-      + makeSection('SOUL', soulHits, 'data')
-      + makeSection('SAG', sagHits, 'data')
-      + makeSection('RSI +', rsiApplied, 'ok')
-      + makeSection('RSI BLK', rsiSuppressed, 'warn');
+      + `</div><div class="m-trace-detail__row"><span class="fui-label">${escapeHtml(t('trace.tools'))}</span><div class="m-trace-detail__chips">${toolChips}</div></div>`
+      + makeSection('SOUL', soulHits, 'data') + makeSection('SAG', sagHits, 'data')
+      + makeSection('RSI +', rsiApplied, 'ok') + makeSection('RSI BLK', rsiSuppressed, 'warn');
 
     pill.addEventListener('click', () => {
       const nextOpen = detail.hidden;
@@ -541,6 +500,75 @@ export function createMobileTacticalUi({
 
     wrap.append(pill, detail);
     return wrap;
+  }
+
+  function ensureEmoFilterEl() {
+    if (emoFilterEl) return emoFilterEl;
+    const anchor = quickBar || modeStrip || skillsTray;
+    const parent = anchor?.parentElement;
+    if (!parent || typeof parent.insertBefore !== 'function') return null;
+    const doc = anchor.ownerDocument || document;
+    const bar = doc.createElement('div');
+    bar.className = 'm-emo-filter';
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', t('dialogue.emo_filter_label'));
+    bar.hidden = true;
+    const btns = EMO_FILTER_FAMILIES.map((key) => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'm-emo-filter__btn';
+      btn.dataset.emoFamily = key;
+      btn.addEventListener('click', () => {
+        if (activeEmoFamily === key) return;
+        activeEmoFamily = key;
+        syncEmotionFilter(lastEmoTurns);
+        onEmotionFilterChange?.(activeEmoFamily);
+      });
+      return btn;
+    });
+    const cnt = doc.createElement('span');
+    cnt.className = 'm-emo-filter__count fui-num';
+    cnt.hidden = true;
+    bar.replaceChildren(...btns, cnt);
+    parent.insertBefore(bar, anchor.nextSibling);
+    emoFilterEl = bar;
+    return emoFilterEl;
+  }
+
+  function syncEmotionFilter(turns) {
+    lastEmoTurns = Array.isArray(turns) ? turns : [];
+    const hasTags = lastEmoTurns.some((tr) => Boolean(tr?.emotion?.family));
+    if (!hasTags) {
+      activeEmoFamily = 'all';
+      if (emoFilterEl) emoFilterEl.hidden = true;
+      return;
+    }
+    const bar = ensureEmoFilterEl();
+    if (!bar) return;
+    bar.hidden = false;
+    bar.setAttribute('aria-label', t('dialogue.emo_filter_label'));
+    for (const b of bar.querySelectorAll('[data-emo-family]')) {
+      const key = b.dataset.emoFamily;
+      const lbl = t(`dialogue.emo_filter_${key}`);
+      b.textContent = lbl === `dialogue.emo_filter_${key}` ? key.toUpperCase() : lbl;
+      b.setAttribute('aria-pressed', String(key === activeEmoFamily));
+    }
+    const cntEl = bar.querySelector('.m-emo-filter__count');
+    if (cntEl) {
+      const filtered = activeEmoFamily !== 'all';
+      cntEl.hidden = !filtered;
+      if (filtered) {
+        const shown = lastEmoTurns.filter((tr) => tr?.emotion?.family === activeEmoFamily || ACTIVE_TURN_STATES.has(tr?.status)).length;
+        cntEl.textContent = t('dialogue.emo_filter_count', { shown, total: lastEmoTurns.length });
+      } else {
+        cntEl.textContent = '';
+      }
+    }
+  }
+
+  function resetEmotionFilter() {
+    activeEmoFamily = 'all';
+    syncEmotionFilter(lastEmoTurns);
   }
 
   syncQuickBar();
@@ -588,52 +616,25 @@ export function createMobileTacticalUi({
       const replyText = String(turn?.reply ?? '').trim();
       if (turn?.status !== 'replied' || !replyText) return null;
       const btn = mkEl('button', 'fui-btn m-sag-btn', '存知识');
-      btn.type = 'button';
-      btn.dataset.csOnly = 'true';
+      btn.type = 'button'; btn.dataset.csOnly = 'true';
       btn.setAttribute('aria-label', '存入 SAG 知识库');
-      let resetTimer = 0;
-      let busy = false;
+      let resetTimer = 0, busy = false;
       const markError = (msg) => {
-        onFlashError?.(msg);
-        btn.textContent = '失败';
-        btn.dataset.sagState = 'error';
-        btn.disabled = false;
-        resetTimer = setTimeout(() => {
-          if (!btn.isConnected) return;
-          btn.textContent = '存知识';
-          delete btn.dataset.sagState;
-        }, 1600);
+        onFlashError?.(msg); btn.textContent = '失败'; btn.dataset.sagState = 'error'; btn.disabled = false;
+        resetTimer = setTimeout(() => { if (btn.isConnected) { btn.textContent = '存知识'; delete btn.dataset.sagState; } }, 1600);
       };
       btn.addEventListener('click', async () => {
         if (!isAdmin || busy || btn.dataset.sagState === 'saved') return;
-        busy = true;
-        clearTimeout(resetTimer);
-        btn.disabled = true;
-        btn.textContent = '存入中…';
-        delete btn.dataset.sagState;
+        busy = true; clearTimeout(resetTimer); btn.disabled = true; btn.textContent = '存入中…'; delete btn.dataset.sagState;
         const title = String(turn?.user || replyText).replace(/\s+/g, ' ').trim().slice(0, 48);
         const sourceRef = turn?.id ? `turn:${turn.id}` : '';
         try {
-          const { ok, status, data } = await postJsonRequest('/api/sag/ingest', {
-            title, content: replyText, source: 'chat', source_ref: sourceRef,
-          });
+          const { ok, status, data } = await postJsonRequest('/api/sag/ingest', { title, content: replyText, source: 'chat', source_ref: sourceRef });
           if (!btn.isConnected) return;
-          if (status === 401) {
-            onAuthRequired?.(data?.error || '需要重新验证 4 位授权码');
-            btn.textContent = '存知识';
-            btn.disabled = false;
-            return;
-          }
+          if (status === 401) { onAuthRequired?.(data?.error || '需要重新验证 4 位授权码'); btn.textContent = '存知识'; btn.disabled = false; return; }
           if (!ok) { markError(data?.error || `SAG ${status}`); return; }
-          btn.textContent = '已存';
-          btn.dataset.sagState = 'saved';
-          btn.title = '已存入 SAG 知识库';
-          btn.disabled = false;
-        } catch {
-          if (btn.isConnected) markError('存入 SAG 失败');
-        } finally {
-          busy = false;
-        }
+          btn.textContent = '已存'; btn.dataset.sagState = 'saved'; btn.title = '已存入 SAG 知识库'; btn.disabled = false;
+        } catch { if (btn.isConnected) markError('存入 SAG 失败'); } finally { busy = false; }
       });
       return btn;
     },
@@ -728,6 +729,9 @@ export function createMobileTacticalUi({
       if (existing) existing.replaceWith(wrap);
       else msgEl.append(wrap);
     },
+    syncEmotionFilter,
+    getEmotionFamily: () => activeEmoFamily,
+    resetEmotionFilter,
     renderVoxCaption: voxQueue.renderVoxCaption,
     observeDelegatedTurns: voxQueue.observeDelegatedTurns,
     enqueueDelegatedResult: voxQueue.enqueueDelegatedResult,
@@ -740,15 +744,13 @@ export function createMobileTacticalUi({
       setTrayOpen(false);
       setModeStripOpen(false);
       syncRenameTarget('');
+      lastEmoTurns = [];
+      resetEmotionFilter();
       voxQueue.reset();
     },
     teardown() {
-      skillsAbort?.abort();
-      skillsAbort = null;
-      modeAbort?.abort();
-      modeAbort = null;
-      renameAbort?.abort();
-      renameAbort = null;
+      for (const ac of [skillsAbort, modeAbort, renameAbort]) ac?.abort();
+      skillsAbort = modeAbort = renameAbort = null;
     },
   };
 }

@@ -196,6 +196,7 @@ export function createCmdkPaletteController({
   onSendPrompt,
   onSetSleepTimer,
   onOpenBrain,
+  onOpenDiagnostics,
 }) {
   let filtered = [];
   let activeIdx = 0;
@@ -365,6 +366,16 @@ export function createCmdkPaletteController({
         label: t('cmdk.think_preview'),
         sub: t('cmdk.think_preview_sub'),
         run: () => onPreviewThinking?.(),
+      },
+      {
+        id: 'cmd:diagnostics',
+        scope: 'cmd',
+        group: L('系统诊断', 'DIAGNOSTICS'),
+        badgeState: 'data',
+        kw: 'diag diagnostics readiness preflight status health 自检 诊断 就绪 体检',
+        label: t('cmdk.diagnostics'),
+        sub: t('cmdk.diagnostics_sub'),
+        run: () => onOpenDiagnostics?.(),
       },
       {
         id: 'cmd:zen',
