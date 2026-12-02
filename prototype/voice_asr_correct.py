@@ -171,19 +171,58 @@ def correct_asr_transcript(
 
     # Pass A: Core MOSS / 550W / BenBen & high-confidence SenseVoice command homophones
     out = re.sub(
-        r"(^|(?<=你好)|(?<=嗨)|(?<=嘿)|(?<=喂)|(?<=叫)|(?<=问一下)|(?<=[\s,，]))"
-        r"(?:莫斯|磨丝|木丝|默思|摩斯)(?=$|[\s,，。！？!?]|现在|帮|今|明|后|放|播|来|给|查|记|提醒|关|开|切|换|说)",
+        r"(^|(?<=你好)|(?<=嗨)|(?<=嘿)|(?<=喂)|(?<=叫)|(?<=问一下)|(?<=问)|(?<=跟)|(?<=给)|(?<=让)|(?<=[\s,，]))"
+        r"(?:莫斯|磨丝|木丝|默思|摩斯|末斯|默斯|墨斯|魔斯)"
+        r"(?=$|[\s,，。！？!?]|现在|帮|今|明|后|放|播|来|给|查|记|提醒|关|开|切|换|说|听|看|读|写|搜|找)",
         r"\1MOSS",
         out,
     )
-    out = re.sub(r"五五零\s*[wW]|(?<![A-Za-z0-9])550\s*w(?![A-Za-z0-9])", "550W", out)
-    if re.search(r"摸|表情|状态|卖萌|小狗|狗|陪|巡检|小屏", out):
+    out = re.sub(r"(?:五五零|五百五十)\s*[wW]|(?<![A-Za-z0-9])550\s*w(?![A-Za-z0-9])", "550W", out)
+    if re.search(r"摸|表情|状态|卖萌|小狗|狗|陪|巡检|小屏|开心|委屈", out):
         out = out.replace("奔奔", "笨笨")
     out = re.sub(r"(?:放手|防首)(?=\s*[\u4e00-\u9fffA-Za-z0-9]{1,8}(?:的歌|吧|的|音乐|曲))", "放首", out)
     out = re.sub(r"点手(?=歌)", "点首", out)
     out = re.sub(r"半个[中终]头", "半个钟头", out)
     out = re.sub(r"太势简报|态势减报", "态势简报", out)
     out = out.replace("夜间作梦", "夜间做梦").replace("一剑整理", "一键整理")
+
+    # Pass A2: Bilibili / Video / Vision / Hardware / Productivity hotwords (context-guarded)
+    out = re.sub(r"(?:必站|避站|比站|逼站|[bB]占)(?!起来|着|在|稳|住|队)", "B站", out)
+    out = re.sub(r"毕哩毕哩|比利比利|哔哩比哩|毕利毕利", "哔哩哔哩", out)
+    if re.search(r"B站|哔哩哔哩|视频|电影|番|播|放|看|全屏|切|换", out, re.I):
+        out = re.sub(r"蛋幕|淡幕|但幕", "弹幕", out)
+        out = re.sub(r"分[批皮pP](?=$|[\s,，。！？!?]|第|\d|[一二三四五六七八九十]|切|换|播|看|吗|呢|呀|啊|吧)", "分P", out)
+        out = re.sub(r"[背备]速", "倍速", out)
+        out = re.sub(r"全平|权屏", "全屏", out)
+        out = re.sub(r"下一级(?=$|[\s,，。！？!?]|吧|呀|啊)", "下一集", out)
+    out = re.sub(r"(?:全平|权屏)(?=模式|播放|退出|显示)", "全屏", out)
+    out = re.sub(r"(?:开|进|切到|退出|关闭)\s*(?:全平|权屏)", lambda m: m.group(0)[:-2] + "全屏", out)
+    out = re.sub(r"(帮我|给我|用|打开|开一下|来一下|先|再)(\s*)(?:视屏|实屏|食屏)(?!会议|通话|聊天)", r"\1\2识屏", out)
+    out = re.sub(r"(?:视屏|实屏|食屏)(?=看看|识别|分析|截|一下)", "识屏", out)
+    out = re.sub(r"(?:结屏|接屏)(?=$|[\s,，。！？!?]|发|看|识别|分析|一下|保存)", "截屏", out)
+    out = re.sub(r"蓄日派|序日派|旭日牌", "旭日派", out)
+    out = re.sub(r"数莓派|树梅派", "树莓派", out)
+    out = re.sub(r"乡橙派|香城派", "香橙派", out)
+    out = re.sub(r"麦克服|迈克风|麦克峰", "麦克风", out)
+    out = re.sub(r"全双[攻公]", "全双工", out)
+    out = out.replace("换醒词", "唤醒词").replace("指示库", "知识库").replace("职识库", "知识库")
+    out = out.replace("智能加居", "智能家居")
+    out = re.sub(r"(?:变签|遍签|便迁)(?=$|[\s,，。！？!?]|在|里|中|记|存|查|看|删|打开)", "便签", out)
+    if re.search(r"GPU|显卡|渲染|画面|动画|页面|性能|卡顿|掉|3D|8G", out, re.I):
+        out = re.sub(r"[真针]率", "帧率", out)
+        out = out.replace("现存", "显存")
+
+    # Pass A3: SenseVoice ITN broken punctuation & colloquial command-final "把" -> "吧"
+    out = re.sub(r"，[。．]+", "，", out)
+    out = re.sub(r"[。．]+，", "。", out)
+    out = re.sub(r"([！？!?])[。．]+", r"\1", out)
+    out = re.sub(r"^[，,。．]+\s*", "", out)
+    out = re.sub(
+        r"((?:视频|电影|片子|歌|音乐|第一个|第二个|这个|那个|换一个|来一个|放一个|继续|试试|看看|算了|好|行|成龙的|专注这个|优化这个|用桌面端|用自己的桌面端))把(?=$|[。！？!?])",
+        r"\1吧",
+        out,
+    )
+
     if MEDIA_TRIGGER.search(out):
         out = re.sub(r"都选[西希]", "都选C", out)
 

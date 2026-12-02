@@ -152,6 +152,34 @@ def _load_recognizer(models, sdk):
     return recognizer
 
 
+_KANA_ONLY_NOISE_RE = re.compile(r"^[ぁ-んァ-ヶー。．.!?！？\s]+$")
+_EN_FILLER_NOISE_RE = re.compile(r"^(?:hello|yeah|yes|oh|uh|um|hmm|hm|ah|the|okay|ok|bye|thank you|thanks)[.!?\s]*$", re.I)
+
+
+def prepare_speech_segment(
+    samples: np.ndarray,
+    timestamps: list[dict],
+    *,
+    sample_rate: int = SAMPLE_RATE,
+    pad_ms: int = 240,
+) -> np.ndarray:
+    """Trim leading/trailing non-speech silence with safe padding and apply clip-safe soft AGC for quiet speech."""
+    arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return arr
+    if timestamps:
+        pad = int(sample_rate * max(0, pad_ms) / 1000)
+        start = max(0, int(timestamps[0].get("start", 0)) - pad)
+        end = min(arr.size, int(timestamps[-1].get("end", arr.size)) + pad)
+        if end - start >= sample_rate // 10:
+            arr = arr[start:end]
+    peak = float(np.abs(arr).max()) if arr.size else 0.0
+    if 0.002 <= peak < 0.25:
+        soft_gain = min(3.5, 0.35 / max(peak, 0.01))
+        arr = np.clip(arr * soft_gain, -0.98, 0.98).astype(np.float32)
+    return arr
+
+
 def _spoken_text(result, clear_voice):
     text = result.text.strip()
     if not any(c.isalnum() for c in text):
@@ -160,10 +188,15 @@ def _spoken_text(result, clear_voice):
     lang = result.lang.strip("<|> ").casefold()
     if lang == "nospeech" or event in {"bgm", "sing", "applause", "laughter", "cry", "sneeze", "breath", "cough", "nospeech"}:
         return ""
+    # Suppress brief lone Japanese kana noise emitted by auto-language SenseVoice on room clicks/sighs.
+    if len(text) <= 4 and _KANA_ONLY_NOISE_RE.match(text) and not clear_voice():
+        return ""
     # A few uncertain frames can make the decoder emit a perfectly plausible
     # English interjection. Confirm these acoustically, including with Whisper
     # where event and language tags may be empty.
     if len(text) <= 32 and text.isascii() and 0 < len(re.findall(r"[a-zA-Z]+", text)) <= 3 and not clear_voice():
+        return ""
+    if lang != "zh" and _EN_FILLER_NOISE_RE.match(text) and not clear_voice():
         return ""
     return text
 
@@ -239,9 +272,10 @@ def _worker():
                     oldest_k = min(stream_buffers.items(), key=lambda kv: kv[1][1])[0]
                     stream_buffers.pop(oldest_k, None)
                 buf, _ = stream_buffers.get(sid, (bytearray(), now_m))
-                remain = max_pcm_bytes - len(buf)
-                if remain > 0 and chunk:
-                    buf.extend(chunk[:remain])
+                if chunk:
+                    buf.extend(chunk)
+                    if len(buf) > max_pcm_bytes:
+                        del buf[:-max_pcm_bytes]
                 stream_buffers[sid] = (buf, now_m)
                 print(json.dumps({"buffered_bytes": len(buf)}), file=output, flush=True)
                 continue
@@ -269,14 +303,16 @@ def _worker():
             print('""', file=output, flush=True)
             continue
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
-        # Silero 只判定是否有人声，保留整句原始采样供识别器处理轻声和短答。
+        # Silero 检测人声区间并带 240ms 安全缓冲裁切前后静音，同时对轻声输入做防削波软增益归一化。
         gain = min(6.0, 0.20 / max(np.abs(samples).max(), 0.001))
         normalized = samples * max(gain, 1.0)
-        if not backend.get_speech_timestamps(normalized, vad, sampling_rate=SAMPLE_RATE):
+        speech_ts = backend.get_speech_timestamps(normalized, vad, sampling_rate=SAMPLE_RATE)
+        if not speech_ts:
             print('""', file=output, flush=True)
             continue
+        decode_samples = prepare_speech_segment(samples, speech_ts, sample_rate=SAMPLE_RATE)
         stream = recognizer.create_stream()
-        stream.accept_waveform(SAMPLE_RATE, samples)
+        stream.accept_waveform(SAMPLE_RATE, decode_samples)
         recognizer.decode_stream(stream)
         text = _spoken_text(stream.result, lambda: backend.get_speech_timestamps(normalized, confirmed_vad, sampling_rate=SAMPLE_RATE))
         print(json.dumps(text, ensure_ascii=False), file=output, flush=True)
