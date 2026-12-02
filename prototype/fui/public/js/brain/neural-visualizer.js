@@ -47,7 +47,7 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
   const doc = containerEl?.ownerDocument || canvasEl?.ownerDocument || null;
   const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
   const reducedQuery = win?.matchMedia ? win.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
-  const particles = createInfinityParticles();
+  const particles = createInfinityParticles(560);
   let fragments = [];
   let memoryOrbs = buildMemoryOrbs();
   let currentRec = null;

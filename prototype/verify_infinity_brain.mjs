@@ -15,21 +15,29 @@ const near = (actual, expected, message, epsilon = 1e-8) => {
 };
 
 function mockContext(width, height) {
-  const stats = { fills: 0, fullFills: 0, clears: 0, strokes: 0, arcs: 0, lines: 0, texts: [], tones: new Set(), shadowViolations: 0 };
+  const stats = { fills: 0, fullFills: 0, clears: 0, strokes: 0, arcs: 0, lines: 0,
+    marks: [], largeDiscs: 0, texts: [], tones: new Set(), shadowViolations: 0 };
   let fillStyle = '#000';
   let shadowBlur = 0;
+  let arcMark = null;
   const ctx = {
     lineWidth: 1, strokeStyle: '#fff', globalAlpha: 1,
     font: '', textAlign: 'left', textBaseline: 'alphabetic',
     save() {}, restore() {}, setTransform() {}, translate() {}, rotate() {}, setLineDash() {},
-    beginPath() {}, closePath() {}, rect() {}, clip() {}, moveTo() {},
+    beginPath() { arcMark = null; }, closePath() {}, rect() {}, clip() {}, moveTo() {},
     lineTo() { stats.lines += 1; },
-    arc() { stats.arcs += 1; },
-    stroke() { stats.strokes += 1; }, fill() { stats.fills += 1; },
+    arc(x, y, r) { stats.arcs += 1; arcMark = { x, y, r }; },
+    stroke() { stats.strokes += 1; },
+    fill() {
+      stats.fills += 1;
+      if (arcMark?.r > 3) stats.largeDiscs += 1;
+      else if (arcMark) stats.marks.push({ ...arcMark, tone: fillStyle });
+    },
     strokeRect() { stats.strokes += 1; },
     fillRect(x, y, w, h) {
       stats.fills += 1;
       if (x <= 0 && y <= 0 && w >= width && h >= height) stats.fullFills += 1;
+      if (w <= 5 && h <= 5) stats.marks.push({ x: x + w / 2, y: y + h / 2, r: Math.max(w, h) / 2, tone: fillStyle });
     },
     clearRect(x, y, w, h) {
       if (x === 0 && y === 0 && w >= width && h >= height) stats.clears += 1;
@@ -94,6 +102,16 @@ eq(cloudA.length, 300, 'particle count');
 deep(cloudA, cloudB, 'particle seeding is deterministic');
 ok(cloudA.every((p) => ['u0', 'v', 'speed', 'size', 'phase', 'tone'].every((key) => key in p)), 'particle fields');
 ok(new Set(cloudA.map((p) => p.tone)).size >= 2, 'starlight tone variation');
+const cloud560 = createInfinityParticles(560);
+eq(cloud560.length, 560, 'desktop stardust count');
+ok(cloud560.every((p) => p.v >= -1 && p.v <= 1 && p.size >= 0.6 && p.size <= 1.9),
+  'feathered particle bounds and delicate sizes');
+ok(cloud560.reduce((sum, p) => sum + Math.abs(p.v), 0) / cloud560.length < 0.4,
+  'Gaussian-like stardust concentrates toward ribbon center');
+const cyanShare = cloud560.filter((p) => p.tone === '#5ce6ff').length / cloud560.length;
+const whiteShare = cloud560.filter((p) => p.tone === '#dfeaf0').length / cloud560.length;
+ok(cyanShare > 0.7 && cyanShare < 0.85 && whiteShare > 0.1 && whiteShare < 0.25,
+  'ribbon palette remains mostly ice cyan with starlight white');
 
 const fragments = [
   { id: 'soul-1', kind: 'soul', label: 'Profile', detail: 'Soul fact' },
@@ -134,12 +152,24 @@ const renderOpts = {
 const deck = mockContext(640, 224);
 const deckResult = renderInfinityBrain(deck.ctx, 640, 224, renderOpts);
 ok(deck.stats.fullFills >= 1, 'Brain Deck fills dark void');
-ok(deck.stats.lines > 20 && deck.stats.strokes > 10, 'ribbon rails and reticles drawn');
-ok(deck.stats.arcs > 8 && deck.stats.fills > 50, 'particles, spheres, pulses, and core drawn');
+ok(deck.stats.strokes < 48 && deck.stats.lines < 40, 'no continuous guide rail stroke segments');
+ok(deck.stats.marks.length > 400 && deck.stats.fills > 50, 'stardust, sphere points, and pulses drawn');
 eq(deck.stats.shadowViolations, 0, 'Brain Deck never blurs');
 ok(deckResult.hitTargets.some((target) => target.id === 'brain'), 'brain core hit target');
 ok(deckResult.hitTargets.some((target) => target.id === 'soul-1'), 'memory orb hit target');
 ok(deckResult.hitTargets.every((target) => Number.isFinite(target.sx) && Number.isFinite(target.sy) && target.r > 0), 'finite hit targets');
+const isolated = mockContext(640, 224);
+const isolatedResult = renderInfinityBrain(isolated.ctx, 640, 224,
+  { ...renderOpts, particles: [], memoryOrbs: [], transparentBg: true });
+ok(isolated.stats.strokes <= 12 && isolated.stats.lines <= 8,
+  'isolated spheres and comets have no guide rails');
+eq(isolated.stats.largeDiscs, 0, 'Brain and major nodes have no solid discs');
+eq(isolated.stats.shadowViolations, 0, 'isolated particles never use shadow blur');
+for (const target of isolatedResult.hitTargets) {
+  const nearby = isolated.stats.marks.filter((mark) => Math.hypot(mark.x - target.sx, mark.y - target.sy)
+    < (target.kind === 'brain' ? 42 : 23));
+  ok(nearby.length >= (target.kind === 'brain' ? 44 : 14), `${target.id} is sculpted from sphere particles`);
+}
 const stageCompact = mockContext(352, 124);
 const compactResult = renderInfinityBrain(stageCompact.ctx, 352, 124, { ...renderOpts, transparentBg: true, compact: true });
 ok(stageCompact.stats.clears >= 1, 'compact stage clears transparent frame');

@@ -11,7 +11,8 @@ export const THINK_STAGES = [
 ];
 
 const HEX_FRAMES = ['0x5F', '::PKT', '0xA4', '1011·01', '0x7E', 'Q-BUS', 'SYN::FF', '550W//RX'];
-const PARTICLES = createInfinityParticles(270);
+const COMPACT_PARTICLES = createInfinityParticles(320);
+const FULL_PARTICLES = createInfinityParticles(460);
 const cleanTag = (raw, max = 12) => String(raw || '').trim().replace(/\s+/g, '_').toUpperCase().slice(0, max);
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -55,7 +56,6 @@ function drawStreamAccents(ctx, w, h, tokens, sec, full) {
   const y = full ? 118 : 11;
   const step = full ? 17 : 11;
   ctx.save();
-  ctx.lineWidth = 1;
   ctx.font = `${full ? 10 : 8}px "JetBrains Mono", ui-monospace, monospace`;
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
@@ -63,16 +63,12 @@ function drawStreamAccents(ctx, w, h, tokens, sec, full) {
     const shift = full ? ((sec * 7 + i * 11) % 18) : 0;
     const py = y + i * step;
     if (py > h - 12) break;
-    ctx.strokeStyle = i === 1 ? 'rgba(255, 180, 68, 0.48)' : 'rgba(92, 230, 255, 0.30)';
-    ctx.beginPath(); ctx.moveTo(x, py + 4.5); ctx.lineTo(x + (full ? 13 : 6), py + 4.5); ctx.stroke();
     ctx.fillStyle = i === 1 ? 'rgba(255, 180, 68, 0.84)' : 'rgba(150, 209, 223, 0.68)';
     ctx.fillText(tokens[i], x + (full ? 19 : 9) + shift, py);
     ctx.fillRect(x + (full ? 2 : 1), py + 4, 1, 1);
   }
   if (full) {
     const baseY = h - 28;
-    ctx.strokeStyle = 'rgba(92, 230, 255, 0.24)';
-    ctx.beginPath(); ctx.moveTo(25, baseY + 0.5); ctx.lineTo(Math.min(w * 0.27, 280), baseY + 0.5); ctx.stroke();
     ctx.fillStyle = 'rgba(92, 230, 255, 0.52)';
     ctx.fillText('550W // MEMORY · COGNITION · ACTION', 27, baseY + 5);
   }
@@ -110,7 +106,8 @@ export function drawQuantumPulseMatrix(ctx, canvasOrW, stateOrH, nowOrState, sup
     yaw: Number.isFinite(Number(opts.yaw)) ? Number(opts.yaw) : 0.28,
     pitch: Number.isFinite(Number(opts.pitch)) ? Number(opts.pitch) : 0.26,
     stages: THINK_STAGES, activeStageIdx: phaseIdx, memoryOrbs,
-    particles: opts.particles || PARTICLES, transparentBg: true, compact: !full, fullStage: full,
+    particles: opts.particles || (full ? FULL_PARTICLES : COMPACT_PARTICLES),
+    transparentBg: true, compact: !full, fullStage: full,
     isError: Boolean(state.isError), hoveredId: opts.hoveredId || null, reducedMotion: reduced,
     headerLeft: '', headerRight: '',
   });
