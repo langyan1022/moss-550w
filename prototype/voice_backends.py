@@ -292,7 +292,11 @@ def _resolve_smart_turn_model_path() -> Path | None:
 
 def get_smart_turn_status() -> dict[str, Any]:
     """Check Smart-Turn v3.2 CPU ONNX readiness without exposing local filesystem paths."""
-    ort_ok = importlib.util.find_spec("onnxruntime") is not None
+    try:
+        ort_ok = importlib.util.find_spec("onnxruntime") is not None
+        if ort_ok: __import__("onnxruntime")  # A package can exist while its Windows DLL cannot load.
+    except (ImportError, OSError):
+        ort_ok = False
     model_path = _resolve_smart_turn_model_path()
     model_name = "smart-turn-v3.2-cpu"
     if model_path is not None:

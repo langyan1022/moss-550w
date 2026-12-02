@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import {
+  sampleInfinityPoint, projectPoint3D, createInfinityParticles,
+  buildMemoryOrbs, buildMajorNodes, renderInfinityBrain, findHitTarget,
+} from './fui/public/js/brain/infinity-particle-engine.js';
+import { THINK_STAGES, buildStreamTokens, drawQuantumPulseMatrix } from './fui/public/js/stage-think-canvas.js';
+
+let assertions = 0;
+const ok = (value, message) => { assertions += 1; assert.ok(value, message); };
+const eq = (actual, expected, message) => { assertions += 1; assert.equal(actual, expected, message); };
+const deep = (actual, expected, message) => { assertions += 1; assert.deepEqual(actual, expected, message); };
+const near = (actual, expected, message, epsilon = 1e-8) => {
+  assertions += 1;
+  assert.ok(Math.abs(actual - expected) <= epsilon, `${message}: ${actual} vs ${expected}`);
+};
+
+function mockContext(width, height) {
+  const stats = { fills: 0, fullFills: 0, clears: 0, strokes: 0, arcs: 0, lines: 0, texts: [], tones: new Set(), shadowViolations: 0 };
+  let fillStyle = '#000';
+  let shadowBlur = 0;
+  const ctx = {
+    lineWidth: 1, strokeStyle: '#fff', globalAlpha: 1,
+    font: '', textAlign: 'left', textBaseline: 'alphabetic',
+    save() {}, restore() {}, setTransform() {}, translate() {}, rotate() {}, setLineDash() {},
+    beginPath() {}, closePath() {}, rect() {}, clip() {}, moveTo() {},
+    lineTo() { stats.lines += 1; },
+    arc() { stats.arcs += 1; },
+    stroke() { stats.strokes += 1; }, fill() { stats.fills += 1; },
+    strokeRect() { stats.strokes += 1; },
+    fillRect(x, y, w, h) {
+      stats.fills += 1;
+      if (x <= 0 && y <= 0 && w >= width && h >= height) stats.fullFills += 1;
+    },
+    clearRect(x, y, w, h) {
+      if (x === 0 && y === 0 && w >= width && h >= height) stats.clears += 1;
+    },
+    fillText(value) { stats.texts.push(String(value)); },
+    measureText(value) { return { width: String(value).length * 6 }; },
+  };
+  Object.defineProperty(ctx, 'fillStyle', {
+    get: () => fillStyle,
+    set(value) { fillStyle = value; stats.tones.add(String(value)); },
+  });
+  Object.defineProperty(ctx, 'shadowBlur', {
+    get: () => shadowBlur,
+    set(value) { shadowBlur = value; if (Number(value) > 0) stats.shadowViolations += 1; },
+  });
+  return { ctx, stats };
+}
+
+// Bernoulli centerline, depth-separated crossing, and Möbius ribbon closure.
+const shape = { a: 2.4, b: 1.3, cDepth: 0.75, ribbonW: 0.28 };
+const p0 = sampleInfinityPoint(0, 0, shape);
+const pPi = sampleInfinityPoint(Math.PI, 0, shape);
+const up = sampleInfinityPoint(Math.PI / 2, 0, shape);
+const down = sampleInfinityPoint(3 * Math.PI / 2, 0, shape);
+near(p0.x, 2.4, 'right apex');
+near(pPi.x, -2.4, 'left apex');
+near(p0.y, 0, 'right apex y');
+near(up.x, 0, 'center crossing x');
+near(up.y, 0, 'center crossing y');
+ok(up.z > 0 && down.z < 0, 'crossing strands must separate in depth');
+near(up.z, -down.z, 'symmetric crossing depth');
+near(sampleInfinityPoint(0.7, 0, shape).x, -sampleInfinityPoint(Math.PI - 0.7, 0, shape).x, 'loop symmetry');
+const ribbonA = sampleInfinityPoint(0.8, 1, shape);
+const ribbonB = sampleInfinityPoint(0.8, -1, shape);
+ok(Math.hypot(ribbonA.x - ribbonB.x, ribbonA.y - ribbonB.y, ribbonA.z - ribbonB.z) > 0.1, 'ribbon has visible width');
+const twistA = sampleInfinityPoint(0.8, 0.6, shape);
+const twistB = sampleInfinityPoint(0.8 + Math.PI * 2, -0.6, shape);
+near(twistA.x, twistB.x, 'Möbius closure x');
+near(twistA.y, twistB.y, 'Möbius closure y');
+near(twistA.z, twistB.z, 'Möbius closure z');
+for (let i = 0; i < 24; i += 1) {
+  const pt = sampleInfinityPoint(i * Math.PI / 6, (i % 5 - 2) / 2, shape);
+  ok(Object.values(pt).every(Number.isFinite), `finite ribbon coordinate ${i}`);
+}
+
+const camera = { yaw: 0, pitch: 0, width: 640, height: 224 };
+const farther = projectPoint3D({ x: 0, y: 0, z: -1 }, camera);
+const closer = projectPoint3D({ x: 0, y: 0, z: 1 }, camera);
+ok(closer.scale > farther.scale, 'closer z must project larger');
+ok(Number.isFinite(closer.depthNorm), 'finite depth normalization');
+ok(Number.isFinite(closer.sx) && Number.isFinite(closer.sy), 'finite projected coordinates');
+const yaw0 = projectPoint3D({ x: 1, y: 0, z: 0 }, camera);
+const yaw1 = projectPoint3D({ x: 1, y: 0, z: 0 }, { ...camera, yaw: 0.45 });
+const pitch0 = projectPoint3D({ x: 0, y: 1, z: 0 }, camera);
+const pitch1 = projectPoint3D({ x: 0, y: 1, z: 0 }, { ...camera, pitch: 0.45 });
+ok(Math.abs(yaw0.sx - yaw1.sx) > 1e-4 || Math.abs(yaw0.z - yaw1.z) > 1e-4, 'yaw changes projection');
+ok(Math.abs(pitch0.sy - pitch1.sy) > 1e-4 || Math.abs(pitch0.z - pitch1.z) > 1e-4, 'pitch changes projection');
+
+const cloudA = createInfinityParticles(300);
+const cloudB = createInfinityParticles(300);
+eq(cloudA.length, 300, 'particle count');
+deep(cloudA, cloudB, 'particle seeding is deterministic');
+ok(cloudA.every((p) => ['u0', 'v', 'speed', 'size', 'phase', 'tone'].every((key) => key in p)), 'particle fields');
+ok(new Set(cloudA.map((p) => p.tone)).size >= 2, 'starlight tone variation');
+
+const fragments = [
+  { id: 'soul-1', kind: 'soul', label: 'Profile', detail: 'Soul fact' },
+  { id: 'sag-1', kind: 'sag', label: 'Graph', detail: 'SAG edge' },
+  { id: 'rsi-1', kind: 'rsi', label: 'Rule', detail: 'Applied rule' },
+  { id: 'blocked-1', kind: 'blocked', label: 'Guard', detail: 'Suppressed rule' },
+];
+const traceRec = {
+  soulHits: [{ id: 'soul-1' }], sagHits: ['sag-1'],
+  rsiApplied: [{ id: 'rsi-1' }], rsiSuppressed: ['blocked-1'],
+};
+const orbs = buildMemoryOrbs(fragments, traceRec);
+eq(orbs.length, 4, 'real fragments retained');
+for (const kind of ['soul', 'sag', 'rsi', 'blocked']) ok(orbs.some((orb) => orb.kind === kind), `${kind} orb mapped`);
+ok(orbs.every((orb) => orb.hit), 'turn hit records light matching fragments');
+ok(orbs.every((orb) => Number.isFinite(orb.u) && Number.isFinite(orb.v)), 'orbs lie on ribbon');
+ok(orbs.find((orb) => orb.kind === 'sag').tone === '#52e58c', 'SAG emerald');
+ok(orbs.find((orb) => orb.kind === 'rsi').tone === '#ffb444', 'RSI amber');
+ok(orbs.find((orb) => orb.kind === 'blocked').tone === '#ff5c4d', 'blocked red');
+const formattedHits = buildMemoryOrbs([
+  { id: 'soul-profile:favorite', kind: 'soul', label: 'favorite', detail: 'favorite=tea' },
+  { id: 'sag-entity:Europa', kind: 'sag', label: 'Europa', detail: 'PLANET' },
+  { id: 'rsi:17', kind: 'rsi', label: 'Rule 17', detail: 'Prefer local context' },
+], { soulHits: ['favorite=tea'], sagHits: ['Europa'], rsiApplied: ['L#17 Prefer local context'] });
+ok(formattedHits.every((orb) => orb.hit), 'formatted UI trace hits match real fragments');
+const ghosts = buildMemoryOrbs();
+eq(ghosts.length, 14, 'standby ghost count');
+ok(ghosts.every((orb) => orb.ghost), 'standby orbs marked ghost');
+const nodes = buildMajorNodes(THINK_STAGES);
+eq(nodes.length, 7, 'center plus six cognitive nodes');
+ok(nodes.some((node) => node.id === 'brain' && node.label === '550W BRAIN'), 'center brain node');
+for (const stage of THINK_STAGES) ok(nodes.some((node) => node.id === stage.id), `${stage.id} major node`);
+
+const renderOpts = {
+  timeSec: 1.25, yaw: 0.28, pitch: 0.26, stages: THINK_STAGES,
+  activeStageIdx: 3, replayProgress: 0.5, memoryOrbs: orbs, particles: cloudA,
+};
+const deck = mockContext(640, 224);
+const deckResult = renderInfinityBrain(deck.ctx, 640, 224, renderOpts);
+ok(deck.stats.fullFills >= 1, 'Brain Deck fills dark void');
+ok(deck.stats.lines > 20 && deck.stats.strokes > 10, 'ribbon rails and reticles drawn');
+ok(deck.stats.arcs > 8 && deck.stats.fills > 50, 'particles, spheres, pulses, and core drawn');
+eq(deck.stats.shadowViolations, 0, 'Brain Deck never blurs');
+ok(deckResult.hitTargets.some((target) => target.id === 'brain'), 'brain core hit target');
+ok(deckResult.hitTargets.some((target) => target.id === 'soul-1'), 'memory orb hit target');
+ok(deckResult.hitTargets.every((target) => Number.isFinite(target.sx) && Number.isFinite(target.sy) && target.r > 0), 'finite hit targets');
+const stageCompact = mockContext(352, 124);
+const compactResult = renderInfinityBrain(stageCompact.ctx, 352, 124, { ...renderOpts, transparentBg: true, compact: true });
+ok(stageCompact.stats.clears >= 1, 'compact stage clears transparent frame');
+eq(stageCompact.stats.fullFills, 0, 'compact stage never paints opaque backdrop');
+ok(compactResult.hitTargets.length >= 7, 'compact stage exposes nodes');
+const stageFull = mockContext(900, 560);
+const fullResult = renderInfinityBrain(stageFull.ctx, 900, 560, { ...renderOpts, transparentBg: true, fullStage: true });
+ok(stageFull.stats.clears >= 1, 'full stage clears transparent frame');
+eq(stageFull.stats.fullFills, 0, 'full stage never paints opaque backdrop');
+ok(fullResult.hitTargets.length >= 7, 'full stage exposes nodes');
+eq(stageFull.stats.shadowViolations, 0, 'full stage never blurs');
+
+const brain = deckResult.hitTargets.find((target) => target.id === 'brain');
+const soul = deckResult.hitTargets.find((target) => target.id === 'soul-1');
+eq(findHitTarget([brain], brain.sx, brain.sy)?.id, 'brain', 'brain center hover');
+eq(findHitTarget([soul], soul.sx, soul.sy)?.id, 'soul-1', 'star-orb center hover');
+eq(findHitTarget([brain], brain.sx + brain.r + 2, brain.sy, 3)?.id, 'brain', 'hover pad');
+eq(findHitTarget(deckResult.hitTargets, -10000, -10000), null, 'far hover miss');
+
+// The legacy canvas signature and stream token contract remain callable.
+eq(THINK_STAGES.length, 6, 'six thinking stages');
+const state = { phaseIdx: 3, memoryHits: 4, toolCount: 1, activeToolLabel: 'SAG search', route: 'LOCAL', model: 'MOSS' };
+const tokens = buildStreamTokens(state);
+ok(tokens.includes('0x550W'), 'legacy stream prefix');
+ok(tokens.some((token) => token.includes('MEM:04')), 'legacy memory count');
+ok(tokens.some((token) => token.startsWith('CRC:')), 'legacy CRC token');
+const legacyCtx = mockContext(352, 124);
+const canvas = { width: 352, height: 124, getBoundingClientRect: () => ({ width: 352, height: 124 }) };
+let emittedTargets = null;
+drawQuantumPulseMatrix(legacyCtx.ctx, canvas, state, 1250, {
+  dpr: 1, reduced: false, onHitTargets(targets) { emittedTargets = targets; },
+});
+ok(legacyCtx.stats.clears >= 1, 'legacy stage canvas clears');
+eq(legacyCtx.stats.fullFills, 0, 'legacy stage canvas stays transparent');
+eq(legacyCtx.stats.shadowViolations, 0, 'legacy stage canvas never blurs');
+ok(Array.isArray(emittedTargets) && emittedTargets.some((target) => target.id === 'brain'), 'stage hover targets callback');
+const directCtx = mockContext(352, 124);
+const directResult = drawQuantumPulseMatrix(directCtx.ctx, 352, 124, { ...state, memoryHits: 2 }, {
+  dpr: 1, full: false, yaw: 0, pitch: 0, timeSec: 1.25,
+  memoryFragments: fragments,
+});
+ok(directCtx.stats.clears >= 1, 'direct size signature clears transparent stage');
+eq(directCtx.stats.fullFills, 0, 'direct size signature stays transparent');
+ok(directResult.hitTargets.some((target) => target.id === 'soul-1'), 'live stage retains real fragments');
+ok(directResult.hitTargets.filter((target) => target.id.startsWith('live-memory-') && target.hit).length === 2,
+  'live memory count lights count-only signal orbs');
+const defaultAngle = drawQuantumPulseMatrix(mockContext(352, 124).ctx, 352, 124, state, { full: false, timeSec: 1.25 });
+const directPerceive = directResult.hitTargets.find((target) => target.id === 'perceive');
+const defaultPerceive = defaultAngle.hitTargets.find((target) => target.id === 'perceive');
+ok(Math.abs(directPerceive.sx - defaultPerceive.sx) > 1e-3 || Math.abs(directPerceive.sy - defaultPerceive.sy) > 1e-3,
+  'explicit zero yaw and pitch remain valid');
+
+console.log(`INFINITY_BRAIN_OK · ${assertions} deterministic assertions`);

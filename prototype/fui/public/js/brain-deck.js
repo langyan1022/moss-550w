@@ -25,12 +25,40 @@ async function apiJson(url, options = {}) {
   return data;
 }
 
+function extractNeuralFragments(overview, soul) {
+  const fragments = [];
+  const add = (kind, id, label, detail) => {
+    const cleanLabel = String(label || '').trim();
+    if (cleanLabel) fragments.push({ id: String(id), kind, label: cleanLabel.slice(0, 42), detail: String(detail || cleanLabel).trim().slice(0, 140), hit: false });
+  };
+  for (const item of (soul?.memories || []).slice(0, 6)) {
+    add('soul', `soul-memory:${item.id}`, item.topic || item.text?.slice(0, 30), item.text);
+  }
+  for (const item of (soul?.profile || []).slice(0, 4)) {
+    add('soul', `soul-profile:${item.key}`, item.key, `${item.key}=${item.value}`);
+  }
+  for (const item of (soul?.beliefs || []).filter((belief) => belief.status === 'active').slice(0, 3)) {
+    add('soul', `soul-belief:${item.id}`, item.key || item.statement?.slice(0, 30), item.statement);
+  }
+  for (const item of (overview?.sag?.top_entities || []).slice(0, 5)) {
+    add('sag', `sag-entity:${item.name}`, item.name, `${item.kind || 'CONCEPT'} · ${item.degree || 0} edges`);
+  }
+  for (const item of (overview?.sag?.recent_events || []).slice(0, 3)) {
+    add('sag', `sag-event:${item.id}`, item.title, item.source || 'KNOWLEDGE EVENT');
+  }
+  for (const item of (overview?.rsi?.lessons || []).slice(0, 7)) {
+    add('rsi', `rsi:${item.id}`, item.trigger || item.scope || `RULE ${item.id}`, item.rule);
+  }
+  return fragments.slice(0, 28);
+}
+
 export function createBrainDeckController({
   getMode,
   isPaused,
   onSendPrompt,
   onSpeakBriefing,
   onAddLog,
+  onMemoryFragments,
 }) {
   const dlg = document.getElementById('dlg-brain');
   const openBtn = document.getElementById('strip-brain-btn');
@@ -265,8 +293,11 @@ export function createBrainDeckController({
     neuralViz.setVisible(false);
   });
 
-  function renderOverview(data) {
+  function renderOverview(data, soulSnapshot = null) {
     if (!data) return;
+    const fragments = extractNeuralFragments(data, soulSnapshot);
+    neuralViz.setMemoryFragments(fragments);
+    onMemoryFragments?.(fragments);
     const rsi = data.rsi || {};
     const sag = data.sag || {};
     const pulse = data.pulse || {};
@@ -450,12 +481,13 @@ export function createBrainDeckController({
   async function refresh() {
     if (getMode?.() !== 'live') return null;
     try {
-      const [data, timeline, readiness] = await Promise.all([
+      const [data, soulSnapshot, timeline, readiness] = await Promise.all([
         apiJson('/api/brain/overview'),
+        apiJson('/api/soul').catch(() => null),
         apiJson('/api/brain/emotions/timeline').catch(() => null),
         apiJson('/api/system/readiness').catch(() => null),
       ]);
-      renderOverview(data);
+      renderOverview(data, soulSnapshot);
       if (timeline) emotionArcView.render(timeline);
       readinessView.render(readiness);
       return data;

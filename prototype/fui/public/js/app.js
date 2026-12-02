@@ -720,6 +720,7 @@ onLocaleChange(() => {
 const brainDeck = createBrainDeckController({
   getMode: () => api.getMode(),
   isPaused: () => api.isPaused(),
+  onMemoryFragments: (fragments) => stageThinkMatrix.setMemoryFragments?.(fragments),
   onSendPrompt: (prompt) => {
     commsDrawer?.open();
     if (prompt) void dialogue.fillComposer(prompt, { submit: true });

@@ -1,20 +1,16 @@
-/**
- * MOSS 550W 3D Stage Unified Draggable Quantum Thinking Matrix (#stage-think-matrix).
- * Pure factory-injected DOM controller — zero bare DOM queries.
- */
+/** Factory-injected controller for the Stage Infinity thinking matrix. */
 import { t } from './i18n.js';
 import { THINK_STAGES, drawQuantumPulseMatrix } from './stage-think-canvas.js';
+import { findHitTarget } from './brain/infinity-particle-engine.js';
 import { createHudCardDrag } from './hud/card-drag.js';
-
 const STAGE_IDX = Object.fromEntries(THINK_STAGES.map((s, i) => [s.id, i]));
 const CARD_TYPE = 'think-matrix';
 const tr = (key, fallback) => { const v = t(key); return v === key ? fallback : v; };
-
+const clampPitch = (v) => Math.max(-0.68, Math.min(0.68, v));
 function normalizePhase(raw) {
   const p = String(raw || '').trim().toLowerCase();
   return p === 'synth' ? 'synthesize' : (p in STAGE_IDX ? p : 'perceive');
 }
-
 function parseStartMs(payload, nowWall) {
   if (Number.isFinite(Number(payload.elapsed_ms)) && Number(payload.elapsed_ms) >= 0) return nowWall - Number(payload.elapsed_ms);
   const raw = payload.started_at;
@@ -25,85 +21,73 @@ function parseStartMs(payload, nowWall) {
   }
   return nowWall;
 }
-
 function extractActiveTool(rawTools) {
   if (!Array.isArray(rawTools)) {
     const n = Number(rawTools);
     return { toolCount: Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0, activeToolLabel: '' };
   }
-  const items = rawTools.map((x) => (
-    typeof x === 'string'
-      ? { label: x.trim(), status: '' }
-      : { label: String(x?.label || x?.name || '').trim(), status: String(x?.status || '').toLowerCase() }
+  const items = rawTools.map((x) => (typeof x === 'string'
+    ? { label: x.trim(), status: '' }
+    : { label: String(x?.label || x?.name || '').trim(), status: String(x?.status || '').toLowerCase() }
   )).filter((x) => x.label);
   const running = items.find((x) => x.status === 'running');
-  return { toolCount: items.length, activeToolLabel: running ? running.label : (items.length ? items[items.length - 1].label : '') };
+  return { toolCount: items.length, activeToolLabel: running ? running.label : (items.at(-1)?.label || '') };
 }
-
 function normalizePayload(raw, nowWall) {
   if (!raw || typeof raw !== 'object') return null;
   const phase = normalizePhase(raw.phase);
   const { toolCount, activeToolLabel } = extractActiveTool(raw.active_tools);
   return {
-    turnId: String(raw.turn_id || raw.id || '__live__'),
-    phase,
-    phaseIdx: STAGE_IDX[phase] ?? 0,
-    startedAtMs: parseStartMs(raw, nowWall),
-    route: String(raw.route || '').trim(),
-    model: String(raw.model || '').trim(),
-    toolCount,
-    activeToolLabel,
+    turnId: String(raw.turn_id || raw.id || '__live__'), phase, phaseIdx: STAGE_IDX[phase] ?? 0,
+    startedAtMs: parseStartMs(raw, nowWall), route: String(raw.route || '').trim(),
+    model: String(raw.model || '').trim(), toolCount, activeToolLabel,
     memoryHits: Math.max(0, Math.round(Number(raw.memory_hits) || 0)),
     detail: String(raw.detail || '').trim(),
     isError: Boolean(raw.error || String(raw.route || '').toLowerCase().includes('error')),
   };
 }
-
 export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl, phaseEl, elapsedEl, metaEl, closeBtn } = {}) {
   const doc = containerEl?.ownerDocument || canvasEl?.ownerDocument || null;
   const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
   const reducedQuery = win?.matchMedia ? win.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
   const dragCtrl = createHudCardDrag();
-  const dragHandleEl = headEl || containerEl?.querySelector?.('.moss-think-matrix__head') || null;
-  const getLayerEl = () => layerEl || containerEl?.parentElement || null;
-
-  let liveState = null;
-  let closedTurnId = null;
-  let previewUntil = 0;
-  let previewStartedAt = 0;
-  let previewTimer = 0;
-  let frozen = false;
-  let rafId = 0;
-  let lastDomKey = '';
-  let lastElapsedTxt = '';
-  let savedApplied = false;
-  let destroyed = false;
-
+  let liveState = null, closedTurnId = null, previewUntil = 0, previewStartedAt = 0, previewTimer = 0;
+  let frozen = false, rafId = 0, lastDomKey = '', lastElapsedTxt = '', savedApplied = false, destroyed = false;
+  let orbitYaw = 0.28, orbitPitch = 0.26, yawSpeed = 0, pitchSpeed = 0, lastOrbitAt = 0, lastInputAt = 0;
+  let dragging = null, hoverTarget = null, hitTargets = [], memoryFragments = [], lastCanvasDrawAt = 0;
   const isReduced = () => Boolean(reducedQuery?.matches);
   const isDocHidden = () => Boolean(doc?.hidden);
-
+  const perfNow = () => win?.performance?.now?.() ?? Date.now();
   function effectiveState(nowWall) {
     if (liveState && liveState.turnId !== closedTurnId) return { ...liveState, isPreview: false };
-    if (previewUntil > nowWall) {
-      const stepIdx = Math.min(THINK_STAGES.length - 1, Math.floor((Math.max(0, nowWall - previewStartedAt) / 750) % THINK_STAGES.length));
-      const st = THINK_STAGES[stepIdx];
-      return {
-        turnId: '__preview__', phase: st.id, phaseIdx: stepIdx, startedAtMs: previewStartedAt,
-        route: '550W-CORE', model: 'QUANTUM-SYNAPSE',
-        toolCount: stepIdx >= 3 ? 1 : 0, activeToolLabel: stepIdx >= 3 ? 'SAG 知识图谱检索' : '',
-        memoryHits: stepIdx >= 1 ? 3 : 0, detail: tr('think.active_hint', '6-stage cognitive telemetry'),
-        isError: false, isPreview: true,
-      };
-    }
-    return null;
+    if (previewUntil <= nowWall) return null;
+    const idx = Math.min(THINK_STAGES.length - 1, Math.floor((Math.max(0, nowWall - previewStartedAt) / 750) % THINK_STAGES.length));
+    const st = THINK_STAGES[idx];
+    return {
+      turnId: '__preview__', phase: st.id, phaseIdx: idx, startedAtMs: previewStartedAt,
+      route: '550W-CORE', model: 'QUANTUM-SYNAPSE', toolCount: idx >= 3 ? 1 : 0,
+      activeToolLabel: idx >= 3 ? 'SAG 知识图谱检索' : '', memoryHits: idx >= 1 ? 3 : 0,
+      detail: tr('think.active_hint', '6-stage cognitive telemetry'), isError: false, isPreview: true,
+    };
   }
 
-  function makeBadge(text, state) {
+  function makeBadge(value, state) {
     const span = doc.createElement('span');
     span.className = 'fui-badge fui-num';
     if (state) span.dataset.state = state;
-    span.textContent = text;
+    span.textContent = value;
     return span;
+  }
+
+  function writeHoverMeta(state) {
+    if (!metaEl || !hoverTarget) return;
+    const tag = hoverTarget.kind === 'brain' ? '550W BRAIN'
+      : hoverTarget.kind === 'node' ? 'STAGE' : String(hoverTarget.id || '').startsWith('live-memory-')
+        ? 'MEM' : String(hoverTarget.kind || 'MEM').toUpperCase();
+    const detail = hoverTarget.kind === 'brain'
+      ? `${THINK_STAGES[state.phaseIdx]?.short || 'PERCEIVE'} · MEM ${state.memoryHits}`
+      : (hoverTarget.detail || '');
+    metaEl.textContent = `${hoverTarget.kind === 'brain' ? '' : `${tag} · `}${hoverTarget.label}${detail ? ` · ${detail}` : ''}`.slice(0, 110);
   }
 
   function syncDomReadouts(state, nowWall, force = false) {
@@ -115,13 +99,10 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     }
     const stage = THINK_STAGES[state.phaseIdx] || THINK_STAGES[0];
     const phaseLabel = tr(`think.stage_${stage.id}`, stage.short);
-    const domKey = [
-      state.isPreview, stage.id, state.route, state.model,
-      state.memoryHits, state.toolCount, state.activeToolLabel, state.detail, phaseLabel,
-    ].join('|');
-    if (!force && domKey === lastDomKey) return;
-    lastDomKey = domKey;
-
+    const key = [state.isPreview, stage.id, state.route, state.model, state.memoryHits,
+      state.toolCount, state.activeToolLabel, state.detail, phaseLabel].join('|');
+    if (!force && key === lastDomKey) return;
+    lastDomKey = key;
     if (phaseEl) {
       phaseEl.textContent = `${stage.code} · ${phaseLabel}`;
       phaseEl.dataset.state = state.isError ? 'crit' : (state.isPreview ? 'data' : (stage.id === 'affect' ? 'ok' : 'warn'));
@@ -135,36 +116,43 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
       if (state.activeToolLabel) {
         const tag = state.toolCount > 1 ? `${state.activeToolLabel.slice(0, 20)} +${state.toolCount - 1}` : state.activeToolLabel.slice(0, 26);
         nodes.push(makeBadge(tag, 'warn'));
-      } else if (state.toolCount > 0) {
-        nodes.push(makeBadge(`TOOLS ${state.toolCount}`, 'warn'));
-      }
+      } else if (state.toolCount > 0) nodes.push(makeBadge(`TOOLS ${state.toolCount}`, 'warn'));
       if (state.detail && state.detail !== state.activeToolLabel) {
         const det = doc.createElement('span');
-        det.className = 'moss-think-matrix__detail fui-num';
-        det.textContent = state.detail.slice(0, 44);
+        det.className = 'moss-think-matrix__detail fui-num'; det.textContent = state.detail.slice(0, 44);
         nodes.push(det);
       }
       metaEl.replaceChildren(...nodes);
+      if (hoverTarget) writeHoverMeta(state);
     }
-    if (dragHandleEl) dragHandleEl.title = tr('hud.drag_hint', 'Drag to move · Double-click to reset');
+    if (headEl) headEl.title = tr('hud.drag_hint', 'Drag to move · Double-click to reset');
     if (closeBtn) {
-      const closeLabel = tr('think.close', 'Close');
-      closeBtn.setAttribute('aria-label', closeLabel);
-      closeBtn.title = closeLabel;
+      const label = tr('think.close', 'Close');
+      closeBtn.setAttribute('aria-label', label); closeBtn.title = label;
     }
+  }
+
+  function advanceOrbit(nowMs) {
+    const dt = lastOrbitAt ? Math.max(0, Math.min(0.1, (nowMs - lastOrbitAt) / 1000)) : 0;
+    lastOrbitAt = nowMs;
+    if (dragging || frozen || isReduced()) return;
+    orbitYaw += yawSpeed * dt; orbitPitch = clampPitch(orbitPitch + pitchSpeed * dt);
+    const decay = Math.exp(-dt * 4.5); yawSpeed *= decay; pitchSpeed *= decay;
+    if (nowMs - lastInputAt > 2200) orbitYaw += dt * 0.22;
   }
 
   function renderCanvas(state, nowMs) {
     const ctx = canvasEl?.getContext?.('2d');
     if (!ctx || !state) return;
-    drawQuantumPulseMatrix(ctx, canvasEl, state, nowMs, { dpr: Math.min(win?.devicePixelRatio || 1, 1.5), reduced: isReduced(), frozen });
+    advanceOrbit(nowMs);
+    drawQuantumPulseMatrix(ctx, canvasEl, state, nowMs, {
+      dpr: Math.min(win?.devicePixelRatio || 1, 1.5), reduced: isReduced(), frozen,
+      yaw: orbitYaw, pitch: orbitPitch, hoveredId: hoverTarget?.id || null, memoryFragments,
+      onHitTargets: (targets) => { hitTargets = targets; },
+    });
   }
 
-  function stopRaf() {
-    if (rafId && win?.cancelAnimationFrame) win.cancelAnimationFrame(rafId);
-    rafId = 0;
-  }
-
+  function stopRaf() { if (rafId && win?.cancelAnimationFrame) win.cancelAnimationFrame(rafId); rafId = 0; }
   function showMatrixIfNeeded() {
     if (!containerEl) return;
     containerEl.hidden = false;
@@ -175,78 +163,107 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     }
   }
 
-  let lastCanvasDrawAt = 0;
   function tick() {
     rafId = 0;
     if (destroyed) return;
-    const nowWall = Date.now();
-    const state = effectiveState(nowWall);
+    const nowWall = Date.now(), state = effectiveState(nowWall);
     if (!state || frozen || isDocHidden() || Boolean(doc?.fullscreenElement)) {
       if (containerEl) containerEl.hidden = !state;
       if (!state) savedApplied = false;
-      if (state && !isDocHidden() && !doc?.fullscreenElement) { syncDomReadouts(state, nowWall); renderCanvas(state, win?.performance?.now?.() ?? nowWall); }
+      if (state && !isDocHidden() && !doc?.fullscreenElement) {
+        syncDomReadouts(state, nowWall); renderCanvas(state, perfNow());
+      }
       return;
     }
-    showMatrixIfNeeded();
-    syncDomReadouts(state, nowWall);
-    const nowPerf = win?.performance?.now?.() ?? nowWall;
-    if (nowPerf - lastCanvasDrawAt >= 33) {
-      lastCanvasDrawAt = nowPerf;
-      renderCanvas(state, nowPerf);
-    }
+    showMatrixIfNeeded(); syncDomReadouts(state, nowWall);
+    const now = perfNow();
+    if (now - lastCanvasDrawAt >= 33) { lastCanvasDrawAt = now; renderCanvas(state, now); }
     if (!isReduced() && win?.requestAnimationFrame) {
-      rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 550W quantum thinking synaptic canvas; pauses when hidden/fullscreen/frozen/reduced-motion
+      rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/fullscreen/frozen/reduced-motion
     }
   }
 
   function syncLoop(forceDom = false) {
     if (destroyed) return;
-    const nowWall = Date.now();
-    const state = effectiveState(nowWall);
+    const nowWall = Date.now(), state = effectiveState(nowWall);
     if (!state) {
-      stopRaf();
-      if (containerEl) containerEl.hidden = true;
-      savedApplied = false;
-      lastDomKey = '';
-      lastElapsedTxt = '';
+      stopRaf(); if (containerEl) containerEl.hidden = true;
+      savedApplied = false; lastDomKey = ''; lastElapsedTxt = ''; hitTargets = []; hoverTarget = null;
       return;
     }
-    showMatrixIfNeeded();
-    syncDomReadouts(state, nowWall, forceDom);
-    renderCanvas(state, win?.performance?.now?.() ?? nowWall);
+    showMatrixIfNeeded(); syncDomReadouts(state, nowWall, forceDom); renderCanvas(state, perfNow());
     if (frozen || isDocHidden() || isReduced()) { stopRaf(); return; }
     if (!rafId && win?.requestAnimationFrame) {
-      rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 550W quantum thinking synaptic canvas; pauses when hidden/frozen/reduced-motion
+      rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/frozen/reduced-motion
     }
   }
 
   const clearPreviewTimer = () => { if (previewTimer) { clearTimeout(previewTimer); previewTimer = 0; } };
-  const closeOverlay = () => {
-    clearPreviewTimer();
-    previewUntil = 0;
-    if (liveState) closedTurnId = liveState.turnId;
-    syncLoop();
-  };
+  const closeOverlay = () => { clearPreviewTimer(); previewUntil = 0; if (liveState) closedTurnId = liveState.turnId; syncLoop(); };
   const onSync = () => syncLoop();
   const onResize = () => {
     const state = effectiveState(Date.now());
-    if (state && containerEl && !containerEl.hidden) renderCanvas(state, win?.performance?.now?.() ?? Date.now());
+    if (state && containerEl && !containerEl.hidden) renderCanvas(state, perfNow());
   };
-  const detachDrag = null;
+  const pointerPos = (ev) => {
+    const rect = canvasEl?.getBoundingClientRect?.() || { left: 0, top: 0 };
+    return { x: (ev.clientX ?? 0) - (rect.left || 0), y: (ev.clientY ?? 0) - (rect.top || 0) };
+  };
+  const onCanvasDown = (ev) => {
+    if ((typeof ev.button === 'number' && ev.button !== 0) || !effectiveState(Date.now())) return;
+    dragging = { id: ev.pointerId ?? null, x: ev.clientX ?? 0, y: ev.clientY ?? 0, at: perfNow() };
+    yawSpeed = 0; pitchSpeed = 0; lastInputAt = dragging.at;
+    if (ev.pointerId != null) canvasEl?.setPointerCapture?.(ev.pointerId);
+    ev.preventDefault?.();
+  };
+  const onCanvasMove = (ev) => {
+    const state = effectiveState(Date.now());
+    if (!state) return;
+    const now = perfNow();
+    if (dragging && (dragging.id == null || ev.pointerId == null || dragging.id === ev.pointerId)) {
+      const dx = (ev.clientX ?? dragging.x) - dragging.x, dy = (ev.clientY ?? dragging.y) - dragging.y;
+      const dt = Math.max(0.016, (now - dragging.at) / 1000);
+      orbitYaw += dx * 0.006; orbitPitch = clampPitch(orbitPitch + dy * 0.0045);
+      yawSpeed = dx * 0.006 / dt; pitchSpeed = dy * 0.0045 / dt;
+      dragging.x = ev.clientX ?? dragging.x; dragging.y = ev.clientY ?? dragging.y; dragging.at = now;
+      lastInputAt = now; renderCanvas(state, now); ev.preventDefault?.(); return;
+    }
+    const p = pointerPos(ev), next = findHitTarget(hitTargets, p.x, p.y);
+    if (next?.id !== hoverTarget?.id) {
+      hoverTarget = next; lastInputAt = now;
+      if (next) writeHoverMeta(state); else syncDomReadouts(state, Date.now(), true);
+      renderCanvas(state, now);
+    }
+  };
+  const onCanvasUp = (ev) => {
+    if (!dragging || (dragging.id != null && ev.pointerId != null && dragging.id !== ev.pointerId)) return;
+    try { if (ev.pointerId != null) canvasEl?.releasePointerCapture?.(ev.pointerId); } catch { /* capture already released */ }
+    dragging = null; lastInputAt = perfNow();
+  };
+  const onCanvasLeave = () => {
+    if (!hoverTarget) return;
+    hoverTarget = null;
+    const state = effectiveState(Date.now());
+    if (state) { syncDomReadouts(state, Date.now(), true); renderCanvas(state, perfNow()); }
+  };
+  const onCanvasDblClick = () => {
+    orbitYaw = 0.28; orbitPitch = 0.26; yawSpeed = 0; pitchSpeed = 0;
+    lastInputAt = perfNow(); onResize();
+  };
 
   doc?.addEventListener?.('visibilitychange', onSync);
   doc?.addEventListener?.('fullscreenchange', onSync);
   reducedQuery?.addEventListener?.('change', onSync);
   closeBtn?.addEventListener?.('click', closeOverlay);
   win?.addEventListener?.('resize', onResize);
-
+  const pointerHandlers = [
+    ['pointerdown', onCanvasDown], ['pointermove', onCanvasMove], ['pointerup', onCanvasUp],
+    ['pointercancel', onCanvasUp], ['pointerleave', onCanvasLeave], ['dblclick', onCanvasDblClick],
+  ];
+  pointerHandlers.forEach(([name, fn]) => canvasEl?.addEventListener?.(name, fn));
   let resizeObs = null;
   if (win?.ResizeObserver && canvasEl) {
-    resizeObs = new win.ResizeObserver(() => {
-      const state = effectiveState(Date.now());
-      if (state && containerEl && !containerEl.hidden) renderCanvas(state, win?.performance?.now?.() ?? Date.now());
-    });
-    resizeObs.observe(canvasEl);
+    resizeObs = new win.ResizeObserver(onResize); resizeObs.observe(canvasEl);
   }
 
   return {
@@ -258,28 +275,25 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     },
     preview(durationMs = 5200) {
       const ms = Number.isFinite(Number(durationMs)) && Number(durationMs) > 0 ? Number(durationMs) : 5200;
-      const nowWall = Date.now();
-      closedTurnId = null;
-      previewStartedAt = nowWall;
-      previewUntil = nowWall + ms;
+      const nowWall = Date.now(); closedTurnId = null;
+      previewStartedAt = nowWall; previewUntil = nowWall + ms;
       clearPreviewTimer();
       previewTimer = setTimeout(() => { previewTimer = 0; previewUntil = 0; syncLoop(); }, ms + 25);
       syncLoop(true);
     },
     setFrozen(nextFrozen) { frozen = Boolean(nextFrozen); syncLoop(); },
+    setMemoryFragments(fragments) { memoryFragments = Array.isArray(fragments) ? fragments.slice(0, 28) : []; onResize(); },
     refreshI18n() { syncLoop(true); },
     resetPosition() { dragCtrl.clearType(CARD_TYPE, containerEl); },
     isVisible() { return Boolean(!destroyed && (containerEl ? !containerEl.hidden : effectiveState(Date.now()))); },
     destroy() {
-      destroyed = true;
-      stopRaf();
-      clearPreviewTimer();
-      detachDrag?.();
-      resizeObs?.disconnect();
+      destroyed = true; stopRaf(); clearPreviewTimer(); resizeObs?.disconnect();
       doc?.removeEventListener?.('visibilitychange', onSync);
+      doc?.removeEventListener?.('fullscreenchange', onSync);
       reducedQuery?.removeEventListener?.('change', onSync);
       closeBtn?.removeEventListener?.('click', closeOverlay);
       win?.removeEventListener?.('resize', onResize);
+      pointerHandlers.forEach(([name, fn]) => canvasEl?.removeEventListener?.(name, fn));
     },
   };
 }

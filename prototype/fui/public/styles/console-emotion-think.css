@@ -321,8 +321,11 @@
   height: 100%;
   border: none;
   background: transparent;
-  pointer-events: none;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
 }
+.moss-think-matrix__canvas:active { cursor: grabbing; }
 .moss-think-matrix__meta {
   position: absolute;
   top: 62px;
@@ -368,14 +371,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.moss-neural-deck__canvas {
-  display: block;
-  width: 100%;
-  height: 144px;
-  border: 1px solid var(--fui-line-1);
-  border-radius: var(--fui-radius);
-  background: var(--fui-void);
 }
 .moss-neural-deck__stages {
   display: flex;
