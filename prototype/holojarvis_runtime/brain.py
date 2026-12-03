@@ -232,6 +232,7 @@ class Brain:
         """Recognize ordinary tool errors that dispatch returns as text or JSON."""
         result = str(output or "").strip()
         if not result or result.startswith((
+            "提示：", "【防死循环熔断】",
             f"工具「{name}」执行失败", "查询失败", "网络请求失败", "无法连接", "请求超时", "读取失败",
             "抓取网页失败", "网页返回状态码", "当前无法连接", "当前为非管理员", "拒绝", "链接内容类型",
             "无法解析", "无法计算", "未找到", "暂未", "不支持", "格式有误", "请提供", "需要",
@@ -427,6 +428,7 @@ class Brain:
         tool_call_counts = {}
         retried_required = False
         retried_empty = False
+        soft_terminal_results = set()
         max_iterations = 8
         for iteration in range(max_iterations):
             if self._is_cancelled():
@@ -467,7 +469,7 @@ class Brain:
                         sys_prompt = _trim_system_slots(sys_prompt, rem_budget)
             messages = [{"role": "system", "content": sys_prompt}, *body_msgs]
             finish = None
-            preview = on_text if (not active_tools or stream_prose or iteration > 0) and not required else None
+            preview = on_text if (not active_tools or stream_prose or iteration > 0) and not required and not soft_terminal_results else None
             async for choice in self._stream_once(messages, active_tools, required):
                 if self._is_cancelled():
                     raise asyncio.CancelledError("turn cancelled")
@@ -521,8 +523,14 @@ class Brain:
                 self._messages.append({"role": "assistant", "content": content, "tool_calls": tcs})
                 await self._run_tools(tcs)
                 ran_any_tool = True
-                if terminal or (finish_after_tool and len(tcs) == 1 and finish_after_tool(tcs[0]["function"]["name"])):
-                    return self._messages[-1]["content"]
+                instant_receipt = terminal or (
+                    finish_after_tool and len(tcs) == 1 and finish_after_tool(tcs[0]["function"]["name"])
+                )
+                if instant_receipt:
+                    tool_result = str(self._messages[-1].get("content") or "")
+                    if not self._tool_result_failed(names[0], tool_result):
+                        return tool_result
+                    soft_terminal_results.add(tool_result.strip())
                 continue
             if required or (active_tools and finish == "tool_calls"):
                 if iteration < max_iterations - 1 and not retried_required:
@@ -535,13 +543,25 @@ class Brain:
                 if force_synthesis:
                     # Fallback to latest non-empty tool result if model produced empty synthesis
                     last_tool = next((m.get("content", "").strip() for m in reversed(self._messages) if m.get("role") == "tool" and (m.get("content") or "").strip()), "")
-                    if last_tool:
+                    if last_tool and not self._tool_result_failed("", last_tool):
                         return last_tool
+                    if soft_terminal_results:
+                        return "我刚才没接准你的意思，请再说一遍。"
                 if iteration < max_iterations - 1 and not retried_empty:
                     retried_empty = True
                     self._messages.append({"role": "user", "content": "请直接用简洁中文回复刚才的问题。"})
                     continue
                 raise ValueError("模型没有返回文字")
+            if soft_terminal_results and (
+                content.strip() in soft_terminal_results
+                or "提示：" in content or "【防死循环熔断】" in content
+            ):
+                if iteration < max_iterations - 1:
+                    self._messages.append({"role": "user", "content": "不要复述内部工具提示，请自然回应用户刚才的话。"})
+                    continue
+                return "我刚才没接准你的意思，请再说一遍。"
+            if soft_terminal_results and on_text:
+                on_text(content)
             self._messages.append({"role": "assistant", "content": content})
             return content.strip()
 

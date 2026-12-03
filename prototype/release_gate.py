@@ -391,6 +391,9 @@ def run_stage_unit():
     results["v1021_brain_architecture"] = run_cmd([sys.executable, "verify_v1021_brain_architecture.py"], label="verify_v1021_brain_architecture.py")
     print(f"  [PASS] verify_v1021_brain_architecture ({results['v1021_brain_architecture']['seconds']}s, {results['v1021_brain_architecture']['tail']})")
 
+    results["v1022_polish_and_tokens"] = run_cmd([sys.executable, "verify_v1022_polish_and_tokens.py"], label="verify_v1022_polish_and_tokens.py")
+    print(f"  [PASS] verify_v1022_polish_and_tokens ({results['v1022_polish_and_tokens']['seconds']}s, {results['v1022_polish_and_tokens']['tail']})")
+
     results["asr_comprehensive"] = run_cmd([sys.executable, "verify_asr_comprehensive_200.py"], label="verify_asr_comprehensive_200.py (>=400 samples)")
     print(f"  [PASS] verify_asr_comprehensive_200 ({results['asr_comprehensive']['seconds']}s, {results['asr_comprehensive']['tail']})")
 

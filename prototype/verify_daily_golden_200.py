@@ -162,7 +162,7 @@ def build_cat_a() -> list[tuple[str, callable]]:
     add("route_local_mem", lambda: {"save_user_memory", "forget_user_memory"} <= tool_names("local", "忘掉那条旧记忆"))
     add("route_local_note_manage", lambda: "manage_note" in tool_names("local", "归档刚才那条便签"))
     add("route_local_ptr", lambda: "recall_turn_context" in tool_names("local", "回查 turn:a1b2c3d4 详情"))
-    add("route_cloud_lean", lambda: 10 <= len(tool_names("aliyun", "今天天气真不错")) <= 18)
+    add("route_cloud_lean", lambda: 0 < len(tool_names("aliyun", "今天天气真不错")) <= 9)
     add("route_cloud_bye_zero", lambda: len(tool_names("aliyun", "拜拜，先撤了", plain_prose=True)) == 0)
     add("route_cloud_compound", lambda: {"create_timer", "calculate_math"} <= tool_names("aliyun", "20分钟后提醒，顺便算128*15", compound_request=True))
     add("route_colloq_cal_erhua", lambda: (parse_calendar("明儿上午九点半到十点半安排日程：对齐") or {}).get("action") == "calendar_create")

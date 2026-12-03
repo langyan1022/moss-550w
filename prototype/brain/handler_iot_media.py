@@ -6,7 +6,9 @@ import re
 from typing import TYPE_CHECKING
 
 from brain.math_date_tools import _safe_int
+from brain.prompts import is_emotion_vent
 from media_chat import CALM_EXCLUDE_KEYWORDS, CALM_PREFER_KEYWORDS, MOOD_CATEGORIES, track_key
+from media_chat import NEGATION
 from online_bilibili import extract_bvid
 from online_music import parse_online_music_request
 
@@ -244,6 +246,35 @@ async def _h_set_music_sleep_timer(ctx: BrainTurnContext, args: dict) -> str:
 
 async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
     moss = ctx.moss
+    media_ctx = moss._media_context(ctx.turn.get("chat_id")) or {}
+    previous = ctx.earlier if isinstance(ctx.earlier, dict) else {}
+    previous_media = previous.get("media") or {}
+    def has_audio(media):
+        if not isinstance(media, dict):
+            return False
+        selected = media.get("selected")
+        return bool(
+            isinstance(selected, dict) and selected.get("kind") == "audio"
+            or any(isinstance(item, dict) and item.get("kind") == "audio" for item in media.get("items") or ())
+        )
+    earlier_music = has_audio(previous_media) or "play_song" in (previous.get("holo_tools") or ()) or bool(
+        re.search(r"歌|音乐|曲|播放|没放|曲库", str(previous.get("reply") or ""))
+    )
+    audio_active = has_audio(media_ctx) or earlier_music
+    cue_queries = {
+        "中文": "中文歌曲", "华语": "华语流行", "国语": "国语歌曲", "粤语": "粤语歌曲",
+        "日语": "日语歌曲", "英文": "英文歌曲", "英语": "英文歌曲", "轻音乐": "轻音乐",
+        "纯音乐": "纯音乐", "国风": "国风音乐", "女声": "女声歌曲", "男声": "男声歌曲",
+        "民谣": "民谣音乐", "摇滚": "摇滚音乐", "爵士": "爵士音乐", "说唱": "说唱音乐",
+    }
+    user_cue = next((query for cue, query in cue_queries.items() if cue in ctx.colloquial_text), "")
+    arg_cue_text = " ".join(str(part or "") for part in (args.get("title"), args.get("query")))
+    cue_query = user_cue or next((query for cue, query in cue_queries.items() if cue in arg_cue_text), "")
+    audio_followup = bool(
+        audio_active and len(ctx.colloquial_text) <= 40
+        and (user_cue or re.search(r"(?:再|接着|继续).*(?:换|来|放|听)|换(?:个|一|首)|下一首|别的歌", ctx.colloquial_text))
+        and not is_emotion_vent(ctx.text) and not NEGATION.search(ctx.text)
+    )
     fallback_listen = {"action": "listen", "kind": "audio", "query": "", "online": False, "mode": "track", "random_song": True}
     parsed_online = parse_online_music_request(ctx.text)
     raw_source = str(args.get("source") or "").strip().lower()
@@ -254,15 +285,21 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
         (parsed_online and parsed_online.get("online_only"))
         or raw_source in {"online", "navidrome", "audius", "archive", "radiobrowser", "jamendo"}
     )
+    if (is_emotion_vent(ctx.text) or NEGATION.search(ctx.text)) and not ctx.song_requested:
+        return "提示：用户本轮没有要求放歌，无需播放任何音乐，也不要在回复中提播放工具或这句提示，请直接自然回应用户刚才说的话。"
     if ctx.named and not explicit_online:
-        intent = ctx.named
+        intent = dict(ctx.named)
+        if audio_followup:
+            intent.setdefault("play", args.get("play", True) is not False)
+        if audio_followup and cue_query and not intent.get("query"):
+            intent.update(query=cue_query, online=True)
     else:
         follow_play = bool(re.search(
             r"怎么没放|没放出来|没播|放一下|快放|放啊|放吧|来一首|来首|先来|听听歌|放一?首歌|点歌|听歌|再听|换一首|打开.*(?:电台|广播|收音机)|"
             r"(?:播|放|搜|找|打开|来).*?\b(?:audius|navidrome|archive|jamendo)\b",
             ctx.colloquial_text, re.I,
         ))
-        if not (ctx.song_requested or follow_play or explicit_online):
+        if not (ctx.song_requested or follow_play or explicit_online or audio_followup):
             return "提示：用户本轮没有要求放歌，无需播放任何音乐，也不要在回复中提播放工具或这句提示，请直接自然回应用户刚才说的话。"
         title = str(args.get("title") or "").strip().strip("《》")
         artist = str(args.get("artist") or "").strip()
@@ -275,7 +312,7 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
             category = ""
         if artist and track_key(artist) not in track_key(ctx.text):
             artist = ""
-        requested = bool(ctx.offered_song or follow_play or re.search(
+        requested = bool(ctx.offered_song or follow_play or audio_followup or re.search(
             r"想听|我要听|想试听|来一首|来首|来个|开个|点歌|播放|[放播](?:一?首|点|一下|[^心弃松假])|给我放|听(?:一?[首手]|个)|打开.*(?:电台|广播)",
             ctx.colloquial_text,
         ))
@@ -294,11 +331,20 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
             online_q = " ".join(p for p in (title, artist, category) if p).strip()
             if not online_q and parsed_online:
                 online_q = parsed_online.get("query") or ""
+            if audio_followup and cue_query:
+                online_q = cue_query
             intent = {
                 "action": "listen" if play else "search", "kind": "audio", "query": online_q,
                 "online": True, "online_only": True, "explicit_radio": is_radio,
                 "provider": provider_choice, "play": play, "mode": "track",
             }
+        elif audio_followup and cue_query:
+            intent = {
+                "action": "listen" if play else "search", "kind": "audio", "query": cue_query,
+                "online": True, "play": play, "mode": "track",
+            }
+        elif audio_followup and re.search(r"换|下一首|再来", ctx.colloquial_text) and has_audio(media_ctx):
+            intent = {"action": "select", "kind": "audio", "offset": 1, "play": play, "mode": "track"}
         elif category and category in cat_folders and not title:
             calm = category == "助眠"
             intent = {
@@ -316,7 +362,7 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
     local_check_text = f"只查本地 {ctx.text}" if raw_source == "local" else ctx.text
     moss._update(ctx.current_row(), media_in_flight=True)
     try:
-        reply, view = await moss.resolve_media_execution(intent, moss._media_context(ctx.turn.get("chat_id")), ctx.turn, user_text=local_check_text)
+        reply, view = await moss.resolve_media_execution(intent, media_ctx or None, ctx.turn, user_text=local_check_text)
     finally:
         if not moss.closing:
             moss._update(moss._get(ctx.turn["id"]), media_in_flight=False)

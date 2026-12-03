@@ -91,7 +91,7 @@ def run_group2_tool_routing() -> list[tuple[str, bool, str]]:
     lit_tools = names("aliyun", "原样复述这句话", literal_repeat=True)
     cases.append(("G2:cloud_literal_zero_tools", len(lit_tools) == 0, f"got {len(lit_tools)}"))
     prose_tools = names("aliyun", "最近天气真不错", plain_prose=False)
-    cases.append(("G2:cloud_core_lean_budget", 10 <= len(prose_tools) <= 18, f"count={len(prose_tools)}"))
+    cases.append(("G2:cloud_core_lean_budget", 0 < len(prose_tools) <= 9, f"count={len(prose_tools)}"))
 
     # Cloud contextual domain expansion
     cases.append(("G2:cloud_music_pack", {"play_song", "manage_music_pref", "set_music_sleep_timer"} <= names("aliyun", "放一首刀郎的西海情歌", song_requested=True), ""))

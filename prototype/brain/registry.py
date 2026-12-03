@@ -43,7 +43,7 @@ class ToolSpec:
 
 SONG = schema(
     "play_song",
-    "在本机/NAS 曲库（优先）及在线开源曲库（Audius、Internet Archive、Radio Browser 直播电台）或私有 Navidrome 中搜索并播放音乐。仅在用户明确要求放歌、点歌、开音乐电台、在线搜歌或追问没放出来时调用，绝不在用户闲聊或倾诉失眠/疲惫/情绪时主动调用。可按歌名(title)、歌手(artist)、分类/氛围(category)或来源(source)点歌；仅查看版本时 play=false。",
+    "优先播本机/NAS 曲库，也支持 Navidrome、Audius、Internet Archive 和 Radio Browser 电台。仅在用户明确点歌、开电台、在线搜歌、追问没放出来，或音乐的换歌/语言/风格追问时调用；闲聊或情绪倾诉勿主动放歌。可按歌名、歌手、分类或来源检索；只列候选时 play=false。",
     {
         "title": {"type": "string", "description": "歌曲名或电台关键词，可留空（仅按歌手、分类或随机点歌时）。"},
         "artist": {"type": "string", "description": "歌手名，可留空。"},
@@ -63,7 +63,7 @@ SONG = schema(
 )
 BILIBILI_VIDEO_TOOL = schema(
     "play_bilibili_video",
-    "在 B 站（bilibili.com）检索并内嵌播放视频、电影解说、纪录片、科普、动漫番剧、Vlog 或指定 BV 号视频，直接推送到 MOSS 控制台 VID-02 播放器或移动端内嵌播放器。用户说「来个电影看看」「随便放个片子」「找点视频看」等开放请求、想看具体视频或发来 BV 链接时，必须立即选合适的高分电影/视频关键词并调用 play_bilibili_video；绝不能没调工具就口头声称「给你放上了」。仅列候选不立即播放时设 play=false。",
+    "在 B 站检索并内嵌播放电影解说、纪录片、科普、动漫、Vlog 或指定 BV 视频，推送到 VID-02 或移动端。用户说「来个电影看看」「随便放个片子」「找点视频看」、点名视频或发 BV 链接时必须立即选合适高分关键词调用；不能没调工具就声称已播放。只列候选时 play=false。",
     {
         "query": {"type": "string", "description": "B站视频检索关键词，如电影名、视频主题、纪录片、解说、动漫或 Vlog 标题（传 bvid 时可留空）。"},
         "bvid": {"type": "string", "description": "可选：B站视频 BV 号（如 BV18j411T7Dp）或包含 BV 号的链接，传入后直接打开该视频。"},
@@ -491,15 +491,15 @@ ALL_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(DISCOVER_TOOLS, "discovery", is_readonly=True, parallel_safe=True, cloud_core=True),
     ToolSpec(CLOCK, "clock", is_readonly=True, parallel_safe=True, cloud_core=True, local_always=True),
     ToolSpec(WEATHER, "weather", is_readonly=True, cloud_core=True, local_always=True),
-    ToolSpec(GET_NEWS_TOOL, "news", is_readonly=True, parallel_safe=True, cloud_core=True),
-    ToolSpec(FETCH_WEB_TOOL, "web", is_readonly=True, parallel_safe=True, cloud_core=True),
+    ToolSpec(GET_NEWS_TOOL, "news", is_readonly=True, parallel_safe=True),
+    ToolSpec(FETCH_WEB_TOOL, "web", is_readonly=True, parallel_safe=True),
     ToolSpec(WEB_SEARCH, "web", is_readonly=True, parallel_safe=True, cloud_core=True),
-    ToolSpec(CALC_MATH_TOOL, "math", is_readonly=True, parallel_safe=True, cloud_core=True),
-    ToolSpec(CALC_DATE_TOOL, "date", is_readonly=True, parallel_safe=True, cloud_core=True),
+    ToolSpec(CALC_MATH_TOOL, "math", is_readonly=True, parallel_safe=True),
+    ToolSpec(CALC_DATE_TOOL, "date", is_readonly=True, parallel_safe=True),
     ToolSpec(READ_FILE_TOOL, "files", is_readonly=True, parallel_safe=True, host_only=True),
     ToolSpec(LIST_DIR_TOOL, "files", is_readonly=True, parallel_safe=True, host_only=True),
     ToolSpec(SAVE_NOTE, "notes", host_only=True, cloud_core=True),
-    ToolSpec(SEARCH_NOTES, "notes", is_readonly=True, parallel_safe=True, host_only=True, cloud_core=True),
+    ToolSpec(SEARCH_NOTES, "notes", is_readonly=True, parallel_safe=True, host_only=True),
     ToolSpec(MANAGE_NOTE, "notes", host_only=True),
     ToolSpec(SAVE_MEMORY_TOOL, "memory", cloud_core=True),
     ToolSpec(SEARCH_MEMORY_TOOL, "memory", is_readonly=True, parallel_safe=True, cloud_core=True),
@@ -508,7 +508,7 @@ ALL_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(INGEST_KNOWLEDGE, "sag", host_only=True),
     ToolSpec(RECALL_POINTER_TOOL, "memory", is_readonly=True, parallel_safe=True),
     ToolSpec(REMINDERS, "timers", is_readonly=True, parallel_safe=True, host_only=True),
-    ToolSpec(CREATE_TIMER, "timers", host_only=True, cloud_core=True),
+    ToolSpec(CREATE_TIMER, "timers", host_only=True),
     ToolSpec(RESCHEDULE_TIMER, "timers", host_only=True),
     ToolSpec(CANCEL_TIMER, "timers", host_only=True),
     ToolSpec(QUERY_CALENDAR, "calendar", is_readonly=True, parallel_safe=True, host_only=True),
@@ -529,7 +529,7 @@ ALL_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(CATALOG, "media", is_readonly=True, parallel_safe=True),
     ToolSpec(MUSIC_PREF_TOOL, "media", host_only=True),
     ToolSpec(SLEEP_TIMER_TOOL, "media"),
-    ToolSpec(DEVICE_STATUS, "device", is_readonly=True, parallel_safe=True, cloud_core=True),
+    ToolSpec(DEVICE_STATUS, "device", is_readonly=True, parallel_safe=True),
     ToolSpec(VOLUME, "volume", is_readonly=True, parallel_safe=True),
     ToolSpec(CAPABILITIES, "capabilities", is_readonly=True, parallel_safe=True),
     ToolSpec(JEV, "jev"),

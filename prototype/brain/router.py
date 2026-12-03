@@ -86,6 +86,12 @@ SONG_TOOL_REQUEST = re.compile(
     r"\b(?:audius|navidrome|jamendo|radio\s*browser)\b",
     re.IGNORECASE,
 )
+AUDIO_FOLLOWUP_TOPIC = re.compile(
+    r"(?:有没有|有|换(?:个|一首|首)?|再换|来(?:点|一首|首)?|想听).{0,12}"
+    r"(?:中文|华语|国语|粤语|日语|英文|轻音乐|纯音乐|国风|女声|男声|民谣|摇滚|爵士|说唱|歌曲|歌|首)"
+    r"|(?:再换|换|下一)(?:一首|首)",
+    re.I,
+)
 MEDIA_CATALOG_TOPIC = re.compile(r"媒体库|多媒体库|曲库|歌库|歌单|歌手|有谁的歌|有什么歌|本地音乐|多少首歌")
 VIDEO_TOOL_TOPIC = re.compile(
     r"视频|电影|片子|看片|开片|影片|纪录片|解说|动漫|番剧|短片|vlog|b站|哔哩哔哩|bilibili|(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])|"
@@ -235,7 +241,8 @@ def _add_shared_packs(
     earlier: dict | None = None,
 ) -> None:
     conceptual_music = bool(_CONCEPTUAL_MUSIC_COMPARE.search(text) and not song_requested)
-    if (song_requested or (follow_play_hint and not conceptual_music) or (earlier_music and has_followup_ref)) and not (
+    audio_followup = bool(earlier_music and AUDIO_FOLLOWUP_TOPIC.search(text) and not is_emotion_vent(text))
+    if (song_requested or (follow_play_hint and not conceptual_music) or (earlier_music and has_followup_ref) or audio_followup) and not (
         NEGATION.search(text) and not song_requested
     ):
         bag.extend([SONG, MUSIC_PREF_TOOL, SLEEP_TIMER_TOOL])
