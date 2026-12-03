@@ -6,7 +6,6 @@ Extracted from ``brain_iot_routes.py`` in v9.2 to keep route modules cohesive an
 from __future__ import annotations
 
 import asyncio
-from functools import wraps
 import json
 import os
 from pathlib import Path
@@ -14,17 +13,9 @@ import tempfile
 
 from aiohttp import web
 
+from brain_sag_source_routes import install_brain_sag_source_routes
 from cognitive_utils import is_sensitive_fs_path
 from mission_presets import apply_mission_preset, get_mission_presets_snapshot
-from sag_sources import (
-    add_knowledge_folder,
-    get_sag_sources_overview,
-    ingest_url_to_sag,
-    reindex_neural_vectors,
-    remove_knowledge_folder,
-    sync_all_knowledge_folders,
-    sync_knowledge_folder,
-)
 from system_readiness import build_system_readiness
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -63,22 +54,6 @@ def install_brain_cognition_routes(
         ident = request.get("moss_identity") or {}
         return moss.normalize_owner(ident.get("code") or moss.DEFAULT_OWNER)
 
-    def _sag_owner_only(handler):
-        @wraps(handler)
-        async def authorized(request):
-            ident = request.get("moss_identity")
-            auth_check = request.app.get("moss_auth_check")
-            if ident is None and auth_check:
-                ok, resolved = auth_check(request)
-                ident = resolved if ok else None
-            if not isinstance(ident, dict) or ident.get("role") != "CS" or ident.get("code") != moss.DEFAULT_OWNER:
-                return _err("SAG 知识源管理需要 CS 管理员授权。", 403, required_role="CS")
-            try:
-                return await handler(request, moss.normalize_owner(ident["code"]))
-            except (ValueError, TypeError, OSError) as exc:
-                return _err(str(exc), 400)
-        return authorized
-
     async def _read_optional_dict(request, *, silent: bool = False) -> dict:
         try:
             raw_text = (await request.text()).strip()
@@ -109,59 +84,6 @@ def install_brain_cognition_routes(
 
     async def sag_status(request):
         return _json(moss.sag.status_snapshot())
-
-    @_sag_owner_only
-    async def sag_sources(request, owner):
-        return _json(await asyncio.to_thread(get_sag_sources_overview, moss.sag, owner_code=owner))
-
-    @_sag_owner_only
-    async def sag_folder_add(request, owner):
-        body = await read_dict(request)
-        recursive = body.get("recursive", True)
-        if not isinstance(body.get("path"), str) or not isinstance(recursive, bool):
-            raise ValueError("需要 path 字符串和可选的 recursive 布尔值。")
-        sag = moss.sag
-        folder = await asyncio.to_thread(
-            add_knowledge_folder, sag.db, body["path"], label=str(body.get("label") or ""),
-            recursive=recursive, owner_code=owner, db_lock=sag._lock,
-        )
-        return _json(await asyncio.to_thread(sync_knowledge_folder, sag, folder["id"], owner_code=owner))
-
-    @_sag_owner_only
-    async def sag_folder_sync(request, owner):
-        folder_id = int(request.match_info["folder_id"])
-        try:
-            return _json(await asyncio.to_thread(sync_knowledge_folder, moss.sag, folder_id, owner_code=owner))
-        except KeyError:
-            return _err("未找到知识文件夹。", 404)
-
-    @_sag_owner_only
-    async def sag_folders_sync_all(request, owner):
-        return _json(await asyncio.to_thread(sync_all_knowledge_folders, moss.sag, owner_code=owner))
-
-    @_sag_owner_only
-    async def sag_folder_remove(request, owner):
-        folder_id = int(request.match_info["folder_id"])
-        try:
-            return _json(await asyncio.to_thread(remove_knowledge_folder, moss.sag, folder_id, owner_code=owner))
-        except KeyError:
-            return _err("未找到知识文件夹。", 404)
-
-    @_sag_owner_only
-    async def sag_clip_url(request, owner):
-        body = await read_dict(request)
-        url = body.get("url")
-        if not isinstance(url, str) or not url.strip():
-            raise ValueError("需要 url 字符串。")
-        result = await ingest_url_to_sag(moss.sag, url, title=str(body.get("title") or ""), owner_code=owner)
-        return _json(result, status=200 if result["ok"] else 400)
-
-    @_sag_owner_only
-    async def sag_reindex(request, owner):
-        body = await _read_optional_dict(request)
-        return _json(await asyncio.to_thread(
-            reindex_neural_vectors, moss.sag, owner_code=owner, limit=int(body.get("limit", 500)),
-        ))
 
     def _validate_sag_ingest_path(raw_path: str) -> Path:
         raw = str(raw_path or "").strip()
@@ -557,28 +479,20 @@ def install_brain_cognition_routes(
             return _err(str(exc) or "图像格式无效或无法读取。", 400)
 
     app.add_routes([
-        web.get("/api/rsi", rsi_status), web.post("/api/rsi/iterate", rsi_iterate),
-        web.post("/api/rsi/eval", rsi_eval), web.delete(r"/api/rsi/lessons/{lesson_id:[0-9]{1,9}}", rsi_retire),
-        web.get("/api/sag", sag_status), web.post("/api/sag/ingest", sag_ingest),
-        web.post("/api/sag/query", sag_query), web.post("/api/sag/invalidate", sag_invalidate),
-        web.get("/api/brain/sag/sources", sag_sources), web.post("/api/brain/sag/folders", sag_folder_add),
-        web.post(r"/api/brain/sag/folders/{folder_id:[0-9]{1,18}}/sync", sag_folder_sync),
-        web.post("/api/brain/sag/folders/sync-all", sag_folders_sync_all),
-        web.delete(r"/api/brain/sag/folders/{folder_id:[0-9]{1,18}}", sag_folder_remove),
-        web.post("/api/brain/sag/clip-url", sag_clip_url), web.post("/api/brain/sag/reindex", sag_reindex),
+        web.get("/api/rsi", rsi_status), web.post("/api/rsi/iterate", rsi_iterate), web.post("/api/rsi/eval", rsi_eval),
+        web.delete(r"/api/rsi/lessons/{lesson_id:[0-9]{1,9}}", rsi_retire), web.get("/api/sag", sag_status),
+        web.post("/api/sag/ingest", sag_ingest), web.post("/api/sag/query", sag_query), web.post("/api/sag/invalidate", sag_invalidate),
         web.get("/api/brain/overview", brain_overview), web.get("/api/brain/traces", brain_traces),
-        web.get("/api/brain/emotions/timeline", brain_emotions_timeline),
-        web.get("/api/system/readiness", system_readiness),
+        web.get("/api/brain/emotions/timeline", brain_emotions_timeline), web.get("/api/system/readiness", system_readiness),
         web.get("/api/system/presets", system_presets_get), web.post("/api/system/presets", system_presets_post),
-        web.post("/api/brain/consolidate", brain_consolidate),
-        web.get("/api/soul", soul_snapshot), web.post("/api/soul/profile", soul_profile_upsert),
-        web.delete(r"/api/soul/profile/{key:.+}", soul_profile_delete), web.post("/api/soul/beliefs", soul_belief_upsert),
-        web.delete(r"/api/soul/beliefs/{belief_id:[0-9]{1,9}}", soul_belief_delete),
+        web.post("/api/brain/consolidate", brain_consolidate), web.get("/api/soul", soul_snapshot),
+        web.post("/api/soul/profile", soul_profile_upsert), web.delete(r"/api/soul/profile/{key:.+}", soul_profile_delete),
+        web.post("/api/soul/beliefs", soul_belief_upsert), web.delete(r"/api/soul/beliefs/{belief_id:[0-9]{1,9}}", soul_belief_delete),
         web.post("/api/soul/distill", soul_distill_now), web.get("/api/soul/export", soul_export_md),
         web.post("/api/proactive/config", proactive_config), web.post("/api/proactive/digest/flush", proactive_digest_flush),
         web.post("/api/proactive/bandit/reset", proactive_bandit_reset), web.post("/api/proactive/briefing", proactive_briefing),
-        web.post(r"/api/proactive/alerts/{alert_id:[0-9]{1,9}}/dismiss", proactive_dismiss),
-        web.get("/api/push/vapid-key", push_vapid_key), web.post("/api/push/subscribe", push_subscribe),
-        web.post("/api/push/unsubscribe", push_unsubscribe), web.post("/api/push/test", push_test),
-        web.post("/api/push/feedback", push_feedback), web.post("/api/context/vision-to-sag", vision_to_sag),
+        web.post(r"/api/proactive/alerts/{alert_id:[0-9]{1,9}}/dismiss", proactive_dismiss), web.get("/api/push/vapid-key", push_vapid_key),
+        web.post("/api/push/subscribe", push_subscribe), web.post("/api/push/unsubscribe", push_unsubscribe),
+        web.post("/api/push/test", push_test), web.post("/api/push/feedback", push_feedback), web.post("/api/context/vision-to-sag", vision_to_sag),
     ])
+    install_brain_sag_source_routes(app, moss, json_resp=_json, err_resp=_err, read_dict=read_dict, read_optional_dict=_read_optional_dict)
