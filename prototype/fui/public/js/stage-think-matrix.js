@@ -57,7 +57,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
   let frozen = false, rafId = 0, lastDomKey = '', lastElapsedTxt = '', savedApplied = false, destroyed = false;
   let orbitYaw = 0.28, orbitPitch = 0.26, yawSpeed = 0, pitchSpeed = 0, lastOrbitAt = 0, lastInputAt = 0;
   let dragging = null, hoverTarget = null, hitTargets = [], memoryFragments = [], lastCanvasDrawAt = 0;
-  let simMs = 0, lastSimAt = 0, currentSpeed = 0.28;
+  let simMs = 0, lastSimAt = 0, currentSpeed = 0.58;
   const isReduced = () => Boolean(reducedQuery?.matches);
   const isDocHidden = () => Boolean(doc?.hidden);
   const perfNow = () => win?.performance?.now?.() ?? Date.now();
@@ -144,7 +144,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     if (!ctx || !state) return;
     const dtMs = lastSimAt ? Math.max(0, Math.min(100, nowMs - lastSimAt)) : 0;
     lastSimAt = nowMs;
-    currentSpeed += ((state.isAmbient ? 0.28 : 1.35) - currentSpeed) * (1 - Math.exp(-dtMs / 420));
+    currentSpeed += ((state.isAmbient ? 0.58 : 1.65) - currentSpeed) * (1 - Math.exp(-dtMs / 420));
     simMs += dtMs * currentSpeed; lastCanvasDrawAt = nowMs;
     advanceOrbit(nowMs);
     drawQuantumPulseMatrix(ctx, canvasEl, state, simMs, {
@@ -181,7 +181,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     }
     showMatrixIfNeeded(state); syncDomReadouts(state, nowWall);
     const now = perfNow();
-    if (now - lastCanvasDrawAt >= (state.isAmbient ? 55 : 33)) renderCanvas(state, now);
+    if (now - lastCanvasDrawAt >= (state.isAmbient ? 42 : 33)) renderCanvas(state, now);
     if (!isReduced() && win?.requestAnimationFrame) rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/fullscreen/frozen/reduced-motion
   }
 

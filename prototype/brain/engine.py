@@ -105,18 +105,22 @@ async def answer(
     weather_text = normalize_weather_erhua(text)
     colloquial_text = normalize_colloquial_erhua(text)
     compound_request = is_compound_request(colloquial_text, weather_text, song_title=(named or {}).get("title", ""))
+    ignore_memory = ignore_personal_memory(text)
+    if ignore_memory:
+        configured_location = None
     nearby_location = configured_location or browser_location
     required = JEV if jev is not None else SONG if named else None
     day_follow = DAY_FOLLOWUP.fullmatch(weather_text.strip())
     short_follow = SHORT_FOLLOWUP.fullmatch(text.strip())
     earlier = next(moss._recent_turns(turn["chat_id"], before=turn["id"]), {}) if (not required or compound_request) else {}
     pending = active_weather_clarification(earlier, turn)
-    ignore_memory = ignore_personal_memory(text)
     turn_owner = turn.get("owner_code") or (moss.chat_owner(turn["chat_id"]) if hasattr(moss, "chat_owner") else "MOSS")
     is_host_owner = (turn_owner or "MOSS") == "MOSS"
     allow_own_personal = not (ignore_memory or other_person_query(text))
     allow_personal = is_host_owner and allow_own_personal
     previous_weather, choices, weather_versions = weather_input(moss, earlier, ignore_memory)
+    if ignore_memory and previous_weather and previous_weather.get("location_kind") == "configured":
+        previous_weather, choices, weather_versions = None, {}, None
     location = None
     follow_forecast = False
 
@@ -177,6 +181,10 @@ async def answer(
         if versions is None or (versions and ignore_memory):
             return WEATHER_PLACE_REQUIRED
         place = retry.get("location")
+        if retry["kind"] == "configured":
+            place = nearby_location
+            if not place:
+                return WEATHER_PLACE_REQUIRED
         if retry["kind"] == "browser":
             if not nearby_location:
                 clarification = {key: retry[key] for key in ("period", "part_of_day", "focus", "expires_at")}
@@ -184,8 +192,9 @@ async def answer(
                 return BROWSER_POSITION_REQUIRED
             place = nearby_location
         reply_out = await finish_weather(
-            retry["city"], retry["period"], versions, location=place,
-            previous=retry.get("previous"), part_of_day=retry["part_of_day"], focus=retry["focus"],
+            "" if retry["kind"] == "configured" else retry["city"], retry["period"], versions, location=place,
+            previous=None if retry["kind"] == "configured" else retry.get("previous"),
+            part_of_day=retry["part_of_day"], focus=retry["focus"],
         )
         _record_done(trace=_make_direct_trace(["get_weather"]))
         return reply_out
@@ -238,6 +247,8 @@ async def answer(
         if follow_forecast and explicit_place and (not previous_weather or kind and previous_weather.get("location_kind") != kind):
             earlier = moss._last_weather_turn(turn["chat_id"], turn["id"], kind)
             previous_weather, choices, weather_versions = weather_input(moss, earlier, ignore_memory)
+            if ignore_memory and previous_weather and previous_weather.get("location_kind") == "configured":
+                previous_weather, choices, weather_versions = None, {}, None
         if choices and not explicit_place and earlier.get("replied_at") and (
             datetime.fromisoformat(turn["created_at"]) - datetime.fromisoformat(earlier["replied_at"]) > _ab("WEATHER_CLARIFICATION_LIFETIME", WEATHER_CLARIFICATION_LIFETIME)
         ):
@@ -620,7 +631,7 @@ async def answer(
     }
 
     def _assemble_prompt_for(target_model_id: str, target_tools: list[dict]) -> str:
-        return assemble_system_prompt(
+        prompt = assemble_system_prompt(
             target_model_id,
             target_tools,
             personality_id=personality_id,
@@ -631,6 +642,18 @@ async def answer(
             length=length,
             text=text,
         )
+        earlier_weather = bool(
+            earlier.get("weather") or earlier.get("_weather_retry")
+            or "get_weather" in (earlier.get("holo_tools") or [])
+            or WEATHER_TOPIC.search((earlier.get("user") or "") + (earlier.get("reply") or ""))
+        )
+        weather_turn = bool(
+            WEATHER_TOPIC.search(weather_text) or required is WEATHER or previous_weather and (day_follow or short_follow or follow_forecast)
+            or earlier_weather and re.search(r"(?:再|重)(?:试|查|看|来|问)|重试|重新查|试一下|试试", text)
+        )
+        if configured_location and not ignore_memory and weather_turn and configured_location.get("name"):
+            prompt += f"\n用户当前设定城市：{configured_location['name']}。"
+        return prompt
 
     system = _assemble_prompt_for(moss.model_id, tools)
 

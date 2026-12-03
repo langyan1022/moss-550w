@@ -85,6 +85,25 @@ def selected_city(identifier):
         return entry.copy()
 
 
+def _province_root(name):
+    value = str(name or "").strip()
+    for suffix in ("特别行政区", "维吾尔自治区", "回族自治区", "壮族自治区", "自治区", "省", "市"):
+        if value.endswith(suffix):
+            return value[:-len(suffix)]
+    return value
+
+
+def domestic_city_entry(city, province):
+    """Resolve one exact city and province to its stable catalog ID and coordinates."""
+    name, region = str(city or "").strip().removesuffix("市"), _province_root(province)
+    if not name or not region:
+        return None
+    matches = [entry for entry in city_catalog()["domestic"] if not entry["district"]
+               and entry["city"].removesuffix("市") == name
+               and _province_root(entry["province"]) == region]
+    return matches[0].copy() if len(matches) == 1 else None
+
+
 def named_international_city(query):
     """Resolve an exact catalog name such as 东京 or 日本东京 to its forecast coordinates."""
     name = query.strip().removesuffix("市")

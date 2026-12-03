@@ -199,7 +199,14 @@ async def _h_get_weather(ctx: BrainTurnContext, args: dict) -> str:
         city = ""
     topic = WEATHER_TOPIC.search(ctx.weather_text)
     referring = ctx.previous_weather and (ctx.day_follow or ctx.short_follow or ctx.follow_forecast)
-    if NO_LOOKUP.search(ctx.text) or not (topic or referring):
+    earlier = ctx.earlier or {}
+    earlier_weather = bool(
+        earlier.get("weather") or earlier.get("_weather_retry")
+        or "get_weather" in (earlier.get("holo_tools") or [])
+        or WEATHER_TOPIC.search((earlier.get("user") or "") + (earlier.get("reply") or ""))
+    )
+    retrying = earlier_weather and re.search(r"(?:再|重)(?:试|查|看|来)|重试|重新查|试一下|试试", ctx.text)
+    if NO_LOOKUP.search(ctx.text) or not (topic or referring or retrying):
         return "本轮没有要求查询天气。"
     if topic:
         city = mentioned_district(ctx.weather_text) or city
@@ -209,6 +216,8 @@ async def _h_get_weather(ctx: BrainTurnContext, args: dict) -> str:
     explicit_days = [value for label, value in WEATHER_DAYS.items() if label in ctx.weather_text]
     if len(explicit_days) == 1:
         period = explicit_days[0]
+    elif retrying and (earlier.get("_weather_retry") or {}).get("period"):
+        period = earlier["_weather_retry"]["period"]
     if referring:
         if ctx.follow_forecast:
             city = ctx.previous_weather["city"]
@@ -225,7 +234,7 @@ async def _h_get_weather(ctx: BrainTurnContext, args: dict) -> str:
             if not city or city.removesuffix("市") not in ctx.text:
                 return "请提供要查询的城市名。"
             period = ctx.previous_weather["period"]
-    selected_place = ctx.location or (ctx.nearby_location if not city and not referring else None)
+    selected_place = ctx.location or (ctx.nearby_location if not city and (retrying or not referring) else None)
     if ctx.day_follow and ctx.previous_weather and "latitude" in ctx.previous_weather:
         selected_place = {
             "name": ctx.previous_weather["city"],

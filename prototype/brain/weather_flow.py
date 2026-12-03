@@ -52,9 +52,11 @@ BROWSER_POSITION_REQUIRED = "我还没拿到当前的位置。可以点「天气
 WEATHER_TEMPORARILY_UNAVAILABLE = "天气服务暂时无法连接，请稍后重试。"
 WEATHER_RETRY_OFFER = "天气服务暂时连不上。要我再查一次吗？"
 WEATHER_CLARIFICATION_LIFETIME = timedelta(seconds=90)
+WEATHER_RETRY_LIFETIME = timedelta(minutes=30)
 WEATHER_RETRY_REPLY = re.compile(
     r"(?:需要|要|要的|好|好的|好啊|行|可以|可以啊|"
-    r"(?:请|那就)?(?:再查|重查|再试|重试)(?:一次|一遍|一下)?)(?:吧|呀)?[。！!？?]*"
+    r"(?:请|那就)?(?:再查|重查|重新查|再试|重试|试试|试一下)"
+    r"(?:一次|一遍|一下|查|试|试一下)?)(?:吧|呀|呢)?[。！!？?]*"
 )
 WEATHER_RETRY_DECLINE = re.compile(
     r"(?:不需要|不用了|不用重试|不要重试|(?:先)?(?:不用|别|不)查(?:了)?|算了|取消)(?:吧)?[。！!？?]*"
@@ -196,6 +198,7 @@ def weather_result(reply, context, city, period, *, location=None, previous=None
         changes["weather"] = {**context, "simple": simple}
     elif reply == WEATHER_TEMPORARILY_UNAVAILABLE:
         lifetime = _ab("WEATHER_CLARIFICATION_LIFETIME", WEATHER_CLARIFICATION_LIFETIME)
+        lifetime = WEATHER_RETRY_LIFETIME if lifetime == WEATHER_CLARIFICATION_LIFETIME else lifetime
         changes["_weather_retry"] = {
             "kind": kind, "city": city, "period": period, "part_of_day": part_of_day, "focus": list(focus),
             "expires_at": (datetime.now(timezone.utc) + lifetime).isoformat(),

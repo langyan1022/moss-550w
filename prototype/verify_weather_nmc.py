@@ -2,15 +2,20 @@
 
 import asyncio
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
+import re
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import aiohttp
 from aiohttp import web
 
-from brain import weather_flow
+from brain import engine, handler_core, weather_flow
+from city_catalog import city_catalog, domestic_city_entry, named_domestic_city, selected_city
 from everyday import readback_source
-from fui_routes import fetch_console_forecast, install_fui
+from fui_routes import IP_CITY_CACHE_SECONDS, fetch_console_forecast, install_fui, parse_pconline_ip_city
 from testkit import safe_free_port
 from weather_nmc import (_CACHE, AUTHORITY, SOURCE, fetch_nmc_weather,
                          find_nmc_station, parse_nmc_weather)
@@ -141,6 +146,164 @@ def test_parser():
     assert all(cleaned["current"][key] is None for key in
                ("apparent_temperature", "humidity", "wind_speed", "wind_dir", "wind_power", "rain", "condition", "code", "alert", "aqi", "aqi_text"))
     assert cleaned["days"][0]["temperature_min"] is None
+
+
+def test_city_retry_and_particle_layers():
+    city = named_domestic_city("郑州")
+    assert city and city["parent"] == "河南省", city
+    requested = ("郑州", "合肥", "太原", "南昌", "贵阳", "昆明", "兰州", "银川", "西宁", "呼和浩特", "乌鲁木齐", "拉萨",
+                 "海口", "长春", "哈尔滨", "沈阳", "济南", "福州", "南宁", "石家庄", "长沙", "武汉", "成都", "重庆", "西安",
+                 "南京", "苏州", "天津", "青岛", "厦门", "大连", "宁波", "无锡", "佛山", "东莞")
+    for name in requested:
+        matches = [entry for entry in city_catalog()["domestic"]
+                   if entry["city"].removesuffix("市") == name and not entry["district"]]
+        assert len(matches) == 1 and selected_city(matches[0]["id"]), name
+    assert any(selected_city(entry["id"]) and entry["latitude"] == city["latitude"]
+               for entry in city_catalog()["domestic"]
+               if entry["city"].removesuffix("市") == "郑州" and not entry["district"])
+    assert all(weather_flow.WEATHER_RETRY_REPLY.fullmatch(text)
+               for text in ("再试试呢", "再试试", "再查查", "再查一下"))
+    assert weather_flow.WEATHER_CLARIFICATION_LIFETIME == timedelta(seconds=90)
+
+    styles = Path(__file__).resolve().parent / "fui" / "public" / "styles"
+    matrix = (styles / "console-emotion-think.css").read_text(encoding="utf-8")
+    stage = (styles / "console.css").read_text(encoding="utf-8")
+    def block(css, selector):
+        match = re.search(r"(?m)^" + re.escape(selector) + r"\s*\{([^{}]*)\}", css)
+        assert match, selector
+        return match.group(1)
+    assert "z-index: auto" in block(matrix, ".moss-think-matrix")
+    assert "z-index: 1" in block(matrix, ".moss-think-matrix__canvas")
+    assert "z-index: 6" in block(matrix, ".moss-think-matrix__head")
+    assert "z-index: 6" in block(matrix, ".moss-think-matrix__meta")
+    assert "z-index: 2" in block(stage, ".moss-stage__canvas")
+    assert "translateX(182px)" in stage
+
+
+async def test_http_ip_city():
+    assert IP_CITY_CACHE_SECONDS == 6 * 60 * 60
+    entry = domestic_city_entry("郑州市", "河南省")
+    assert entry and selected_city(entry["id"]) == entry
+    raw = json.dumps({"ip": "192.0.2.17", "city": "郑州市", "pro": "河南省"}, ensure_ascii=False).encode("gb18030")
+    city = parse_pconline_ip_city(raw)
+    assert city == {"city": "郑州", "province": "河南省", "latitude": entry["latitude"],
+                    "longitude": entry["longitude"], "backend_id": entry["id"], "source": "ip"}
+    assert "192.0.2.17" not in json.dumps(city)
+    for invalid in (b"offline", json.dumps({"city": "郑州", "pro": "错误省"}).encode("gb18030")):
+        try:
+            parse_pconline_ip_city(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Unresolvable IP city was accepted")
+
+    calls = []
+    async def resolved():
+        calls.append(True)
+        return city
+
+    async def failed():
+        raise TimeoutError("offline fixture")
+
+    async def route_with(provider, expected):
+        app = web.Application()
+        install_fui(app, Path(__file__).resolve().parent / "fui" / "public")
+        runner = web.AppRunner(app, access_log=None)
+        port = safe_free_port()
+        try:
+            with patch("fui_routes.fetch_local_city", provider):
+                await runner.setup()
+                await web.TCPSite(runner, "127.0.0.1", port).start()
+                async with aiohttp.ClientSession() as client:
+                    for _ in range(2):
+                        async with client.get(f"http://127.0.0.1:{port}/fui/local-city") as response:
+                            assert response.status == expected
+                            result = await response.json()
+                            if expected == 200:
+                                assert result == city
+                            else:
+                                assert "error" in result
+        finally:
+            await runner.cleanup()
+
+    await route_with(resolved, 200)
+    assert len(calls) == 1, calls
+    await route_with(failed, 502)
+
+
+async def test_failed_weather_retry_with_configured_city():
+    selected = domestic_city_entry("郑州", "河南省")
+    configured = {"name": "郑州", "kind": "configured", "latitude": selected["latitude"],
+                  "longitude": selected["longitude"]}
+    offered, changes = weather_flow.weather_result(
+        weather_flow.WEATHER_TEMPORARILY_UNAVAILABLE, None, "", "day_after_tomorrow",
+        location=configured,
+    )
+    assert offered == weather_flow.WEATHER_RETRY_OFFER
+    assert datetime.fromisoformat(changes["_weather_retry"]["expires_at"]) > datetime.now(timezone.utc) + timedelta(minutes=29)
+    previous = {"id": "first", "chat_id": "weather-chat", "user": "查一下后天的天气",
+                "reply": offered, "status": "replied", **changes}
+    turn = {"id": "retry", "chat_id": "weather-chat", "user": "再试试呢", "status": "thinking",
+            "created_at": datetime.now(timezone.utc).isoformat()}
+    assert weather_flow.weather_retry_intent(previous, turn) == "retry"
+    calls = []
+    context = {"city": "郑州", "period": "day_after_tomorrow", "date": "2026-12-05",
+               "source": "中国气象局 NMC", "latitude": selected["latitude"],
+               "longitude": selected["longitude"], "location_kind": "configured"}
+
+    async def forecast(city, period, *, location=None, previous=None, **_):
+        calls.append((city, period, location))
+        assert location and location["name"] == "郑州"
+        return "郑州后天多云，气温 8 至 16 °C。", context
+
+    class MossStub:
+        closing = False
+        def __init__(self):
+            self.row = turn.copy()
+        def _recent_turns(self, *_args, **_kwargs):
+            return iter((previous,))
+        def chat_owner(self, *_args):
+            return "MOSS"
+        def _memory_provenance(self, *_args, **_kwargs):
+            return {}
+        def _memory_current(self, *_args, **_kwargs):
+            return True
+        def _get(self, *_args):
+            return self.row
+        def _update(self, row, **changes):
+            row.update(changes)
+            return row
+
+    moss = MossStub()
+    with patch("assistant_brain.get_weather", forecast):
+        reply = await engine.answer(moss, turn, SimpleNamespace(cancelled=False), history=[], instructions="",
+                                    configured_location=configured)
+    assert reply.startswith("郑州后天多云") and "城市" not in reply
+    assert calls == [("", "day_after_tomorrow", configured)] and moss.row["weather"]["city"] == "郑州"
+
+    row = {"status": "thinking"}
+    calls.clear()
+    ctx = SimpleNamespace(
+        text="再试试呢", weather_text="再试试呢", earlier=previous, previous_weather=None,
+        day_follow=None, short_follow=None, follow_forecast=False, nearby_location=configured,
+        location=None, weather_versions={}, used=[], current_row=lambda: row,
+        retain_weather_memory=lambda _versions, **changes: row.update(changes),
+        lookup_weather=lambda city, period, versions, **kwargs: forecast(city, period, **kwargs),
+    )
+    tool_reply = await handler_core._h_get_weather(ctx, {"city": "", "period": "current"})
+    assert tool_reply.startswith("郑州后天多云") and calls == [("", "day_after_tomorrow", configured)]
+    assert row["weather"]["city"] == "郑州"
+
+    private_turn = {"id": "private", "chat_id": "other-chat", "user": "查一下后天的天气", "status": "thinking",
+                    "created_at": datetime.now(timezone.utc).isoformat()}
+    private_moss = MossStub()
+    private_moss.row = private_turn.copy()
+    private_moss._recent_turns = lambda *_args, **_kwargs: iter(())
+    with patch.object(engine, "ignore_personal_memory", return_value=True):
+        private_reply = await engine.answer(private_moss, private_turn, SimpleNamespace(cancelled=False),
+                                            history=[], instructions="", configured_location=configured)
+    assert "地点" in private_reply and "郑州" not in private_reply
+    assert not private_moss.row.get("weather")
 
 
 async def test_route_blend():
@@ -286,11 +449,14 @@ async def test_spoken_weather_flow():
 async def run():
     await test_station_lookup()
     test_parser()
+    test_city_retry_and_particle_layers()
+    await test_http_ip_city()
+    await test_failed_weather_retry_with_configured_city()
     await test_route_blend()
     await test_http_city_query()
     test_verified_readback()
     await test_spoken_weather_flow()
-    print("verify_weather_nmc: PASS (station, sentinels, parser, HTTP route, fallback, readback, spoken flow)")
+    print("verify_weather_nmc: PASS (station, parser, city/IP route, retry, particle layers, fallback, readback, spoken flow)")
 
 
 if __name__ == "__main__":

@@ -797,6 +797,14 @@ export function createMossApi({
     return r.json();
   }
 
+  async function fetchLocalCity() {
+    if (mode !== 'live') return null;
+    try {
+      const r = await fetch('/fui/local-city', { cache: 'no-store' });
+      return r.ok ? await r.json() : null;
+    } catch { return null; }
+  }
+
   async function getRuntimeLogSource() {
     if (mode !== 'live' || (document.body?.dataset?.authRole && document.body.dataset.authRole !== 'CS')) {
       return { runtime_log: mode !== 'live' ? 'simulated.log' : 'restricted (C)', extra_path: '', extra_exists: false };
@@ -853,6 +861,7 @@ export function createMossApi({
     fetchNotes,
     saveNote,
     dismissTimer,
+    fetchLocalCity,
     fetchLocalWeather,
     submitJevHandoff,
     getRuntimeLogSource,

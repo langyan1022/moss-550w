@@ -274,7 +274,7 @@
 .moss-think-matrix {
   position: absolute;
   inset: 0;
-  z-index: 3;
+  z-index: auto;
   width: 100%;
   height: 100%;
   display: block;
@@ -319,6 +319,7 @@
 }
 .moss-think-matrix__canvas {
   position: absolute;
+  z-index: 1;
   top: 28px;
   left: 0;
   right: 0;

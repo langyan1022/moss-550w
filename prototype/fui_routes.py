@@ -1,10 +1,12 @@
 import asyncio
+import json
 from math import isfinite
 from time import monotonic
 
 import aiohttp
 from aiohttp import web
 
+from city_catalog import domestic_city_entry
 from weather_current import CACHE_CELLS, CACHE_SECONDS, CURRENT_FIELDS, FORECAST_URL, describe_current
 from weather_nmc import fetch_nmc_weather
 
@@ -14,6 +16,31 @@ DAILY_FIELDS = {"code": "weather_code", "temperature_min": "temperature_2m_min",
                 "wind_speed": "wind_speed_10m_max"}
 HOURLY_FIELDS = {"code": "weather_code", "temperature": "temperature_2m",
                  "precipitation_probability": "precipitation_probability", "wind_speed": "wind_speed_10m"}
+IP_CITY_URL = "https://whois.pconline.com.cn/ipJson.jsp?json=true"
+IP_CITY_CACHE_SECONDS = 6 * 60 * 60
+
+
+def parse_pconline_ip_city(payload: bytes):
+    """Read a PConline city without retaining or returning its IP address."""
+    try:
+        record = json.loads(payload.decode("gb18030", errors="replace"))
+    except (UnicodeError, ValueError, TypeError) as exc:
+        raise ValueError("无法解析 IP 城市。") from exc
+    if not isinstance(record, dict):
+        raise ValueError("无法解析 IP 城市。")
+    entry = domestic_city_entry(record.get("city"), record.get("pro"))
+    if entry is None:
+        raise ValueError("无法识别 IP 城市。")
+    return {"city": entry["city"].removesuffix("市"), "province": entry["province"],
+            "latitude": entry["latitude"], "longitude": entry["longitude"],
+            "backend_id": entry["id"], "source": "ip"}
+
+
+async def fetch_local_city():
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4), trust_env=True) as client:
+        async with client.get(IP_CITY_URL, allow_redirects=False) as response:
+            response.raise_for_status()
+            return parse_pconline_ip_city(await response.read())
 
 
 def forecast_rows(series, time_key, fields):
@@ -84,6 +111,20 @@ async def fetch_console_forecast(latitude, longitude, city_name=None):
 
 def install_fui(app, public):
     cache = {}
+    ip_cache = (0, None)
+    ip_lock = asyncio.Lock()
+
+    async def local_city(request):
+        nonlocal ip_cache
+        async with ip_lock:
+            expires, city = ip_cache
+            if expires <= monotonic():
+                try:
+                    city = await fetch_local_city()
+                except (aiohttp.ClientError, TimeoutError, OSError, ValueError, TypeError):
+                    return web.json_response({"error": "本地城市暂时无法识别。"}, status=502)
+                ip_cache = (monotonic() + IP_CITY_CACHE_SECONDS, city)
+        return web.json_response(city, headers={"Cache-Control": "no-store"})
 
     async def weather(request):
         try:
@@ -125,6 +166,7 @@ def install_fui(app, public):
             },
         )
 
-    app.add_routes([web.get("/fui/local-weather", weather), web.get("/fui/model/selfie_segmenter.tflite", portrait_model),
+    app.add_routes([web.get("/fui/local-city", local_city), web.get("/fui/local-weather", weather),
+                    web.get("/fui/model/selfie_segmenter.tflite", portrait_model),
                     web.get("/manifest.webmanifest", web_manifest), web.get("/sw.js", service_worker),
                     *(web.static(f"/{name}", public / name) for name in ("js", "styles", "vendor"))])

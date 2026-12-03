@@ -707,9 +707,10 @@ export function installCityCatalog({ domestic, international }) {
       const name = entry.district ? `${entry.city} · ${entry.district}` : (entry.city || entry.name);
       if (!region || !name || !Number.isFinite(entry.latitude) || !Number.isFinite(entry.longitude)) continue;
       const current = CITIES.find((city) => city.group === group && !city.backendId
-        && Math.abs(city.lat - entry.latitude) < 0.06 && Math.abs(city.lon - entry.longitude) < 0.06
-        && [entry.name, entry.city, entry.district].some((label) => label &&
-          (label === city.name || (entry.district || entry.city).startsWith(city.name))));
+        && ((!entry.district && city.region === region && entry.city?.replace(/市$/u, '') === city.name)
+          || (Math.abs(city.lat - entry.latitude) < 0.06 && Math.abs(city.lon - entry.longitude) < 0.06
+            && [entry.name, entry.city, entry.district].some((label) => label &&
+              (label === city.name || (entry.district || entry.city).startsWith(city.name))))));
       if (current) {
         current.backendId ??= entry.id;
         continue;

@@ -59,6 +59,7 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
   let replayStartMs = 0;
   let replayProgress = 1;
   let replayActive = false;
+  let cometPhaseOffset = 0;
   let yaw = 0.28;
   let pitch = 0.26;
   let velocityYaw = 0;
@@ -155,6 +156,7 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const result = renderInfinityBrain(ctx, width, height, {
       timeSec: isReduced() ? 0.42 : nowMs / 1000, yaw, pitch, stages, activeStageIdx, replayProgress,
+      cometPhaseOffset,
       memoryOrbs, particles, hoveredId: hovered?.id || null, reducedMotion: isReduced(),
       isError: routeState(currentRec?.route) === 'warn',
       headerLeft: '550W INFINITY / COGNITIVE TRACE',
@@ -191,7 +193,10 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
     }
     if (replayActive) {
       replayProgress = Math.min(1, Math.max(0, (nowMs - replayStartMs) / REPLAY_MS));
-      if (replayProgress >= 1) replayActive = false;
+      if (replayProgress >= 1) {
+        replayActive = false;
+        cometPhaseOffset = 1.45 - nowMs / 1000 * 0.52;
+      }
     }
     if (nowMs - lastDrawMs >= 32 || !lastDrawMs) { lastDrawMs = nowMs; drawFrame(nowMs); }
     requestLoop();
