@@ -83,11 +83,17 @@ ARTIST_PICK = re.compile(
 TRACK_LABEL = re.compile(r"(?:(?:请|帮我)?(?P<verb>播放|试听|我想听|我听|搜索|查找)\s*)?"
                          r"(?P<title>[^·•\n，,。！？?]{1,72}?)\s+[·•]\s+(?P<artist>[^·•\n，,。！？?]{1,48})")
 PLAY_CLAIM = re.compile(
-    r"(?:已经|正在|已|刚刚|刚才)(?:为(?:您|你)|帮(?:您|你)|给(?:您|你))?(?:开始|成功)?(?:播放|播出|放了)|"
+    r"(?<!没)(?<!未)(?<!不)(?<!还没)(?<!没能)(?<!暂未)(?<!无法)(?<!没办法)"
+    r"(?<!要不要)(?<!要不要我)(?<!需要我)(?<!要我)(?<!让我)(?<!可以)(?<!我能)(?<!如果)(?<!假如)(?<!如果我)(?<!假如我)"
+    r"(?<!说)(?<!\")(?<!')(?<!“)(?<!「)(?<!『)"
+    r"(?:"
+    r"(?:已经|正在|已|刚刚|刚才)(?:为(?:您|你)|帮(?:您|你)|给(?:您|你))?(?:开始|成功)?(?:播放|播出|放了|放上|播上|打开了)|"
     r"(?:播放|播出)(?:了《|成功|完毕)|"
-    r"(?:给|帮|为)(?:您|你)(?:放|播(?:放)?)了?(?:一?首)?《|"
-    r"(?:这就|马上|现在就)(?:给|帮|为)?(?:您|你)?(?:放|播(?:放)?)了?(?:一?首)?《|"
-    r"已在\s*B\s*站找到.{0,16}视频|正在加载第\s*\d+\s*个|已切换到第\s*\d+\s*个视频",
+    r"(?:给|帮|为)(?:您|你)(?:放上了?|播上了?|打开了?|放了|播了|播放了|放一?首《|播一?首《)|"
+    r"(?:给|帮|为)(?:您|你)?安排上了[，,\s]*《|安排上了[，,\s]*《|"
+    r"放起来了|播起来了|开播了|(?:点开|加载|载入)了《|"
+    r"已在\s*B\s*站找到.{0,16}视频|正在加载第\s*\d+\s*个|已切换到第\s*\d+\s*个视频"
+    r")",
     re.I,
 )
 DISCOURSE_LEADIN = re.compile(
@@ -282,7 +288,20 @@ def recover_artist_request(text, turns, chat_id, latest_start=None):
 
 
 def verified_media_answer(answer, media=None, receipts=()):
-    if not PLAY_CLAIM.search(answer) and not re.search(r"(?:源文件|音轨)时长已(?:经)?(?:估算|推算)", answer):
+    def asserted_play_claim():
+        for match in PLAY_CLAIM.finditer(answer):
+            before = answer[:match.start()]
+            if any(before.rfind(opener) > before.rfind(closer) for opener, closer in (("“", "”"), ("「", "」"), ("『", "』"))):
+                continue
+            if any(before.count(mark) % 2 for mark in ('"', "'", "`")):
+                continue
+            clause_start = max((before.rfind(mark) for mark in "，,。；;！!？?\n"), default=-1) + 1
+            if re.search(r"如果|假如|假设|要是|比如|例如|没能|无法|还没|暂未|要不要|需要我|推荐|建议|模型说|回复是|例子|示例", before[clause_start:]):
+                continue
+            return True
+        return False
+
+    if not asserted_play_claim() and not re.search(r"(?:源文件|音轨)时长已(?:经)?(?:估算|推算)", answer):
         return answer
     view = media or {}
     played = next((record["result"] for record in receipts if record["tool"] == "play_media"

@@ -8,6 +8,7 @@ from time import monotonic
 import unicodedata
 
 from brain.handlers import BrainTurnContext, TOOL_HANDLERS, _SAFE_SKILL_UNLOCK_ALLOWLIST
+from brain.action_verifier import detect_unverified_action_claim, has_action_receipt, verify_or_retry_action_claim
 from brain.prompts import (
     DAY_FOLLOWUP,
     FAREWELL_RE,
@@ -470,7 +471,7 @@ async def answer(
             isinstance(res_text, str)
             and (stripped_res.startswith(err_prefix) or "MCP 未能完成这次请求" in stripped_res)
         )
-        if name != "get_weather" and not soft_failed:
+        if name != "get_weather" and not soft_failed and has_action_receipt(name, res_text if isinstance(res_text, str) else ""):
             used.append(name)
             moss._update(current(), holo_tools=list(used))
         if moss.model_id == "local" and isinstance(res_text, str) and len(res_text) > 1800:
@@ -479,7 +480,8 @@ async def answer(
 
     def on_text(content):
         nonlocal last_write, published_preview, sent_paragraph_end, sent_first_sentence
-        if content and filter_unverified_media_reply(content) != content:
+        if content and (filter_unverified_media_reply(content) != content or not literal_repeat and
+            detect_unverified_action_claim(user_text=text, reply_text=content, available_tools=tools, executed_tools=used, media=moss._get(turn["id"]).get("media"))):
             content = ""
         if content == published_preview:
             return
@@ -735,6 +737,10 @@ async def answer(
             if cands:
                 run_kwargs["cascade_context_fn"] = _cascade_context
     answer_text = await holo_fn(**run_kwargs)
+    answer_text, self_corrected_tool = await verify_or_retry_action_claim(
+        user_text=text, reply_text=answer_text, available_tools=tools, executed_tools=used,
+        history=history, holo_fn=holo_fn, run_kwargs=run_kwargs, media_getter=lambda: moss._get(turn["id"]).get("media"),
+        clear_preview=lambda: on_text(""), enabled=not (literal_repeat or token.cancelled or moss.closing or required))
     if not literal_repeat and answer_text:
         answer_text = strip_echoed_user_prefix(text, answer_text)
     used_personal = bool(
@@ -758,6 +764,7 @@ async def answer(
         sag_hit_items=sag_hit_items,
         rsi_applied_trace=rsi_applied_trace,
         rsi_suppressed_trace=rsi_suppressed_trace,
+        self_corrected_tool=self_corrected_tool,
     )
     row = _record_done(personal_ctx=used_personal, extra_tokens=usage_totals, trace=turn_trace)
     compiled_tools = collect_compilable_tools(tool_trace_list, used, _SAFE_SKILL_UNLOCK_ALLOWLIST)

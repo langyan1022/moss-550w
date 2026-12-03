@@ -331,6 +331,11 @@ async def _h_play_bilibili_video(ctx: BrainTurnContext, args: dict) -> str:
         or extract_bvid(ctx.text)
     )
     query = str(args.get("query") or "").strip().strip("《》")[:120]
+    if not bvid and not query:
+        query = (
+            "高分经典电影 解说" if re.search(r"电影|片子|影片", ctx.text)
+            else "高分纪录片" if "纪录片" in ctx.text else "热门精选视频"
+        )
     page = max(1, _safe_int(args.get("page"), 1))
     start_s = max(0, _safe_int(args.get("start_s"), 0))
     play = args.get("play", True) is not False
@@ -354,8 +359,6 @@ async def _h_play_bilibili_video(ctx: BrainTurnContext, args: dict) -> str:
             "online": True,
             "online_only": True,
         }
-    else:
-        return "请提供想看的 B 站视频关键词或 BV 号。"
     moss = ctx.moss
     moss._update(ctx.current_row(), media_in_flight=True)
     try:

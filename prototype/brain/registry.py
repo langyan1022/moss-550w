@@ -63,7 +63,7 @@ SONG = schema(
 )
 BILIBILI_VIDEO_TOOL = schema(
     "play_bilibili_video",
-    "在 B 站（bilibili.com）检索并内嵌播放视频、电影解说、纪录片、科普、动漫番剧、Vlog 或指定 BV 号视频，直接推送到 MOSS 控制台 VID-02 播放器或移动端内嵌播放器。当用户想看视频、找电影/片子放一下、看解说/纪录片或发来 BV 链接时直接调用；仅列候选不立即播放时设 play=false。",
+    "在 B 站（bilibili.com）检索并内嵌播放视频、电影解说、纪录片、科普、动漫番剧、Vlog 或指定 BV 号视频，直接推送到 MOSS 控制台 VID-02 播放器或移动端内嵌播放器。用户说「来个电影看看」「随便放个片子」「找点视频看」等开放请求、想看具体视频或发来 BV 链接时，必须立即选合适的高分电影/视频关键词并调用 play_bilibili_video；绝不能没调工具就口头声称「给你放上了」。仅列候选不立即播放时设 play=false。",
     {
         "query": {"type": "string", "description": "B站视频检索关键词，如电影名、视频主题、纪录片、解说、动漫或 Vlog 标题（传 bvid 时可留空）。"},
         "bvid": {"type": "string", "description": "可选：B站视频 BV 号（如 BV18j411T7Dp）或包含 BV 号的链接，传入后直接打开该视频。"},

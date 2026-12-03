@@ -158,6 +158,8 @@ def sanitize_turn_trace(raw, turn=None) -> dict:
     }
     if emo_summary is not None:
         out["emotion"] = emo_summary
+    if src.get("self_corrected_tool"):
+        out["self_corrected_tool"] = redact_secrets(str(src["self_corrected_tool"]))[:40]
     return out
 
 
@@ -406,6 +408,7 @@ def build_turn_trace(
     sag_hit_items: list[dict],
     rsi_applied_trace: list[dict],
     rsi_suppressed_trace: list[dict],
+    self_corrected_tool: str | None = None,
     emotion: dict | None = None,
     turn: dict | None = None,
 ) -> dict:
@@ -464,6 +467,8 @@ def build_turn_trace(
     }
     if emo_summary is not None:
         out["emotion"] = emo_summary
+    if self_corrected_tool:
+        out["self_corrected_tool"] = self_corrected_tool
     return out
 
 
