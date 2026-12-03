@@ -945,6 +945,27 @@
       <section class="moss-stack" data-brain-pane="sag" hidden>
         <p class="moss-card__meta fui-num" id="brain-sag-meta"></p>
         <div class="moss-row moss-row--tight" id="brain-sag-entities"></div>
+        <section class="moss-sag-sources moss-stack" id="brain-sag-sources-box" aria-labelledby="brain-sag-sources-title" data-cs-only="true">
+          <header class="moss-row moss-row--tight">
+            <span class="fui-label moss-sag-sources__title" id="brain-sag-sources-title" data-i18n="brain.sag_sources_title">知识源与文档同步</span>
+            <span id="brain-sag-bge-badge" class="fui-badge" data-state="idle">BGE-512D</span>
+            <button id="brain-sag-sync-all" class="fui-btn" type="button" data-i18n="brain.sag_sources_sync_all">同步全部</button>
+            <button id="brain-sag-reindex" class="fui-btn" type="button" data-i18n="brain.sag_sources_reindex">重嵌向量</button>
+          </header>
+          <form class="moss-row moss-row--tight">
+            <input id="brain-sag-folder-input" class="fui-input" type="text" placeholder="本地知识目录路径（如 F:\notes）" data-i18n-placeholder="brain.sag_sources_path_hint" aria-label="本地知识目录路径" data-i18n-label="brain.sag_sources_path" autocomplete="off" spellcheck="false" required>
+            <button id="brain-sag-folder-add" class="fui-btn" type="button" data-i18n="brain.sag_sources_mount">挂载目录</button>
+          </form>
+          <form class="moss-row moss-row--tight">
+            <input id="brain-sag-url-input" class="fui-input" type="url" placeholder="https://... 粘贴公开网页链接剪藏入库" data-i18n-placeholder="brain.sag_sources_url_hint" aria-label="公开网页链接" data-i18n-label="brain.sag_sources_url" autocomplete="off" spellcheck="false" required>
+            <button id="brain-sag-url-clip" class="fui-btn" type="button" data-i18n="brain.sag_sources_clip">剪藏入库</button>
+          </form>
+          <div class="moss-row moss-row--tight">
+            <div id="brain-sag-sources-status" class="moss-sag-sources__status" role="status"></div>
+            <button id="brain-sag-sources-retry" class="fui-btn" type="button" data-i18n="brain.sag_sources_retry" hidden>重试</button>
+          </div>
+          <div id="brain-sag-folders-list" class="moss-sag-sources__list" role="list"></div>
+        </section>
         <form class="moss-row" id="brain-sag-search-form">
           <input class="fui-dialog__input" id="brain-sag-search-input" type="search" placeholder="输入问题或实体，测试向量 + 动态超边多跳检索…" style="flex:1">
           <label class="moss-check"><input id="brain-sag-include-stale" type="checkbox"><span data-i18n="brain.sag_stale">含失效历史</span></label>

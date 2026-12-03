@@ -7,6 +7,42 @@
  */
 import { createFeed, createScenario, seeded, wander } from '../vendor/fui-sim.js';
 
+export async function apiJson(url, options = {}) {
+  const resp = await fetch(url, {
+    cache: 'no-store',
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (resp.status === 401) window.dispatchEvent(new CustomEvent('moss-auth-required'));
+  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  return data;
+}
+
+export const sagApi = {
+  sagSources() {
+    return apiJson('/api/brain/sag/sources');
+  },
+  sagAddFolder(path, label = '', recursive = true) {
+    return apiJson('/api/brain/sag/folders', { method: 'POST', body: JSON.stringify({ path, label, recursive }) });
+  },
+  sagSyncFolder(id) {
+    return apiJson(`/api/brain/sag/folders/${encodeURIComponent(id)}/sync`, { method: 'POST' });
+  },
+  sagSyncAllFolders() {
+    return apiJson('/api/brain/sag/folders/sync-all', { method: 'POST' });
+  },
+  sagRemoveFolder(id) {
+    return apiJson(`/api/brain/sag/folders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+  sagClipUrl(url, title = '') {
+    return apiJson('/api/brain/sag/clip-url', { method: 'POST', body: JSON.stringify({ url, title }) });
+  },
+  sagReindex() {
+    return apiJson('/api/brain/sag/reindex', { method: 'POST' });
+  },
+};
+
 const GIB = 1024 ** 3;
 
 const SIM_PERSONALITIES = [

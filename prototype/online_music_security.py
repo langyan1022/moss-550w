@@ -53,6 +53,9 @@ RADIO_HINT_RE = re.compile(
     r"(?:音乐|歌曲|中文|华语|怀旧|爵士|欧美|流行|粤语|轻音乐|古典)?(?:电台|广播电台|在线广播|收音机|\b(?:fm|radio)\b)",
     re.IGNORECASE,
 )
+LOCAL_MUSIC_ONLY_RE = re.compile(
+    r"只(?:查|搜|看|听|放)(?:本地|本机)|不(?:联网|用网|要联网|是在线)|别联网|(?:仅|只)?(?:在|用)?(?:本地|本机)(?:音乐|歌曲|歌)"
+)
 ONLINE_EXPLICIT_RE = re.compile(
     r"(?:在线(?:搜|找|查|听|放|播)|网上(?:搜|找|听|放|播)|联网(?:搜|找|听|放|播)|公网(?:搜|找|听)|开源曲库|"
     r"\b(?:audius|internet\s*archive|jamendo|navidrome|opensubsonic|subsonic|radio\s*browser)\b)",
@@ -570,9 +573,9 @@ def build_radiobrowser_params(query: str, limit: int) -> dict[str, str | int]:
         "reverse": "true",
         "limit": limit + 6,
     }
-    if re.search(r"粤语|香港|港台", q):
+    if re.search(r"粤语|香港|港台|\bcantonese\b", q, re.I):
         params["language"] = "cantonese"
-    elif not q or re.search(r"华语|中文|国语|普通话|怀旧|中国|音乐台|金曲", q):
+    elif not q or re.search(r"华语|中文|国语|普通话|怀旧|中国|音乐台|金曲|\b(?:chinese|mandarin)\b", q, re.I):
         params["language"] = "chinese"
         params["tag"] = "music"
     elif re.search(r"爵士|jazz", q, re.I):

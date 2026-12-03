@@ -39,6 +39,7 @@ from cognitive_utils import is_truly_public_ip  # noqa: F401
 from music_prefs import parse_lrc_text  # noqa: F401
 from online_music_security import (  # noqa: F401
     DEFAULT_SOURCE_ORDER,
+    LOCAL_MUSIC_ONLY_RE,
     MUSIC_DOMAIN_RE,
     ONLINE_EXPLICIT_RE,
     PROVIDER_LABELS,
@@ -74,6 +75,67 @@ from online_music_security import (  # noqa: F401
     radiobrowser_station_to_track,
     resolve_public_url,
 )
+
+
+_CHINESE_MUSIC_CUE = re.compile(r"中文|华语|国语|粤语|国风|民谣|港台|古风")
+_HAN = re.compile(r"[\u4e00-\u9fff]")
+_KANA = re.compile(r"[\u3040-\u30ff]")
+
+
+def _is_chinese_music_request(text: str, title: str, artist: str, category: str) -> bool:
+    return bool(_CHINESE_MUSIC_CUE.search(f"{text} {title} {category}") or _HAN.search(f"{title} {artist}"))
+
+
+async def resolve_song_with_chinese_fallback(resolve, intent, context, turn, *, user_text, song_args=None):
+    """Keep a usable catalog result or retry a Chinese song request through Bilibili."""
+    reply, view = await resolve(intent, context, turn, user_text=user_text)
+    action = intent.get("action")
+    if (
+        action not in {"listen", "search", "named_song", "play_match", "index_unavailable"}
+        or intent.get("kind") not in {None, "audio"}
+        or (action == "index_unavailable" and intent.get("kind") != "audio")
+        or intent.get("provider") or intent.get("explicit_radio") or intent.get("local_only")
+        or LOCAL_MUSIC_ONLY_RE.search(user_text)
+        or RADIO_HINT_RE.search(user_text)
+    ):
+        return reply, view
+
+    request = song_args or {}
+    title = str(intent.get("title") or request.get("title") or intent.get("query") or "").strip(" 《》")[:160]
+    artist = str(intent.get("artist") or request.get("artist") or "").strip()[:100]
+    category = str(request.get("category") or intent.get("category_label") or "").strip()
+    if not _is_chinese_music_request(user_text, title, artist, category):
+        return reply, view
+    items = (view or {}).get("items") or []
+    selected = (view or {}).get("selected") or (items[0] if items else {})
+    if items or selected:
+        if selected.get("provider") not in {"audius", "archive"}:
+            return reply, view
+        label = f"{selected.get('title') or ''} {selected.get('artist') or ''}"
+        if _HAN.search(label) and not _KANA.search(label):
+            return reply, view
+
+    subject = " ".join(filter(None, (artist, title if title != artist else "")))
+    if not subject or re.fullmatch(rf"(?:{_CHINESE_MUSIC_CUE.pattern})(?:的)?(?:歌曲?|音乐|流行)?", subject):
+        cue = _CHINESE_MUSIC_CUE.search(f"{title} {category} {user_text}")
+        style = cue.group() if cue else ""
+        subject = "经典华语中文" if style in {"中文", "华语", "国语"} else style
+    suffix = " 歌曲 完整版"
+    query = subject[:120 - len(suffix)].rstrip() + suffix
+    bili_reply, bili_view = await resolve(
+        {"action": "bilibili_search", "query": query,
+         "play": intent.get("play", action != "search"),
+         "kind": "video", "online": True, "online_only": True},
+        context, turn, user_text=user_text,
+    )
+    return (bili_reply, bili_view) if (bili_view or {}).get("items") else (reply, view)
+
+
+def _chinese_radio_priority(station: dict) -> int:
+    language = f"{station.get('language') or ''} {station.get('languagecodes') or ''}"
+    if re.search(r"\b(?:mandarin|cmn)\b|普通话|普通話|国语|國語", language, re.I):
+        return 0
+    return 1 if re.search(r"\b(?:chinese|zh)\b|中文|华语|華語", language, re.I) else 2
 
 
 class OnlineMusicHub:
@@ -430,9 +492,12 @@ class OnlineMusicHub:
         if not isinstance(stations, list):
             return []
 
+        stations = [station for station in stations if isinstance(station, dict)]
+        if params.get("language") == "chinese":
+            stations.sort(key=_chinese_radio_priority)
         out = []
         for st in stations:
-            if not isinstance(st, dict) or st.get("lastcheckok") == 0:
+            if st.get("lastcheckok") == 0:
                 continue
             codec = str(st.get("codec") or "").upper()
             if codec and codec not in ("MP3", "AAC", "AAC+", "OGG", "OPUS"):

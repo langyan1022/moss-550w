@@ -4,8 +4,10 @@
  * RSI/SAG/WorldModel/IoT sub-view lives in ./brain/soul-memory-view.js; Trace/Pulse sub-view in ./brain/trace-pulse-view.js.
  */
 import { onLocaleChange, t } from './i18n.js';
+import { apiJson, sagApi } from './api.js';
 import { escapeHtml as esc } from './hud/utils.js';
 import { createSoulMemoryView } from './brain/soul-memory-view.js';
+import { createSagSourcesView } from './brain/sag-sources-view.js';
 import { createTracePulseView } from './brain/trace-pulse-view.js';
 import { createNeuralVisualizer } from './brain/neural-visualizer.js';
 import { createEmotionArcView } from './brain/emotion-arc-view.js';
@@ -13,18 +15,6 @@ import { createReadinessMatrixView } from './brain/readiness-matrix-view.js';
 export { renderGenerativeWidget } from './brain/gen-widget.js';
 
 /* ── Brain Control Deck Controller (#dlg-brain) + Proactive Toast ── */
-async function apiJson(url, options = {}) {
-  const resp = await fetch(url, {
-    cache: 'no-store',
-    ...options,
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (resp.status === 401) window.dispatchEvent(new CustomEvent('moss-auth-required'));
-  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-  return data;
-}
-
 function extractNeuralFragments(overview, soul) {
   const fragments = [];
   const add = (kind, id, label, detail) => {
@@ -179,6 +169,25 @@ export function createBrainDeckController({
     });
   }
 
+  const sagSourcesView = createSagSourcesView({
+    dom: {
+      root: document.getElementById('brain-sag-sources-box'),
+      badge: document.getElementById('brain-sag-bge-badge'),
+      syncAll: document.getElementById('brain-sag-sync-all'),
+      reindex: document.getElementById('brain-sag-reindex'),
+      folderInput: document.getElementById('brain-sag-folder-input'),
+      folderAdd: document.getElementById('brain-sag-folder-add'),
+      urlInput: document.getElementById('brain-sag-url-input'),
+      urlClip: document.getElementById('brain-sag-url-clip'),
+      status: document.getElementById('brain-sag-sources-status'),
+      retry: document.getElementById('brain-sag-sources-retry'),
+      list: document.getElementById('brain-sag-folders-list'),
+    },
+    api: sagApi,
+    isLive: () => getMode?.() === 'live' && document.body.dataset.authRole !== 'C',
+    onChanged: refresh,
+  });
+
   const soulMemoryView = createSoulMemoryView({
     dom: {
       rsiRunBtn: document.getElementById('brain-rsi-run'),
@@ -281,6 +290,7 @@ export function createBrainDeckController({
     for (const pane of panes) pane.hidden = pane.dataset.brainPane !== activeTab;
     soulMemoryView.syncHwStream();
     syncNeuralViz();
+    if (activeTab === 'sag') void sagSourcesView.refresh();
   }
   for (const tab of tabs) {
     tab.addEventListener('click', () => setTab(tab.dataset.brainTab));
@@ -544,6 +554,7 @@ export function createBrainDeckController({
     if (!dlg || document.body.dataset.authRole === 'C') return;
     if (!dlg.open) dlg.showModal();
     syncNeuralViz();
+    if (activeTab === 'sag') void sagSourcesView.refresh();
     void refresh();
     void soulMemoryView.refreshHaDevices();
     void refreshMcpServers();
@@ -840,6 +851,7 @@ export function createBrainDeckController({
     tracePulseView.refreshI18n();
     emotionArcView.refreshI18n();
     readinessView.refreshI18n();
+    sagSourcesView.refreshI18n();
   });
 
   // Gentle 20s poll while Brain Deck dialog is open (alerts arrive immediately via SSE moss-brain-alert)

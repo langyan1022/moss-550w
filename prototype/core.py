@@ -48,7 +48,7 @@ from soul_memory import SoulEngine
 from recurring_tasks import RecurringTaskStore
 from music_prefs import MusicPrefsStore, parse_sleep_timer_minutes
 from online_bilibili import BilibiliVideoClient
-from online_music import OnlineMusicHub, parse_online_music_request
+from online_music import OnlineMusicHub, parse_online_music_request, resolve_song_with_chinese_fallback
 from window_question import answer_window, window_excerpt
 from window_image import WindowImageError, answer_image
 from jev_contacts import handoff_alias
@@ -556,7 +556,9 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
                                                            artist_collection=bool((media_intent or {}).get("artist")))
                 except (OSError, sqlite3.DatabaseError, json.JSONDecodeError):
                     if media_intent or (PLAY_REQUEST.match(text.strip()) and not NO_PLAY.search(text)):
-                        media_intent = {"action": "index_unavailable"}
+                        failed_intent = media_intent or {}
+                        media_intent = {**failed_intent, "action": "index_unavailable",
+                                        "play": failed_intent.get("play", failed_intent.get("action") != "search")}
                 if named and named["action"] == "listen":
                     media_intent, named = named, None
                 elif named:
@@ -1048,7 +1050,9 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
                             reply, media = await self.resolve_media_execution(intent, context, turn, user_text=turn["user"])
                             provenance = {}
                 else:
-                    reply, media = await self.resolve_media_execution(intent, context, turn, user_text=turn["user"])
+                    reply, media = await resolve_song_with_chinese_fallback(
+                        self.resolve_media_execution, intent, context, turn, user_text=turn["user"],
+                    )
                     if (context and intent["action"] in {"select", "describe", "identify", "inspect", "suggest", "no_play", "playback_note"}
                             and media.get("items") == context.get("items")):
                         provenance = context.get("_music_preference_versions") or {}

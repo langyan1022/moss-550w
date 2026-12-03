@@ -1471,3 +1471,49 @@ body[data-zen="true"] .moss-tagstrip-bottom {
 @media (max-width: 720px) {
   .moss-neural-deck__canvas { height: 200px; }
 }
+
+.moss-brain-dlg > .fui-dialog__body,
+.moss-brain-dlg [data-brain-pane="sag"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.moss-brain-dlg .moss-stage-tabs {
+  flex-wrap: wrap;
+}
+.moss-sag-sources {
+  min-width: 0;
+  padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2);
+  border-radius: var(--fui-radius);
+  background: var(--fui-void);
+}
+.moss-sag-sources__title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.moss-sag-sources .fui-input {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+.moss-sag-sources__status,
+.moss-sag-sources__counts {
+  color: var(--fui-text-dim);
+  font-size: var(--fui-text-label);
+}
+.moss-sag-sources__status {
+  overflow-wrap: anywhere;
+}
+.moss-sag-sources__status[data-state="data"] { color: var(--fui-data); }
+.moss-sag-sources__status[data-state="ok"] { color: var(--fui-ok); }
+.moss-sag-sources__status[data-state="warn"] { color: var(--fui-warn); }
+.moss-sag-sources__status[data-state="crit"] { color: var(--fui-crit); }
+.moss-sag-sources__folder {
+  padding-block: var(--fui-space-1);
+  border-top: 1px solid var(--fui-line-1);
+}
+.moss-sag-sources__path {
+  flex: 1 1 12rem;
+  min-width: 0;
+  color: var(--fui-text-hi);
+  font-size: var(--fui-text-label);
+  overflow-wrap: anywhere;
+}

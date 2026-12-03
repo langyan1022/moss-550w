@@ -736,7 +736,7 @@ def audit_js_contracts(root: Path = ROOT, fui_public: Path = FUI_PUBLIC):
                 sample = re.sub(r"\$\{[^}]+\}", "AB12", raw_tpl)
             elif "/elicitations/" in raw_tpl:
                 sample = re.sub(r"\$\{[^}]+\}", "elicit-abcd1234", raw_tpl)
-            elif any(tok in raw_tpl for tok in ("/notes/", "/alerts/", "/skills/", "/watchers/", "/lessons/", "/beliefs/")):
+            elif any(tok in raw_tpl for tok in ("/notes/", "/alerts/", "/skills/", "/watchers/", "/lessons/", "/beliefs/", "/sag/folders/")):
                 sample = re.sub(r"\$\{[^}]+\}", "123", raw_tpl)
             else:
                 sample = re.sub(r"\$\{[^}]+\}", "sample", raw_tpl)

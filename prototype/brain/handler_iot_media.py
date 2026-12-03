@@ -10,7 +10,7 @@ from brain.prompts import is_emotion_vent
 from media_chat import CALM_EXCLUDE_KEYWORDS, CALM_PREFER_KEYWORDS, MOOD_CATEGORIES, track_key
 from media_chat import NEGATION
 from online_bilibili import extract_bvid
-from online_music import parse_online_music_request
+from online_music import parse_online_music_request, resolve_song_with_chinese_fallback
 
 if TYPE_CHECKING:
     from brain.handlers import BrainTurnContext
@@ -265,7 +265,8 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
         "中文": "中文歌曲", "华语": "华语流行", "国语": "国语歌曲", "粤语": "粤语歌曲",
         "日语": "日语歌曲", "英文": "英文歌曲", "英语": "英文歌曲", "轻音乐": "轻音乐",
         "纯音乐": "纯音乐", "国风": "国风音乐", "女声": "女声歌曲", "男声": "男声歌曲",
-        "民谣": "民谣音乐", "摇滚": "摇滚音乐", "爵士": "爵士音乐", "说唱": "说唱音乐",
+        "民谣": "民谣音乐", "港台": "港台歌曲", "古风": "古风歌曲",
+        "摇滚": "摇滚音乐", "爵士": "爵士音乐", "说唱": "说唱音乐",
     }
     user_cue = next((query for cue, query in cue_queries.items() if cue in ctx.colloquial_text), "")
     arg_cue_text = " ".join(str(part or "") for part in (args.get("title"), args.get("query")))
@@ -281,7 +282,7 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
     valid_sources = {"", "auto", "local", "online", "navidrome", "audius", "archive", "radiobrowser", "jamendo"}
     if raw_source not in valid_sources:
         raw_source = "auto"
-    explicit_online = bool(
+    explicit_online = raw_source != "local" and bool(
         (parsed_online and parsed_online.get("online_only"))
         or raw_source in {"online", "navidrome", "audius", "archive", "radiobrowser", "jamendo"}
     )
@@ -335,6 +336,7 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
                 online_q = cue_query
             intent = {
                 "action": "listen" if play else "search", "kind": "audio", "query": online_q,
+                "title": title, "artist": artist, "category_label": category,
                 "online": True, "online_only": True, "explicit_radio": is_radio,
                 "provider": provider_choice, "play": play, "mode": "track",
             }
@@ -358,15 +360,19 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
         elif title:
             intent = {"action": "named_song", "title": title, "artist": artist, "play": play, "mode": "track"}
         else:
-            intent = dict(fallback_listen)
-    local_check_text = f"只查本地 {ctx.text}" if raw_source == "local" else ctx.text
+            intent = {**fallback_listen, "play": args.get("play", True) is not False}
+    if raw_source == "local":
+        intent.update(local_only=True, online=False, online_only=False, provider=None, explicit_radio=False)
     moss._update(ctx.current_row(), media_in_flight=True)
     try:
-        reply, view = await moss.resolve_media_execution(intent, media_ctx or None, ctx.turn, user_text=local_check_text)
+        reply, view = await resolve_song_with_chinese_fallback(
+            moss.resolve_media_execution, intent, media_ctx or None, ctx.turn, user_text=ctx.text, song_args=args,
+        )
     finally:
         if not moss.closing:
             moss._update(moss._get(ctx.turn["id"]), media_in_flight=False)
-    moss._update(ctx.current_row(), source="media", media=view, media_actions=[intent["action"]])
+    action = "bilibili_search" if (view or {}).get("provider") == "bilibili" else intent["action"]
+    moss._update(ctx.current_row(), source="media", media=view, media_actions=[action])
     return reply
 
 

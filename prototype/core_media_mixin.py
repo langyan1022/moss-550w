@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from local_media.library import compact, song_title_key
 from media_transport import prepare_transport, transport_reply
 from memory_store import music_preference, now
+from online_music_security import LOCAL_MUSIC_ONLY_RE
 
 
 RESUME_READINGS = {
@@ -638,10 +639,7 @@ class _MossMediaMixin:
                 "unavailable_sources": [],
             }
 
-        local_only = bool(intent.get("local_only") or re.search(
-            r"只(?:查|搜|看|听|放)(?:本地|本机)|不(?:联网|用网|要联网|是在线)|别联网|(?:仅|只)?(?:在|用)?(?:本地|本机)(?:音乐|歌曲|歌)",
-            user_text or "",
-        ))
+        local_only = bool(intent.get("local_only") or LOCAL_MUSIC_ONLY_RE.search(user_text or ""))
         local_intent = dict(intent)
         try:
             blocked_ids = self.music_prefs.blocked_ids(owner_code=turn_owner)
