@@ -8,94 +8,22 @@
  *  - Compact Quick-Directive bar right above the IME-safe composer
  */
 import { escapeHtml } from './hud/utils.js';
-import { formatClock, t } from './i18n.js';
-import { renderGenerativeWidget } from './brain-deck.js';
-import { delegatedKindMeta, getDelegatedJob } from './weather-submission.js';
+import { t } from './i18n.js';
+import { renderSafeMarkdown } from './dialogue-markdown.js';
+import { turnSignature, widgetSignature } from './dialogue-turn-meta.js';
+import { renderDialogueTurnItems } from './dialogue-turn-items.js';
 import {
-  renderFollowUpSuggestions,
-  renderPendingAndReceiptCards,
-  renderSafeMarkdown,
-  turnStatusLine,
-} from './dialogue-markdown.js';
-import {
-  renderMossTurnHead,
-  renderThinkingStrip,
-  renderToolSteps,
-  renderTurnActions,
-  renderTurnStats,
-  renderTurnTraceMatrix,
-  turnSignature,
-  widgetSignature,
-} from './dialogue-turn-meta.js';
+  CALENDAR_DECISIONS, calendarDecision, decisionWords, isExplicitPlaybackControl,
+  readDecision, replacementQuestion,
+} from './dialogue-decisions.js';
 import { captureScreenPng, captureVideoFramePng, extractClipboardImageFile } from './vision-capture.js';
 import { submitWindowReplyByVoice } from '/static/context-tools.js';
 
-export { renderSafeMarkdown };
+export { renderSafeMarkdown, isExplicitPlaybackControl };
 
 const ACTIVE_STATES = new Set(['thinking', 'pending', 'saving']);
 const EMO_FILTER_FAMILIES = ['all', 'core', 'warmth', 'joy', 'wonder', 'gravity'];
 const MEDIA_INTENT_RE = /(?:来|放|播|点|听|选|唱).*?歌(?:儿)?|(?<!谷)歌(?:曲|单|词|谱)|播放|音乐|视频|曲库|媒体|mv|music|play\s|曲儿/i;
-const PLAYBACK_TARGET = '(?:(?:当前(?:的)?|这(?:首|段|个))?(?:音乐|歌曲|歌|音频|视频|影片|短片|电影|播放器)|这(?:一)?首)';
-const PLAYBACK_CONTROL = '(?:暂停|停一下|停一停|停下|停止|关掉|关闭|继续|恢复|接着)';
-const PLAYBACK_VERB = '(?:播放|放|播)';
-const PLAYBACK_MODIFIER = String.raw`\s*(?:一下|下)?\s*`;
-const EXPLICIT_PLAYBACK_CONTROL = new RegExp(
-  String.raw`^(?:(?:MOSS|莫斯|摩斯)\s*[,，、]\s*)?(?:(?:请你?|麻烦你?|帮我|给我|先|那就)\s*)*(?:` +
-  String.raw`${PLAYBACK_CONTROL}(?:${PLAYBACK_VERB}(?:${PLAYBACK_MODIFIER}${PLAYBACK_TARGET})?|${PLAYBACK_MODIFIER}${PLAYBACK_TARGET})|` +
-  String.raw`(?:把|将|让)?${PLAYBACK_TARGET}\s*(?:先)?${PLAYBACK_CONTROL}${PLAYBACK_VERB}?|` +
-  String.raw`(?:别|不要|不用)(?:再|继续)?${PLAYBACK_VERB}\s*(?:这(?:一)?(?:首(?:歌曲|歌|曲子)?|段)了?|${PLAYBACK_TARGET}了|了)` +
-  String.raw`)(?:一下|一会儿|一会)?(?:吧|啦)?\s*[。！!]?\s*$`, 'iu',
-);
-const REPLY_CORRECTION = /^(?:(?:MOSS|莫斯|摩斯)[\s,，、]+)?(?:(?:请你?|麻烦你?)\s*)?(?:先)?(?:停止(?:继续)?(?:当前的?|这轮的?|本轮的?)?(?:回答|回复)|别(?:继续)?(?:回答|回复)(?:了)?|取消(?:这轮|本轮|当前)(?:回答|回复)|算了)[\s,，、。;；!！]*(?:改问|我改问|改成问|换(?:一)?个问题)[\s,，、。:：;；!！]*(\S[\s\S]*\S)$/iu;
-
-const CALENDAR_DECISIONS = new Map([
-  ['calendar_create', ['确认创建', '取消日程', '不创建了', '不用安排了']],
-  ['calendar_reschedule', ['确认改期', '取消改期', '不改了']],
-  ['calendar_cancel', ['确认取消', '保留这项日程', '保留日程', '不取消了']],
-]);
-
-export function isExplicitPlaybackControl(text) {
-  return EXPLICIT_PLAYBACK_CONTROL.test((text || '').trim());
-}
-
-function replacementQuestion(text) {
-  const next = REPLY_CORRECTION.exec((text || '').trim())?.[1];
-  return next && next.length <= 1200 && new TextEncoder().encode(next).length <= 2700 ? next : null;
-}
-
-const calendarDecision = (turn) => CALENDAR_DECISIONS.get(turn?.desktop_confirmation?.action);
-const decisionWords = (text) => text.normalize('NFKC').trim().replace(/[。!]+$/u, '').trimEnd();
-const commandAnswer = (text) => text.normalize('NFKC').replace(/^(?:MOSS|莫斯)[\s,、]+/iu, '')
-  .replace(/[。!]+$/u, '').trim().replace(/^(?:请你?|麻烦你?)\s*/u, '').replace(/(?:吧|呀|啊|呗)$/u, '');
-
-function readDecision(text, turn, spoken) {
-  const answer = decisionWords(text);
-  const cmd = commandAnswer(text);
-  const replyStop = /^(?:停止(?:回复|播报)|(?:先)?别(?:继续)?(?:说|播报)了|不用(?:继续)?说了|不要继续说了)$/u.test(cmd);
-  if (replyStop && (cmd.includes('播报') ||
-      (turn?.status !== 'thinking' && !(turn?.status === 'saving' && turn?.receipt)))) {
-    return 'stop-speech';
-  }
-  if (!turn) return null;
-  if (isExplicitPlaybackControl(text) && turn.source !== 'media' && !turn.media_in_flight) return null;
-  const calendar = calendarDecision(turn);
-  if (turn.status === 'pending') {
-    const confirm = calendar?.[0] || (turn.desktop_confirmation ? '确认执行' : '确认保存');
-    const allowed = spoken ? (calendar ? [confirm] : turn.desktop_confirmation ? [] : [confirm, '确认'])
-      : [confirm, '确认', ...(calendar ? ['确认执行'] : [])];
-    if (allowed.includes(answer)) return 'approve';
-    if (calendar?.slice(1).includes(answer) || (!calendar && ['算了', '取消保存', '不保存了', '不用保存了', '别保存了'].includes(cmd))) {
-      return 'cancel';
-    }
-  }
-  if (turn.status === 'saving' && turn.desktop_confirmation && turn.desktop_confirmation.action !== 'powershell') {
-    return null;
-  }
-  const wait = turn.status === 'thinking' && /^(?:先)?(?:停一下|等一下|等等|稍等一下)$/u.test(cmd);
-  const stopTurn = /^(?:取消(?:这轮|本轮|当前请求|当前任务|操作|草稿)?|停止(?:这轮|本轮|当前请求|当前任务|回复)?)$/u.test(cmd);
-  return (replyStop || wait || stopTurn) ? 'cancel' : null;
-}
-
 export function createDialogueController({
   emoFilterEl,
   onSendMessage,
@@ -331,127 +259,11 @@ export function createDialogueController({
   }
 
   function renderTurnItems(turn, index, { isLatestTurn = false } = {}) {
-    const frag = document.createDocumentFragment();
-    const seq = String(index + 1).padStart(2, '0');
-    const stamp = turn.created_at ? formatClock(turn.created_at) : '--:--:--';
-
-    // 1. Operator directive
-    const userLi = document.createElement('li');
-    userLi.className = 'fui-chat__item';
-    userLi.dataset.from = 'self';
-    userLi.dataset.turnId = turn.id;
-    userLi.innerHTML = `
-      <div class="fui-chat__head">
-        <span class="moss-turn-seq fui-num">${seq}</span>
-        <span class="fui-chat__from">OP-01</span>
-        <span class="fui-chat__role">${escapeHtml(t('comms.you'))}</span>
-        <time class="fui-chat__time" datetime="${escapeHtml(turn.created_at || '')}">${stamp}</time>
-      </div>
-      <div class="fui-chat__body"><p></p></div>`;
-    const userText = turn.reply_context?.goal ? `${turn.user}\n${turn.reply_context.goal}` : turn.user;
-    userLi.querySelector('.fui-chat__body p').textContent = userText || '';
-    frag.append(userLi);
-
-    // 2. MOSS tactical response
-    const aiLi = document.createElement('li');
-    aiLi.className = 'fui-chat__item';
-    aiLi.dataset.from = 'assistant';
-    aiLi.dataset.turnId = turn.id;
-    const job = getDelegatedJob(turn);
-    const jobMeta = job ? delegatedKindMeta(job.kind) : null;
-    if (job) {
-      aiLi.dataset.delegatedKind = job.kind;
-      aiLi.dataset.delegatedStatus = job.status;
-      if (job.late) aiLi.dataset.delegatedLate = 'true';
-      if (job.kind === 'weather' || turn.weather_job) aiLi.dataset.weatherStatus = job.status;
-    }
-    const isStreaming = turn.status === 'thinking' || turn.status === 'saving';
-    if (isStreaming) {
-      aiLi.dataset.streaming = 'true';
-      aiLi.setAttribute('aria-busy', 'true');
-    }
-    const isFailed = turn.status === 'error' || job?.status === 'failed';
-    if (isFailed) aiLi.dataset.status = 'failed';
-
-    aiLi.append(renderMossTurnHead(turn, { job, isStreaming, isFailed, stamp }));
-
-    const body = document.createElement('div');
-    body.className = 'fui-chat__body';
-
-    const thinkStripNode = renderThinkingStrip(turn);
-    if (thinkStripNode) body.append(thinkStripNode);
-
-    const toolStepsNode = renderToolSteps(turn, isStreaming);
-    if (toolStepsNode) body.append(toolStepsNode);
-
-    const stText = turnStatusLine(turn);
-    if (stText) {
-      const p = document.createElement('p');
-      p.className = 'moss-card__meta';
-      p.textContent = stText;
-      body.append(p);
-    }
-
-    for (const cardNode of renderPendingAndReceiptCards(turn)) {
-      body.append(cardNode);
-    }
-
-    const answerText = turn.reply || (turn.status === 'thinking' ? turn.partial_reply : '');
-    if (answerText) {
-      body.append(renderSafeMarkdown(answerText));
-    }
-
-    if (turn.fui_widget) {
-      const widgetNode = renderGenerativeWidget(turn.fui_widget);
-      if (widgetNode) body.append(widgetNode);
-    }
-
-    if (turn.error) {
-      const errP = document.createElement('p');
-      errP.className = 'moss-chat-error';
-      errP.setAttribute('role', 'alert');
-      errP.textContent = turn.error;
-      body.append(errP);
-    }
-
-    const statsNode = renderTurnStats(turn, showCloudCounts);
-    if (statsNode) body.append(statsNode);
-
-    const traceMatrixNode = renderTurnTraceMatrix(turn, expandedTraceTurns);
-    if (traceMatrixNode) body.append(traceMatrixNode);
-
-    aiLi.append(body);
-
-    const actions = renderTurnActions(turn, {
-      job,
-      jobMeta,
-      isStreaming,
-      isVisitor: () => document.body?.dataset?.authRole === 'C',
-      isSimulated: () => document.body?.dataset?.backend === 'simulated',
-      latestState,
-      showError,
-      onApprove,
-      onCancel,
-      onCancelDelegated,
-      onCancelWeather,
-      onOpenHud,
-      onOpenJevHandoff,
-      onSpeakTurn,
-      onRetryTurn,
-      onSaveNoteTurn,
+    return renderDialogueTurnItems(turn, index, {
+      doc: document, isLatestTurn, showCloudCounts, expandedTraceTurns, latestState, showError,
+      onApprove, onCancel, onCancelDelegated, onCancelWeather, onOpenHud, onOpenJevHandoff,
+      onSpeakTurn, onRetryTurn, onSaveNoteTurn, isBusy: () => posting, onSuggestionClick, submitText,
     });
-    if (actions) aiLi.append(actions);
-
-    const sugNode = renderFollowUpSuggestions(turn, {
-      isLatestTurn,
-      isBusy: () => posting,
-      onSelect: (prompt, item, tr) => (onSuggestionClick ? onSuggestionClick(prompt, item, tr) : submitText(prompt)),
-      onError: showError,
-    });
-    if (sugNode) aiLi.append(sugNode);
-
-    frag.append(aiLi);
-    return frag;
   }
 
   const INITIAL_VISIBLE_TURNS = 40;

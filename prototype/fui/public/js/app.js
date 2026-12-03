@@ -1,5 +1,6 @@
 // MOSS 550W Console Main Orchestrator.
 import { createAppShortcuts } from './app-shortcuts.js';
+import { createAppMessageFlow } from './app-message-flow.js';
 import { createMossApi } from './api.js';
 import { createAuthPrefsController } from './auth-prefs.js';
 import { createBadgeController } from './badge.js';
@@ -25,19 +26,13 @@ import { createStageThinkMatrix } from './stage-think-matrix.js';
 import { createStatusDeckController } from './status-deck.js';
 import { createTelemetryController } from './telemetry.js';
 import { createVoiceCoordinator } from './voice-coordinator.js';
-import { createWeatherSubmissions, getDelegatedJob } from './weather-submission.js';
 import '/static/agent-transport.js';
 
-let lastSleepTurnId = '';
 let modeArmedSleep = false;
-let lastNotifiedTurnId = '';
-let pendingDelegated = new Set();
-const weatherSubmissions = createWeatherSubmissions();
 let authPrefs = null;
 let commsDrawer = null;
 let railLayout = null;
 let appShortcuts = null;
-let ipCityLocation = null, ipCityRequest = null;
 
 // Status strip, deck & stage elements
 const modelBadgeEl = document.getElementById('strip-model');
@@ -267,7 +262,7 @@ const badge = createBadgeController({
 
 const api = createMossApi({
   onState(state, meta = {}) {
-    weatherSubmissions.observe(state);
+    messageFlow.observeSubmissions(state);
     currentModelName = state.model || state.model_id || 'MOSS';
     if (modelBadgeEl) modelBadgeEl.textContent = currentModelName.toUpperCase();
     lastStateWorking = (state.turns || []).some((tr) => tr.status === 'thinking' || tr.status === 'saving');
@@ -308,24 +303,7 @@ const api = createMossApi({
     modals.syncSelectedModel(state.model_id);
     syncPersonalityTag(state);
 
-    // v5.5: Arm music sleep timer & unread indicator when new turn arrives
-    const newestTurn = (state.turns || []).at(-1);
-    if (newestTurn?.sleep_timer && newestTurn.id !== lastSleepTurnId) {
-      lastSleepTurnId = newestTurn.id;
-      modeArmedSleep = false;
-      hudPopups.setSleepTimer(newestTurn.sleep_timer.minutes);
-    }
-    if (newestTurn?.status === 'replied' && newestTurn.id !== lastNotifiedTurnId) {
-      lastNotifiedTurnId = newestTurn.id;
-      if (commsDrawer && !commsDrawer.isOpen()) commsDrawer.markUnread();
-    }
-    const delegatedTurns = (state.turns || []).filter((turn) => Boolean(getDelegatedJob(turn)));
-    const lateReceipt = delegatedTurns.some((turn) => {
-      const job = getDelegatedJob(turn);
-      return turn !== newestTurn && pendingDelegated.has(turn.id) && ['completed', 'failed'].includes(job.status);
-    });
-    if (lateReceipt && !meta.initial && commsDrawer && !commsDrawer.isOpen()) commsDrawer.markUnread();
-    pendingDelegated = new Set(delegatedTurns.filter((turn) => getDelegatedJob(turn).status === 'pending').map((turn) => turn.id));
+    messageFlow.observeState(state, meta);
 
     // Sync latest media queue & weather coordinates from conversation turns
     const lastMediaTurn = [...(state.turns || [])].reverse().find((tr) => tr.media?.items?.length || tr.media?.selected);
@@ -388,7 +366,7 @@ const api = createMossApi({
     statusDeck.updateStripLink();
     statusDeck.updateBannerAndStage();
     if (info.mode === 'live' && info.online && !wasLive) {
-      void loadLiveLocation();
+      void messageFlow.loadLiveLocation();
       void tacticalModes.refresh();
       if (document.body.dataset.authRole === 'CS') void telemetry.refreshLogSource?.();
     }
@@ -431,7 +409,7 @@ const cityPicker = createCityPickerController({
   },
   onRestoreAuto() {
     telemetry.clearManualCity();
-    if (api.getMode() === 'live') void loadLiveLocation();
+    if (api.getMode() === 'live') void messageFlow.loadLiveLocation();
     telemetry.addLog({
       time: Date.now(),
       source: 'GEO',
@@ -526,56 +504,19 @@ async function selectMedia({ chatId, turnId, item, index }) {
   }
 }
 
-async function loadLiveLocation() {
-  try {
-    await cityPicker.loadCatalog();
-    const city = cityPicker.getManualCity();
-    if (city) return telemetry.setManualCity(city, { fetchWeather: true });
-    if (telemetry.getBrowserLocation() || await locateIfAllowed()) return;
-    const ipCity = ipCityLocation || await (ipCityRequest ||= api.fetchLocalCity());
-    if (!ipCity || !Number.isFinite(ipCity.latitude) || !Number.isFinite(ipCity.longitude)) return;
-    ipCityLocation = ipCity;
-    if (cityPicker.getManualCity() || telemetry.getBrowserLocation()) return;
-    telemetry.focusSite({ lat: ipCity.latitude, lon: ipCity.longitude, id: 'IP-01', labelKey: 'geo.ref_site', customLabel: ipCity.city, fetchWeather: true });
-  } catch (error) { reportFailure(error); }
-}
-
-async function sendDialogueMessage(text, { playback = false } = {}) {
-  const state = api.getState();
-  const chatId = state.chat_id;
-  const ticket = weatherSubmissions.ticket(state, text);
-  if (!ticket) return true;
-  const { requestId, id: delegateRequestId } = ticket;
-  voiceCoord.userAction('message', { text, weatherRequestId: delegateRequestId }, state, { deferOutput: true, keepSpeech: playback });
-  const player = () => hudPopups.player(chatId);
-  const location = await locationForMessage(text, state);
-  const sameView = () => api.getState().chat_id === chatId && api.getState().owner_code === state.owner_code;
-  if (!sameView()) return false;
-  const cancel = playback ? null : hudPopups.armAutoplay?.(chatId, text);
-  const pending = hudPopups.holdPending?.(chatId);
-  try {
-    const next = await weatherSubmissions.send(ticket, api, (signal) => api.postAction('message', {
-      text, chat_id: chatId || undefined, ...location,
-      ...(chatId ? {
-        background_delegate: true,
-        delegate_request_id: delegateRequestId,
-        background_weather: true,
-        weather_request_id: delegateRequestId,
-      } : {}),
-      player: player().snapshot, queued_player: pending?.target, transport_request_id: requestId,
-    }, { signal }));
-    if (!next || !sameView()) return false;
-    const settled = await window.mossTransport.apply(next, requestId, player, pending);
-    if (settled !== next && sameView()) api.acceptState(settled);
-  } catch (error) {
-    cancel?.();
-    throw error;
-  }
-}
+const messageFlow = createAppMessageFlow({
+  api, cityPicker, telemetry, hudPopups, voiceCoord, reportFailure,
+  getTransport: () => window.mossTransport,
+  getCommsDrawer: () => commsDrawer,
+  getNavigator: () => navigator,
+  getAuthRole: () => document.body.dataset.authRole,
+  getLanguage: () => document.documentElement.lang,
+  onSleepTimer: (minutes) => { modeArmedSleep = false; hudPopups.setSleepTimer(minutes); },
+});
 
 const dialogue = createDialogueController({
   emoFilterEl: document.getElementById('dialogue-emo-filter'),
-  onSendMessage: sendDialogueMessage,
+  onSendMessage: messageFlow.sendDialogueMessage,
   onMediaIntent(text) {
     const { snapshot } = hudPopups.player(api.getState().chat_id);
     if (snapshot.state === 'idle' && !/暂停|停止|继续|恢复|停一下|别放了/u.test(text)) {
@@ -595,7 +536,7 @@ const dialogue = createDialogueController({
   async onReplaceReply({ turnId, chatId, text }) {
     voiceCoord.userAction('cancel', { turn_id: turnId }, api.getState());
     await api.postAction('cancel', { turn_id: turnId, chat_id: chatId, conversation_only: true });
-    return sendDialogueMessage(text);
+    return messageFlow.sendDialogueMessage(text);
   },
   onStopSpeech: () => voiceCoord.stopSpeech(),
   onToggleMic: () => voiceCoord.toggleMic(),
@@ -617,38 +558,8 @@ const dialogue = createDialogueController({
     }
     void dialogue.submitText(turn.user);
   },
-  async onSaveNoteTurn(turn) {
-    if (!turn?.reply || document.body.dataset.authRole === 'C') return false;
-    try {
-      const resp = await fetch('/api/notes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: turn.reply.slice(0, 600), title: (turn.user || 'MOSS 摘录').slice(0, 40) }),
-      });
-      if (resp.ok) {
-        telemetry.addLog({ time: Date.now(), source: 'NOTE', text: 'Saved reply to notes', level: 'ok' });
-        return true;
-      }
-      return false;
-    } catch { return false; }
-  },
-  async onAttachSubmit({ name, mime, data_b64, prompt }) {
-    if (api.getMode() !== 'live') {
-      const zh = (document.documentElement.lang || '').toLowerCase().startsWith('zh');
-      throw new Error(zh ? '仿真演示模式下暂不支持上传附件。' : 'File upload is unavailable in simulated mode.');
-    }
-    commsDrawer?.open();
-    const chatId = api.getState()?.chat_id;
-    const resp = await fetch('/api/chat/attach', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, mime, data_b64, prompt, chat_id: chatId }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    if (data && typeof data === 'object' && Array.isArray(data.turns)) api.acceptState(data);
-    return true;
-  },
+  onSaveNoteTurn: messageFlow.saveNoteTurn,
+  onAttachSubmit: messageFlow.attachSubmit,
   onSlashCommand: (action) => appShortcuts.handleSlashCommand(action),
   onSuggestionClick: (prompt) => {
     if (!prompt) return false;
@@ -656,32 +567,6 @@ const dialogue = createDialogueController({
     return dialogue.submitText(prompt);
   },
 });
-
-async function locationForMessage(text, state) {
-  if (api.getMode() !== 'live') return {};
-  const city = cityPicker.getManualCity();
-  if (city) return city.backendId ? { preferred_city_id: city.backendId }
-    : { browser_location: { latitude: city.lat, longitude: city.lon } };
-  const cached = telemetry.getBrowserLocation();
-  if (!cached && ipCityLocation) return ipCityLocation.backend_id ? { preferred_city_id: ipCityLocation.backend_id } : { browser_location: { latitude: ipCityLocation.latitude, longitude: ipCityLocation.longitude } };
-  const weather = /天气|天儿|气温|温度|下雨|下雪|降水|带伞|穿|冷不冷|热不热|几度|多少度/u;
-  const here = /定位|位置|坐标|经纬度|城市|哪儿|哪里|去哪|附近|本地|当地|这里|这儿|我这[边里儿]|离.{0,12}多远/u;
-  const previous = state.turns?.at(-1);
-  const previousWeather = previous?.weather || previous?.holo_tools?.includes('get_weather') || /天气|气象|预报|城市/u.test((previous?.user || '') + (previous?.reply || ''));
-  const needsFix = weather.test(text) || here.test(text) || (previousWeather && (/^[这那]?[早晚今明后][天天儿个早晚的]?(?:的)?(?:呢|怎么样)[？?。]?$/u.test(text) || /(?:再|重)(?:试|查|看|来|问)|重试|重新查|试一下|试试/u.test(text)));
-  const position = cached || (needsFix ? await locateIfAllowed() : null);
-  if (position) {
-    const precision = needsFix ? 100 : 10;
-    return { browser_location: { latitude: Math.round(position.latitude * precision) / precision, longitude: Math.round(position.longitude * precision) / precision } };
-  }
-  return {};
-}
-
-async function locateIfAllowed() {
-  if (api.getMode() === 'simulated') return null;
-  const permission = await navigator.permissions?.query({ name: 'geolocation' }).catch(() => null);
-  return permission?.state === 'granted' && !cityPicker.isManualLocked() ? telemetry.locateBrowser() : null;
-}
 
 const modals = createModalsController({
   api,

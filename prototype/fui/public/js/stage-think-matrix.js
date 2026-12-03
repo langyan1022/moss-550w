@@ -4,51 +4,10 @@ import { THINK_STAGES, drawQuantumPulseMatrix } from './stage-think-canvas.js';
 import { findHitTarget } from './brain/infinity-particle-engine.js';
 import { disposeGpuRenderer, getInfinityStyle, setInfinityStyle } from './brain/infinity-gpu-renderer.js';
 import { createHudCardDrag } from './hud/card-drag.js';
-const STAGE_IDX = Object.fromEntries(THINK_STAGES.map((s, i) => [s.id, i]));
+import { normalizeThinkPayload, resolveThinkState } from './stage-think-state.js';
 const CARD_TYPE = 'think-matrix';
 const tr = (key, fallback) => { const v = t(key); return v === key ? fallback : v; };
 const clampPitch = (v) => Math.max(-0.68, Math.min(0.68, v));
-const AMBIENT_STATE = { turnId: '__ambient__', phase: 'perceive', phaseIdx: 0, startedAtMs: 0,
-  route: '', model: '', toolCount: 0, activeToolLabel: '', memoryHits: 0, detail: '', isError: false, isAmbient: true };
-function normalizePhase(raw) {
-  const p = String(raw || '').trim().toLowerCase();
-  return p === 'synth' ? 'synthesize' : (p in STAGE_IDX ? p : 'perceive');
-}
-function parseStartMs(payload, nowWall) {
-  if (Number.isFinite(Number(payload.elapsed_ms)) && Number(payload.elapsed_ms) >= 0) return nowWall - Number(payload.elapsed_ms);
-  const raw = payload.started_at;
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw > 1e11 ? raw : raw * 1000;
-  if (typeof raw === 'string' && raw.trim()) {
-    const parsed = Date.parse(raw);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return nowWall;
-}
-function extractActiveTool(rawTools) {
-  if (!Array.isArray(rawTools)) {
-    const n = Number(rawTools);
-    return { toolCount: Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0, activeToolLabel: '' };
-  }
-  const items = rawTools.map((x) => (typeof x === 'string'
-    ? { label: x.trim(), status: '' }
-    : { label: String(x?.label || x?.name || '').trim(), status: String(x?.status || '').toLowerCase() }
-  )).filter((x) => x.label);
-  const running = items.find((x) => x.status === 'running');
-  return { toolCount: items.length, activeToolLabel: running ? running.label : (items.at(-1)?.label || '') };
-}
-function normalizePayload(raw, nowWall) {
-  if (!raw || typeof raw !== 'object') return null;
-  const phase = normalizePhase(raw.phase);
-  const { toolCount, activeToolLabel } = extractActiveTool(raw.active_tools);
-  return {
-    turnId: String(raw.turn_id || raw.id || '__live__'), phase, phaseIdx: STAGE_IDX[phase] ?? 0,
-    startedAtMs: parseStartMs(raw, nowWall), route: String(raw.route || '').trim(),
-    model: String(raw.model || '').trim(), toolCount, activeToolLabel,
-    memoryHits: Math.max(0, Math.round(Number(raw.memory_hits) || 0)),
-    detail: String(raw.detail || '').trim(),
-    isError: Boolean(raw.error || String(raw.route || '').toLowerCase().includes('error')),
-  };
-}
 export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl, phaseEl, elapsedEl, metaEl, closeBtn, styleBtn } = {}) {
   const doc = containerEl?.ownerDocument || canvasEl?.ownerDocument || null;
   const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
@@ -63,16 +22,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
   const isDocHidden = () => Boolean(doc?.hidden);
   const perfNow = () => win?.performance?.now?.() ?? Date.now();
   function effectiveState(nowWall) {
-    if (liveState && liveState.turnId !== closedTurnId) return { ...liveState, isPreview: false };
-    if (previewUntil <= nowWall) return ambientDismissed ? null : AMBIENT_STATE;
-    const idx = Math.min(THINK_STAGES.length - 1, Math.floor((Math.max(0, nowWall - previewStartedAt) / 750) % THINK_STAGES.length));
-    const st = THINK_STAGES[idx];
-    return {
-      turnId: '__preview__', phase: st.id, phaseIdx: idx, startedAtMs: previewStartedAt,
-      route: '550W-CORE', model: 'QUANTUM-SYNAPSE', toolCount: idx >= 3 ? 1 : 0,
-      activeToolLabel: idx >= 3 ? 'SAG 知识图谱检索' : '', memoryHits: idx >= 1 ? 3 : 0,
-      detail: tr('think.active_hint', '6-stage cognitive telemetry'), isError: false, isPreview: true,
-    };
+    return resolveThinkState({ liveState, closedTurnId, previewUntil, ambientDismissed, previewStartedAt, nowWall });
   }
   function makeBadge(value, state) {
     const span = doc.createElement('span');
@@ -269,7 +219,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
 
   return {
     update(thinkingPayload) {
-      const next = normalizePayload(thinkingPayload, Date.now());
+      const next = normalizeThinkPayload(thinkingPayload, Date.now());
       if (!next) { liveState = null; closedTurnId = null; }
       else { if (next.turnId !== closedTurnId) { closedTurnId = null; ambientDismissed = false; } liveState = next; }
       syncLoop();
