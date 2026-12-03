@@ -83,6 +83,12 @@ def _media_line(media: dict) -> tuple[str, str] | None:
     mode = _clean(media.get("play_mode") or ("video" if is_video else "audio"), 12)
     bvid = _clean(selected.get("bvid"), 20) if is_video else ""
     suffix = f" · {bvid}" if bvid else ""
+    if is_video and len(items) > 1:
+        cands = "｜".join(
+            f"{i}.{_clean(it.get('title'), 14)}({_clean(it.get('bvid'), 14)})"
+            for i, it in enumerate(items[:6], 1) if isinstance(it, dict)
+        )
+        return domain, f"视频：已选《{title}》{suffix} · 候选[{cands}]。"
     return domain, f"{'视频' if is_video else '音乐'}：已选《{title}》{suffix} · 模式 {mode} · 候选 {len(items)} 个。"
 
 

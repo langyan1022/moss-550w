@@ -67,6 +67,7 @@ BILIBILI_VIDEO_TOOL = schema(
     {
         "query": {"type": "string", "description": "B站视频检索关键词，如电影名、视频主题、纪录片、解说、动漫或 Vlog 标题（传 bvid 时可留空）。"},
         "bvid": {"type": "string", "description": "可选：B站视频 BV 号（如 BV18j411T7Dp）或包含 BV 号的链接，传入后直接打开该视频。"},
+        "index": {"type": "integer", "description": "可选：从当前会话已展示的 B 站候选列表直接切换播放第 N 个视频（1-6），如用户说“换第2个”时传 2。"},
         "page": {"type": "integer", "description": "可选：分 P 集数（>= 1，默认 1，仅打开具体 BV 视频时生效）。"},
         "start_s": {"type": "integer", "description": "可选：起始播放秒数（>= 0，默认 0，仅打开具体 BV 视频时生效）。"},
         "play": {"type": "boolean", "description": "是否立即加载并播放，默认 true；仅查看候选列表时传 false。"},

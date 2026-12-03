@@ -325,11 +325,19 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
 
 
 async def _h_play_bilibili_video(ctx: BrainTurnContext, args: dict) -> str:
+    moss = ctx.moss
+    media_ctx = moss._media_context(ctx.turn.get("chat_id")) or {}
+    prior_items = [it for it in (media_ctx.get("items") or ()) if isinstance(it, dict) and it.get("kind") == "video"]
     bvid = (
         extract_bvid(str(args.get("bvid") or ""))
         or extract_bvid(str(args.get("query") or ""))
         or extract_bvid(ctx.text)
     )
+    index = _safe_int(args.get("index"), 0)
+    picked_from_queue = False
+    if not bvid and 1 <= index <= len(prior_items):
+        bvid = extract_bvid(str(prior_items[index - 1].get("bvid") or prior_items[index - 1].get("embed_url") or ""))
+        picked_from_queue = bool(bvid)
     query = str(args.get("query") or "").strip().strip("《》")[:120]
     if not bvid and not query:
         query = (
@@ -359,15 +367,16 @@ async def _h_play_bilibili_video(ctx: BrainTurnContext, args: dict) -> str:
             "online": True,
             "online_only": True,
         }
-    moss = ctx.moss
     moss._update(ctx.current_row(), media_in_flight=True)
     try:
         reply, view = await moss.resolve_media_execution(
-            intent, moss._media_context(ctx.turn.get("chat_id")), ctx.turn, user_text=ctx.text,
+            intent, media_ctx or None, ctx.turn, user_text=ctx.text,
         )
     finally:
         if not moss.closing:
             moss._update(moss._get(ctx.turn["id"]), media_in_flight=False)
     if isinstance(view, dict) and view.get("items"):
+        if picked_from_queue and len(prior_items) > len(view["items"]):
+            view = {**view, "items": list(prior_items)}
         moss._update(ctx.current_row(), source="media", media=view, media_actions=[intent["action"]])
     return reply
