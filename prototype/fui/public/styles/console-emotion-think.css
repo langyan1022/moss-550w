@@ -317,6 +317,7 @@
   white-space: nowrap;
   flex: none;
 }
+.moss-think-style-btn { min-width: 36px; color: var(--fui-data); }
 .moss-think-matrix__canvas {
   position: absolute;
   z-index: 1;
@@ -391,6 +392,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.moss-neural-deck__head #brain-neural-style { padding-inline: var(--fui-space-2); }
 .moss-neural-deck__stages {
   display: flex;
   flex-wrap: wrap;

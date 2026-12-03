@@ -1,6 +1,7 @@
 /** MOSS 550W Brain Deck infinity ribbon and turn trace controller. */
 import { formatClock, getLocale, t } from '../i18n.js';
 import { buildMemoryOrbs, createInfinityParticles, findHitTarget, renderInfinityBrain } from './infinity-particle-engine.js';
+import { disposeGpuRenderer, getInfinityStyle, renderInfinityGpu, setInfinityStyle } from './infinity-gpu-renderer.js';
 
 const REPLAY_MS = 1800;
 const tr = (key, fallback) => { const value = t(key); return value === key ? fallback : value; };
@@ -43,7 +44,7 @@ function buildStageModel(rec) {
   ];
 }
 
-export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaEl, stageBarEl } = {}) {
+export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, styleBtn, metaEl, stageBarEl } = {}) {
   const doc = containerEl?.ownerDocument || canvasEl?.ownerDocument || null;
   const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
   const reducedQuery = win?.matchMedia ? win.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
@@ -62,6 +63,7 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
   let cometPhaseOffset = 0;
   let yaw = 0.28;
   let pitch = 0.26;
+  let zoom = 9.2;
   let velocityYaw = 0;
   let velocityPitch = 0;
   let lastPointerMs = 0;
@@ -81,7 +83,7 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
     if (!canvasEl) return;
     const rect = entryRect || canvasEl.getBoundingClientRect?.() || {};
     const w = Math.round(rect.width || canvasEl.clientWidth || canvasEl.width || 640);
-    const h = Math.round(rect.height || canvasEl.clientHeight || canvasEl.height || 224);
+    const h = Math.round(rect.height || canvasEl.clientHeight || canvasEl.height || 260);
     if (w >= 64 && h >= 64) { cachedWidth = Math.max(320, w); cachedHeight = Math.max(116, h); }
   }
   const requestLoop = () => {
@@ -146,7 +148,7 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
     if (!ctx) return;
     if (!cachedWidth || !cachedHeight) measureCanvas();
     const width = cachedWidth || 640;
-    const height = cachedHeight || 224;
+    const height = cachedHeight || 260;
     const dpr = Math.max(1, Math.min(win?.devicePixelRatio || 1, 1.5));
     const pw = Math.round(width * dpr), ph = Math.round(height * dpr);
     if (canvasEl.width !== pw || canvasEl.height !== ph) { canvasEl.width = pw; canvasEl.height = ph; }
@@ -154,14 +156,17 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
     const activeStageIdx = replayActive ? Math.min(5, Math.floor(replayProgress * 6)) : Math.max(0, stages.findLastIndex((stage) => stage.fired));
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const result = renderInfinityBrain(ctx, width, height, {
-      timeSec: isReduced() ? 0.42 : nowMs / 1000, yaw, pitch, stages, activeStageIdx, replayProgress,
+    const renderOpts = {
+      timeSec: isReduced() ? 0.42 : nowMs / 1000, dtSec: 1 / 30, yaw, pitch, zoom,
+      stages, activeStageIdx, replayProgress, ambient: !replayActive,
       cometPhaseOffset,
       memoryOrbs, particles, hoveredId: hovered?.id || null, reducedMotion: isReduced(),
       isError: routeState(currentRec?.route) === 'warn',
       headerLeft: '550W INFINITY / COGNITIVE TRACE',
       headerRight: currentRec ? (replayActive ? `${Math.round(replayProgress * 100)}%` : String(currentRec.route || 'TRACE').toUpperCase()) : 'STANDBY',
-    });
+    };
+    let result = renderInfinityGpu(ctx, width, height, { ...renderOpts, key: 'brain', style: getInfinityStyle(), transparentBg: false });
+    if (!result.rendered) result = renderInfinityBrain(ctx, width, height, renderOpts);
     ctx.restore();
     hitTargets = result?.hitTargets || [];
     if (hovered && !hitTargets.some((target) => target.id === hovered.id)) { hovered = null; syncDom(); }
@@ -273,6 +278,7 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
   function onDoubleClick() {
     yaw = 0.28;
     pitch = 0.26;
+    zoom = 9.2;
     velocityYaw = 0;
     velocityPitch = 0;
     lastPointerMs = clock();
@@ -280,10 +286,15 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
   }
 
   const onCanvasClick = () => { if (!draggedClick && hovered && currentRec) replay(); };
+  const onWheel = (ev) => { zoom = Math.max(6.2, Math.min(14, zoom + ev.deltaY * 0.008)); ev.preventDefault?.(); if (visible) drawFrame(); };
+  const onStyleClick = () => setInfinityStyle(getInfinityStyle() === 'beam' ? 'aura' : 'beam');
+  const onStyleChange = () => { if (styleBtn) styleBtn.textContent = getInfinityStyle() === 'beam' ? '光束' : '灵气'; if (visible) drawFrame(); };
   const onVisibility = () => { if (isDocHidden()) stopRaf(); else if (visible) { drawFrame(); requestLoop(); } };
   const onReduced = () => { stopRaf(); if (visible) { drawFrame(); requestLoop(); } };
 
   replayBtn?.addEventListener('click', replay);
+  styleBtn?.addEventListener('click', onStyleClick);
+  win?.addEventListener?.('moss-infinity-style', onStyleChange);
   canvasEl?.addEventListener('pointerdown', onPointerDown);
   canvasEl?.addEventListener('pointermove', onPointerMove);
   canvasEl?.addEventListener('pointerup', onPointerUp);
@@ -291,6 +302,7 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
   canvasEl?.addEventListener('pointerleave', onPointerLeave);
   canvasEl?.addEventListener('dblclick', onDoubleClick);
   canvasEl?.addEventListener('click', onCanvasClick);
+  canvasEl?.addEventListener('wheel', onWheel, { passive: false });
   doc?.addEventListener?.('visibilitychange', onVisibility);
   reducedQuery?.addEventListener?.('change', onReduced);
 
@@ -303,7 +315,7 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
     });
     resizeObs.observe(canvasEl);
   }
-  syncDom();
+  syncDom(); onStyleChange();
 
   function selectTrace(rec, { replay: shouldReplay = true } = {}) {
     currentRec = rec || null;
@@ -338,6 +350,8 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
       stopRaf();
       resizeObs?.disconnect();
       replayBtn?.removeEventListener('click', replay);
+      styleBtn?.removeEventListener('click', onStyleClick);
+      win?.removeEventListener?.('moss-infinity-style', onStyleChange);
       canvasEl?.removeEventListener('pointerdown', onPointerDown);
       canvasEl?.removeEventListener('pointermove', onPointerMove);
       canvasEl?.removeEventListener('pointerup', onPointerUp);
@@ -345,8 +359,10 @@ export function createNeuralVisualizer({ containerEl, canvasEl, replayBtn, metaE
       canvasEl?.removeEventListener('pointerleave', onPointerLeave);
       canvasEl?.removeEventListener('dblclick', onDoubleClick);
       canvasEl?.removeEventListener('click', onCanvasClick);
+      canvasEl?.removeEventListener('wheel', onWheel);
       doc?.removeEventListener?.('visibilitychange', onVisibility);
       reducedQuery?.removeEventListener?.('change', onReduced);
+      disposeGpuRenderer('brain');
     },
   };
 }

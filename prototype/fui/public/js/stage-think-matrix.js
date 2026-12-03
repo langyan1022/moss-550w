@@ -2,6 +2,7 @@
 import { t } from './i18n.js';
 import { THINK_STAGES, drawQuantumPulseMatrix } from './stage-think-canvas.js';
 import { findHitTarget } from './brain/infinity-particle-engine.js';
+import { disposeGpuRenderer, getInfinityStyle, setInfinityStyle } from './brain/infinity-gpu-renderer.js';
 import { createHudCardDrag } from './hud/card-drag.js';
 const STAGE_IDX = Object.fromEntries(THINK_STAGES.map((s, i) => [s.id, i]));
 const CARD_TYPE = 'think-matrix';
@@ -48,7 +49,7 @@ function normalizePayload(raw, nowWall) {
     isError: Boolean(raw.error || String(raw.route || '').toLowerCase().includes('error')),
   };
 }
-export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl, phaseEl, elapsedEl, metaEl, closeBtn } = {}) {
+export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl, phaseEl, elapsedEl, metaEl, closeBtn, styleBtn } = {}) {
   const doc = containerEl?.ownerDocument || canvasEl?.ownerDocument || null;
   const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
   const reducedQuery = win?.matchMedia ? win.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
@@ -250,22 +251,21 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     orbitYaw = 0.28; orbitPitch = 0.26; yawSpeed = 0; pitchSpeed = 0;
     lastInputAt = perfNow(); onResize();
   };
-
+  const onStyleClick = () => setInfinityStyle(getInfinityStyle() === 'beam' ? 'aura' : 'beam'),
+    onStyleChange = () => { if (styleBtn) styleBtn.textContent = getInfinityStyle() === 'beam' ? '光束' : '灵气'; onResize(); };
   doc?.addEventListener?.('visibilitychange', onSync);
   doc?.addEventListener?.('fullscreenchange', onSync);
   reducedQuery?.addEventListener?.('change', onSync);
-  closeBtn?.addEventListener?.('click', closeOverlay);
-  win?.addEventListener?.('resize', onResize);
-  const pointerHandlers = [
-    ['pointerdown', onCanvasDown], ['pointermove', onCanvasMove], ['pointerup', onCanvasUp],
-    ['pointercancel', onCanvasUp], ['pointerleave', onCanvasLeave], ['dblclick', onCanvasDblClick],
-  ];
+  closeBtn?.addEventListener?.('click', closeOverlay); styleBtn?.addEventListener?.('click', onStyleClick);
+  win?.addEventListener?.('moss-infinity-style', onStyleChange); win?.addEventListener?.('resize', onResize);
+  const pointerHandlers = [['pointerdown', onCanvasDown], ['pointermove', onCanvasMove], ['pointerup', onCanvasUp],
+    ['pointercancel', onCanvasUp], ['pointerleave', onCanvasLeave], ['dblclick', onCanvasDblClick]];
   pointerHandlers.forEach(([name, fn]) => canvasEl?.addEventListener?.(name, fn));
   let resizeObs = null;
   if (win?.ResizeObserver && canvasEl) {
     resizeObs = new win.ResizeObserver(onResize); resizeObs.observe(canvasEl);
   }
-  syncLoop(true);
+  onStyleChange(); syncLoop(true);
 
   return {
     update(thinkingPayload) {
@@ -292,9 +292,9 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
       doc?.removeEventListener?.('visibilitychange', onSync);
       doc?.removeEventListener?.('fullscreenchange', onSync);
       reducedQuery?.removeEventListener?.('change', onSync);
-      closeBtn?.removeEventListener?.('click', closeOverlay);
-      win?.removeEventListener?.('resize', onResize);
-      pointerHandlers.forEach(([name, fn]) => canvasEl?.removeEventListener?.(name, fn));
+      closeBtn?.removeEventListener?.('click', closeOverlay); styleBtn?.removeEventListener?.('click', onStyleClick);
+      win?.removeEventListener?.('moss-infinity-style', onStyleChange); win?.removeEventListener?.('resize', onResize);
+      pointerHandlers.forEach(([name, fn]) => canvasEl?.removeEventListener?.(name, fn)); disposeGpuRenderer('stage');
     },
   };
 }

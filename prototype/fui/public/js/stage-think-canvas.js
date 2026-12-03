@@ -1,5 +1,6 @@
 /** Transparent Stage Think Matrix renderer sharing the 550W Infinity particle brain. */
 import { buildMemoryOrbs, createInfinityParticles, renderInfinityBrain } from './brain/infinity-particle-engine.js';
+import { getInfinityStyle, renderInfinityGpu } from './brain/infinity-gpu-renderer.js';
 
 export const THINK_STAGES = [
   { id: 'perceive', code: '01', short: 'PERCEIVE' },
@@ -101,17 +102,24 @@ export function drawQuantumPulseMatrix(ctx, canvasOrW, stateOrH, nowOrState, sup
   const tokens = state.isAmbient ? null : buildStreamTokens(norm);
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const result = renderInfinityBrain(ctx, w, h, {
+  const renderOpts = {
     timeSec: sec,
+    dtSec: Number(opts.dtSec) || 0,
     yaw: Number.isFinite(Number(opts.yaw)) ? Number(opts.yaw) : 0.28,
     pitch: Number.isFinite(Number(opts.pitch)) ? Number(opts.pitch) : 0.26,
+    zoom: Number(opts.zoom) || 9.2,
     stages: THINK_STAGES, activeStageIdx: phaseIdx, memoryOrbs,
     particles: opts.particles || (full ? FULL_PARTICLES : COMPACT_PARTICLES),
     transparentBg: true, compact: !full, fullStage: full, ambient: Boolean(state.isAmbient),
     isError: Boolean(state.isError), hoveredId: opts.hoveredId || null, reducedMotion: reduced,
+    replayProgress: Number(state.replayProgress ?? opts.replayProgress ?? 0),
     headerLeft: '', headerRight: '',
-  });
-  if (!state.isAmbient) drawStreamAccents(ctx, w, h, tokens, sec, full);
+  };
+  let result = renderInfinityGpu(ctx, w, h, { ...renderOpts, key: 'stage', style: getInfinityStyle() });
+  if (!result.rendered) {
+    result = renderInfinityBrain(ctx, w, h, renderOpts);
+    if (!state.isAmbient) drawStreamAccents(ctx, w, h, tokens, sec, full);
+  }
   ctx.restore();
   opts.onHitTargets?.(result.hitTargets);
   return result;

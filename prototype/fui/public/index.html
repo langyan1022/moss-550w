@@ -494,6 +494,7 @@
                 <span class="fui-badge fui-badge--solid" data-state="data">550W · THINK</span>
                 <span class="moss-think-matrix__phase fui-num" id="stage-think-phase">MIND · IDLE</span>
                 <time class="moss-think-matrix__elapsed fui-num" id="stage-think-elapsed"></time>
+                <button class="moss-hud-ctrl moss-think-style-btn" id="stage-think-style" type="button" title="切换量子光束 / 灵气核心风格">光束</button>
                 <button class="moss-hud-ctrl" id="stage-think-close" type="button" aria-label="关闭思维矩阵" data-i18n-label="think.close">×</button>
               </header>
               <canvas class="moss-think-matrix__canvas" id="stage-think-canvas" width="336" height="124" aria-hidden="true"></canvas>
@@ -922,9 +923,10 @@
             <div class="moss-neural-deck__head">
               <span class="fui-label" data-i18n="think.topology_title">550W 认知拓扑回放</span>
               <span class="moss-card__meta fui-num" id="brain-neural-meta"></span>
+              <button class="fui-btn" id="brain-neural-style" type="button">光束</button>
               <button class="fui-btn" id="brain-neural-replay" type="button" data-i18n="think.replay">重放链路</button>
             </div>
-            <canvas class="moss-neural-deck__canvas" id="brain-neural-canvas" width="640" height="224" aria-hidden="true"></canvas>
+            <canvas class="moss-neural-deck__canvas" id="brain-neural-canvas" width="640" height="260" aria-hidden="true"></canvas>
             <div class="moss-neural-deck__stages" id="brain-neural-stages"></div>
           </div>
           <div class="moss-emotion-arc" id="brain-emotion-arc">

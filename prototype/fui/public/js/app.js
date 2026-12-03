@@ -220,6 +220,7 @@ const stageThinkMatrix = createStageThinkMatrix({
   phaseEl: document.getElementById('stage-think-phase'),
   elapsedEl: document.getElementById('stage-think-elapsed'),
   metaEl: document.getElementById('stage-think-meta'),
+  styleBtn: document.getElementById('stage-think-style'),
   closeBtn: document.getElementById('stage-think-close'),
 });
 

@@ -1460,7 +1460,7 @@ body[data-zen="true"] .moss-tagstrip-bottom {
 .moss-neural-deck__canvas {
   display: block;
   width: 100%;
-  height: 224px;
+  height: 260px;
   border: 1px solid var(--fui-line-1);
   border-radius: var(--fui-radius);
   background: var(--fui-void);
@@ -1469,5 +1469,5 @@ body[data-zen="true"] .moss-tagstrip-bottom {
 }
 .moss-neural-deck__canvas:active { cursor: grabbing; }
 @media (max-width: 720px) {
-  .moss-neural-deck__canvas { height: 184px; }
+  .moss-neural-deck__canvas { height: 200px; }
 }

@@ -1,0 +1,621 @@
+/** The two 550W infinity cores share one GPU renderer per canvas key. No DOM controls live here. */
+export const INFINITY_STYLES = Object.freeze(['beam', 'aura']);
+
+const STORAGE_KEY = 'moss.infinity.style';
+const TAU = Math.PI * 2;
+const STAGE_IDS = ['perceive', 'memory', 'route', 'tools', 'synthesize', 'affect'];
+const STAGE_NAMES = ['PERCEIVE', 'MEMORY', 'ROUTE', 'TOOLS', 'SYNTH', 'AFFECT'];
+const renderers = new Map();
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const finite = (n, fallback) => Number.isFinite(Number(n)) ? Number(n) : fallback;
+const angularDistance = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+
+export function getInfinityStyle() {
+  try { return localStorage.getItem(STORAGE_KEY) === 'aura' ? 'aura' : 'beam'; }
+  catch { return 'beam'; }
+}
+
+export function setInfinityStyle(style) {
+  const next = style === 'aura' ? 'aura' : 'beam';
+  const previous = getInfinityStyle();
+  try { localStorage.setItem(STORAGE_KEY, next); } catch { /* Private browsing can block storage. */ }
+  if (next !== previous && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('moss-infinity-style', { detail: { style: next } }));
+  }
+  return next;
+}
+
+const VS_POINTS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aEnd;
+uniform vec2 uSize;
+uniform vec4 uCamera; // yaw, pitch, zoom, focal length in CSS pixels
+uniform float uT;
+uniform float uCoh;
+uniform float uHot[6];
+uniform int uMode;
+uniform int uStyle;
+uniform int uActive;
+uniform float uFlash;
+out vec3 vColor;
+out float vAlpha;
+out float vSoft;
+const float TAU = 6.28318530718;
+const float LA = 4.6, LB = 1.95, LD = 1.8, W = .42, BS = 1.4;
+float hash(float x) { return fract(sin(x * 127.1 + 17.7) * 43758.5453123); }
+vec3 curve(float u) { return vec3(LA*cos(u), LB*sin(2.*u), LD*sin(2.*u)*cos(u)); }
+vec3 tangent(float u) {
+  return normalize(vec3(-LA*sin(u), 2.*LB*cos(2.*u),
+    LD*(2.*cos(2.*u)*cos(u)-sin(2.*u)*sin(u))));
+}
+vec3 ribbon(float u, float across, float fiber) {
+  vec3 t = tangent(u);
+  vec3 n = normalize(cross(vec3(.0,.0,1.), t) + vec3(.0,.001,.0));
+  vec3 b = normalize(cross(t,n));
+  float bank = .85*sin(2.*u) + .3*sin(uT*.35 + u);
+  float wd = W * (.78 + .22*sin(u*3. + fiber*.3));
+  return curve(u) + across*wd*(n*cos(bank)+b*sin(bank));
+}
+float brainFade(vec3 p) {
+  float inB = mix(.04, 1., smoothstep(.70, 1.12,
+    length((p - vec3(0., .1, 0.)) / vec3(1.40, .92, 1.12))));
+  return inB;
+}
+float fold(vec3 p) {
+  vec3 w = p + .08*sin(p.yzx*11. + sin(p.zxy*6.)*1.3);
+  return .095*sin(w.y*25. + 2.8*sin(w.z*10.) + 1.2*sin(w.x*7.))
+    + .027*sin(w.x*29. + w.z*13.);
+}
+vec3 brainPoint(int i) {
+  float id = float(i), N = i < 20000 ? 20000. : 4000.;
+  float j = i < 20000 ? id : id - 20000.;
+  float y = 1. - 2.*(j+.5)/N;
+  float a = j*2.3999632297;
+  vec3 p = vec3(cos(a)*sqrt(max(.0,1.-y*y)), y, sin(a)*sqrt(max(.0,1.-y*y)));
+  float vol = i < 20000 ? 1. : pow(hash(j*3.91+4.), .333)*.88;
+  float fissure = 1. - .18*exp(-abs(p.z)*22.)*smoothstep(-.20,.55,p.y);
+  float base = smoothstep(-.90,-.57,p.y);
+  float r = (1. + fold(p))*vol;
+  p *= vec3(1.0,.68,1.05)*r*BS;
+  p.z *= fissure; p.y = max(p.y*mix(.78,1.,base),-.72);
+  p.z *= .88 + .12*cos(p.x*1.6);
+  return vec3(p.z,p.y+.05,-p.x); // side profile facing the camera
+}
+vec3 nodePos(float q) { return curve(q*TAU/6. + .5 + uT*.06); }
+vec3 bezier(vec3 a, vec3 b, float t, float side) {
+  if(t<.5) {
+    float u=t*2., s=1.-u;
+    vec3 c=a*.38+vec3(0.,.35*side,.18);
+    return s*s*a+2.*s*u*c;
+  }
+  float u=(t-.5)*2.,s=1.-u;
+  vec3 c=b*.38+vec3(0.,-.35*side,-.18);
+  return 2.*s*u*c+u*u*b;
+}
+vec3 beamTint(float fiber, float u) {
+  float f = mod(fiber,5.);
+  vec3 cyan=vec3(.10,.87,1.), blue=vec3(.16,.45,1.), violet=vec3(.57,.27,1.);
+  vec3 magenta=vec3(1.,.25,.71), gold=vec3(1.,.70,.25);
+  vec3 color = f<1. ? cyan : f<2. ? blue : f<3. ? violet : f<4. ? magenta : gold;
+  return mix(color, u < 3.14159 ? cyan : magenta, .16);
+}
+void main() {
+  int id = gl_VertexID;
+  vec3 p=vec3(0.); vec3 color=vec3(1.); float alpha=1., point=2., soft=.28;
+  bool aura = uStyle == 1;
+  if (uMode == 0) { // 20k gyri surface + 4k inner volume
+    p=brainPoint(id);
+    float side = clamp(.5+.5*p.x/1.4,0.,1.);
+    color = aura ? mix(vec3(.04,.45,.36),vec3(1.,.68,.28),side)
+      : mix(vec3(.30,.16,.80),vec3(.98,.32,.62),side);
+    float wave = .5+.5*sin(p.y*13. + p.z*8. - uT*(uCoh> .6 ? 4.5 : 2.0));
+    color += (aura ? vec3(.08,.70,.52) : vec3(.12,.23,.90))*wave*.32;
+    for(int k=0;k<6;k++) {
+      float a=float(k)*2.39996;
+      vec3 hot=vec3(sin(a)*.70, cos(a*1.7)*.38+.12, cos(a)*.52);
+      float h=exp(-dot(p-hot,p-hot)*17.)*uHot[k];
+      color += (aura ? vec3(1.,.9,.6) : vec3(1.,.58,.2))*h*2.8;
+    }
+    float ridge=pow(.5+.5*sin(p.y*31.+2.2*sin(p.x*8.)+1.4*sin(p.z*9.)),5.);
+    float fissureShade=mix(.16,1.,smoothstep(.04,.15,abs(p.x)));
+    if (id >= 20000) { color*=.65; alpha=.07; point=1.0; }
+    else { alpha=(.045+.40*ridge)*(.72+.28*wave)*fissureShade;
+      point=1.0+.7*hash(float(id)*.17); }
+    color *= 1. + uFlash*.85;
+  } else if (uMode == 1) { // intertwined fibers and rising spirit fireflies
+    int total = aura ? 28000 : 56000;
+    int fiberCount = aura ? 11200 : 48160;
+    if (id < fiberCount) {
+      float strands = aura ? 12. : 22.;
+      float fiber = mod(float(id),strands);
+      float along = floor(float(id)/strands)/ceil(float(fiberCount)/strands);
+      float u = along*TAU + .013*fiber;
+      float across = (fiber/max(1.,strands-1.)) * 2.-1.;
+      across += .025*sin(u*13. + fiber*2. + uT*6.)*uCoh;
+      p = ribbon(u,across,fiber);
+      p += .010*uCoh*sin(u*21.+fiber*1.7+uT*8.)*normalize(vec3(0.,1.,.5));
+      float head=0.;
+      int heads=int(mod(fiber,3.))+1;
+      for(int j=0;j<3;j++) {
+        if(j>=heads) continue;
+        float hu=fract(uT*(aura?.11:.26) + fiber*.071 + float(j)*.333)*TAU;
+        float dist=mod(hu-u+TAU,TAU);
+        head=max(head, exp(-dist*220.) + .45*exp(-dist*23.));
+      }
+      float bead = aura ? pow(.5+.5*sin(along*470. + fiber*4. - uT*2.),8.) : 1.;
+      color = aura ? mix(vec3(.04,.92,.52),vec3(1.,.52,.10),.5+.5*sin(u*.7+fiber))
+        : beamTint(fiber,u);
+      color=mix(color,vec3(1.),clamp(head*.88,0.,1.));
+      alpha=(aura?.23:.40)*(aura?.45+bead:.95) + min(1.,head)*.68;
+      alpha *= brainFade(p);
+      point = aura ? (1.15+bead*1.6+head*2.5) : (1.05+head*4.0);
+      soft=aura?.22:.38;
+    } else {
+      float f=float(id-fiberCount), seed=hash(f*1.43+7.);
+      float rise=fract(seed + uT*(aura?.055:.11)*( .5 + hash(f*2.31)));
+      float theta=hash(f*5.17)*TAU + uT*.15;
+      float rad=(aura?1.55:1.35)*sqrt(hash(f*4.11));
+      p=vec3(cos(theta)*rad + .18*sin(uT*.7+f), (rise-.5)*(aura?4.8:4.2),
+        sin(theta)*rad*.70 + .20*cos(uT*.6+f));
+      if (aura) {
+        color=seed<.10 ? vec3(1.,.50,.70) : mix(vec3(.04,.92,.52),vec3(1.,.52,.10),rise);
+        point=1.4+3.4*pow(hash(f*3.71),5.);
+      } else { color=seed<.27 ? vec3(.72,.94,1.) : vec3(1.,.85,.62); point=1.1+1.6*hash(f*3.71); }
+      alpha=(aura?.045+.14*hash(f*7.33):.08+.22*hash(f*7.33))
+        *smoothstep(0.,.16,rise)*(1.-smoothstep(.82,1.,rise));
+      soft=.45;
+    }
+  } else if (uMode == 2) { // deep-space stars, opaque Brain Deck only
+    float f=float(id); p=vec3((hash(f*4.27)-.5)*17.,(hash(f*7.13)-.5)*8.,-4.-hash(f*2.37)*4.);
+    color=aura ? vec3(.31,.67,.54) : vec3(.35,.45,.77);
+    alpha=.13+.28*hash(f*1.91); point=.8+1.4*hash(f*8.3); soft=.1;
+  } else if (uMode == 3) { // 120 3D neurons
+    p=aPos;
+    float pulse=pow(.5+.5*sin(uT*(uCoh>.6?13.:5.)+float(id)*2.7),13.);
+    color=mix(aura?vec3(.08,.55,.38):vec3(.43,.24,.90),
+      aura?vec3(1.,.91,.62):vec3(1.,.68,.24),pulse);
+    alpha=.48+.52*pulse; point=2.2+2.5*pulse; soft=.45;
+  } else if (uMode == 4) { // three-nearest-neighbor synapses
+    p=aPos; color=aura?vec3(.14,.57,.39):vec3(.42,.25,.75);
+    alpha=(.09+.13*uCoh); point=1.; soft=0.;
+  } else if (uMode == 5) { // cascading gold traveling synaptic signals
+    float speed=uCoh>.6?2.7:1.2;
+    float t=fract(uT*speed + hash(float(id)*3.73));
+    p=mix(aPos,aEnd,t);
+    color=aura?vec3(1.,.91,.62):vec3(1.,.65,.19);
+    alpha=(.22+.7*pow(.5+.5*sin(uT*5.+float(id)),6.))*uCoh;
+    point=1.5+1.7*uCoh; soft=.55;
+  } else if (uMode == 6) { // 6 cognitive nodes, halo/core/satellites
+    int q=id/4, layer=id%4;
+    p=nodePos(float(q));
+    if(layer>=2) {
+      float a=uT*1.5+float(q)*TAU/6.+float(layer)*3.14159;
+      p+=vec3(cos(a),sin(a),.5*sin(a*1.5))*.17;
+    }
+    float inB=brainFade(p);
+    color=aura ? vec3(.65,1.,.77) : vec3(.75,.48,1.);
+    if (q==uActive) color=aura?vec3(1.,.88,.49):vec3(1.,.64,.34);
+    alpha=(layer==0?.20:layer==1?.94:.7)*inB;
+    point=layer==0?22.:layer==1?5.5:2.8;
+    soft=layer==0?.85:.35;
+  } else if (uMode == 7) { // Bezier entanglement arcs through brain center
+    int arc=id/48, segment=(id%48)/2, endpoint=id%2;
+    float t=(float(segment+endpoint))/24.;
+    p=bezier(nodePos(float(arc)),nodePos(float((arc+3)%6)),t,arc%2==0?1.:-1.);
+    color=aura?vec3(.75,1.,.8):vec3(.9,.45,1.);
+    alpha=(.035+.24*uCoh)*(1.-.3*abs(t-.5))*brainFade(p); point=1.; soft=0.;
+  }
+  float cy=cos(uCamera.x), sy=sin(uCamera.x), cp=cos(uCamera.y), sp=sin(uCamera.y);
+  float rx=cy*p.x+sy*p.z, rz=-sy*p.x+cy*p.z;
+  float ry=cp*p.y-sp*rz, depth=sp*p.y+cp*rz;
+  float viewZ=max(1.,uCamera.z-depth);
+  float scale=uCamera.w/viewZ;
+  gl_Position=vec4(rx*scale/(uSize.x*.5),ry*scale*.86/(uSize.y*.5),
+    clamp((viewZ-2.)/20.*2.-1.,-1.,1.),1.);
+  gl_PointSize=clamp(point*scale/(uCamera.w/uCamera.z),.5,40.);
+  vColor=color; vAlpha=alpha; vSoft=soft;
+}`;
+
+const FS_POINTS = `#version 300 es
+precision highp float;
+in vec3 vColor;
+in float vAlpha;
+in float vSoft;
+uniform int uLines;
+out vec4 o;
+void main() {
+  float a=vAlpha;
+  if(uLines==0) {
+    float r=length(gl_PointCoord-.5)*2.;
+    a *= (1.-smoothstep(.28,1.,r)) * mix(1.,exp(-r*r*2.4),vSoft);
+  }
+  o=vec4(vColor*a,a);
+}`;
+
+const VS_FULL = `#version 300 es
+precision highp float;
+out vec2 uv;
+void main() {
+  vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
+  uv=p; gl_Position=vec4(p*2.-1.,0.,1.);
+}`;
+
+const FS_BLUR = `#version 300 es
+precision highp float;
+in vec2 uv;
+uniform sampler2D uInput;
+uniform vec2 uDir;
+out vec4 o;
+void main() {
+  vec3 c=texture(uInput,uv).rgb*.227027;
+  c+=(texture(uInput,uv+uDir*1.384615).rgb+texture(uInput,uv-uDir*1.384615).rgb)*.316216;
+  c+=(texture(uInput,uv+uDir*3.230769).rgb+texture(uInput,uv-uDir*3.230769).rgb)*.070270;
+  o=vec4(c,1.);
+}`;
+
+const FS_COMP = `#version 300 es
+precision highp float;
+in vec2 uv;
+uniform sampler2D uScene;
+uniform sampler2D uBloom0;
+uniform sampler2D uBloom1;
+uniform sampler2D uBloom2;
+uniform vec2 uPixel;
+uniform float uTransparent;
+uniform int uStyle;
+out vec4 o;
+void main() {
+  vec3 scene=texture(uScene,uv).rgb;
+  vec2 chroma=vec2(uPixel.x*1.1,0.);
+  scene.r=texture(uScene,uv+chroma).r;
+  scene.b=texture(uScene,uv-chroma).b;
+  vec3 bloom=texture(uBloom0,uv).rgb*.54 + texture(uBloom1,uv).rgb*.32
+    + texture(uBloom2,uv).rgb*.19;
+  vec3 c=scene+bloom;
+  c=1.-exp(-c*1.35);
+  c=pow(c,vec3(.94));
+  if(uTransparent>.5) {
+    float a=clamp(max(c.r,max(c.g,c.b))*1.55,0.,1.);
+    o=vec4(c*a,a);
+  } else {
+    float d=length((uv-.5)*vec2(1.5,1.));
+    vec3 glow=uStyle==1 ? vec3(.006,.026,.017) : vec3(.012,.008,.028);
+    vec3 base=vec3(1.,3.,5.)/255. + glow*exp(-d*d*7.);
+    c+=base;
+    c*=1.-.20*smoothstep(.40,.88,d);
+    o=vec4(c,1.);
+  }
+}`;
+
+function shader(gl, type, source, name) {
+  const result = gl.createShader(type);
+  gl.shaderSource(result, source);
+  gl.compileShader(result);
+  if (!gl.getShaderParameter(result, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(result) || 'unknown shader error';
+    gl.deleteShader(result);
+    throw new Error(`Infinity GPU ${name} compile failed: ${log}`);
+  }
+  return result;
+}
+
+function program(gl, vert, frag, name) {
+  const vs=shader(gl,gl.VERTEX_SHADER,vert,`${name} vertex`);
+  const fs=shader(gl,gl.FRAGMENT_SHADER,frag,`${name} fragment`);
+  const result=gl.createProgram();
+  gl.attachShader(result,vs); gl.attachShader(result,fs); gl.linkProgram(result);
+  gl.deleteShader(vs); gl.deleteShader(fs);
+  if (!gl.getProgramParameter(result,gl.LINK_STATUS)) {
+    const log=gl.getProgramInfoLog(result) || 'unknown link error';
+    gl.deleteProgram(result);
+    throw new Error(`Infinity GPU ${name} link failed: ${log}`);
+  }
+  return result;
+}
+
+function randomGenerator(seed) {
+  let s=seed>>>0;
+  return () => { s=(Math.imul(s,1664525)+1013904223)>>>0; return s/4294967296; };
+}
+
+function makeNeuralGraph() {
+  const rand=randomGenerator(0x5500b1a1);
+  const nodes=[];
+  for(let i=0;i<120;i++) {
+    const u=rand()*TAU, v=rand()*2-1, r=Math.cbrt(rand())*.79;
+    const planar=Math.sqrt(1-v*v);
+    const x=Math.cos(u)*planar*r*1.4, y=v*r*.90+.05, z=Math.sin(u)*planar*r*1.08;
+    nodes.push([z,y,-x]);
+  }
+  const edges=[], edgeKeys=new Set();
+  for(let i=0;i<nodes.length;i++) {
+    const near=[];
+    for(let j=0;j<nodes.length;j++) {
+      if(i===j) continue;
+      const a=nodes[i],b=nodes[j];
+      near.push([j,(a[0]-b[0])**2+(a[1]-b[1])**2+(a[2]-b[2])**2]);
+    }
+    near.sort((a,b)=>a[1]-b[1]);
+    for(let n=0;n<3;n++) {
+      const j=near[n][0], a=Math.min(i,j), b=Math.max(i,j), key=`${a}:${b}`;
+      if(!edgeKeys.has(key)) { edgeKeys.add(key); edges.push([a,b]); }
+    }
+  }
+  const positions=new Float32Array(nodes.flat());
+  const lines=new Float32Array(edges.flatMap(([i,j])=>[...nodes[i],...nodes[j]]));
+  const starts=new Float32Array(edges.flatMap(([i])=>nodes[i]));
+  const ends=new Float32Array(edges.flatMap(([,j])=>nodes[j]));
+  return {positions,lines,starts,ends,signals:edges.length};
+}
+const NEURAL_GRAPH=makeNeuralGraph();
+
+function createTarget(gl,w,h,format) {
+  const tex=gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D,tex);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D,0,format, w,h,0,gl.RGBA,
+    format===gl.RGBA16F?gl.HALF_FLOAT:gl.UNSIGNED_BYTE,null);
+  const fbo=gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
+  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) {
+    gl.deleteFramebuffer(fbo); gl.deleteTexture(tex);
+    throw new Error('Infinity GPU framebuffer incomplete');
+  }
+  return {tex,fbo,w,h};
+}
+
+function makeBuffer(gl,values) {
+  const buf=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+  gl.bufferData(gl.ARRAY_BUFFER,values,gl.STATIC_DRAW); return buf;
+}
+
+function curveJS(u) { return {x:4.6*Math.cos(u),y:1.95*Math.sin(2*u),z:1.8*Math.sin(2*u)*Math.cos(u)}; }
+
+class InfinityRenderer {
+  constructor(canvas,key,gl) {
+    this.canvas=canvas; this.key=key;
+    this.gl=gl;
+    this.format=gl.getExtension('EXT_color_buffer_float')&&gl.getExtension('EXT_float_blend')?gl.RGBA16F:gl.RGBA8;
+    this.points=program(gl,VS_POINTS,FS_POINTS,'particles');
+    this.blur=program(gl,VS_FULL,FS_BLUR,'Gaussian bloom');
+    this.comp=program(gl,VS_FULL,FS_COMP,'compositor');
+    this.vao=gl.createVertexArray(); gl.bindVertexArray(this.vao);
+    this.buffers={
+      nodes:makeBuffer(gl,NEURAL_GRAPH.positions),lines:makeBuffer(gl,NEURAL_GRAPH.lines),
+      starts:makeBuffer(gl,NEURAL_GRAPH.starts),ends:makeBuffer(gl,NEURAL_GRAPH.ends),
+    };
+    this.targets=[]; this.hot=new Float32Array(6); this.flash=0; this.lastT=0; this.lastCross=-1;
+    this.lastStage=-1; this.lastReplay=0; this.frameCount=0; this.webglErrors=[];
+    this.width=0; this.height=0; this.hdr=this.format===gl.RGBA16F;
+    this.locations={};
+    for(const [name,prog] of [['points',this.points],['blur',this.blur],['comp',this.comp]]) {
+      this.locations[name]={};
+      const uniforms=name==='points'?['uSize','uCamera','uT','uCoh','uHot','uMode','uStyle','uActive','uFlash','uLines']:
+        name==='blur'?['uInput','uDir']:['uScene','uBloom0','uBloom1','uBloom2','uPixel','uTransparent','uStyle'];
+      for(const uniform of uniforms) this.locations[name][uniform]=gl.getUniformLocation(prog,uniform);
+    }
+  }
+
+  resize(width,height) {
+    if(width===this.width&&height===this.height) return;
+    this.destroyTargets();
+    this.canvas.width=width; this.canvas.height=height;
+    this.width=width; this.height=height;
+    const gl=this.gl;
+    const build=()=>{
+      this.scene=createTarget(gl,width,height,this.format);
+      this.targets=[];
+      for(let level=1;level<=3;level++) {
+        const w=Math.max(1,width>>level),h=Math.max(1,height>>level);
+        this.targets.push([createTarget(gl,w,h,this.format),createTarget(gl,w,h,this.format)]);
+      }
+    };
+    try { build(); }
+    catch(error) {
+      if(this.format!==gl.RGBA16F) throw error;
+      this.destroyTargets(); this.format=gl.RGBA8; this.hdr=false; build();
+    }
+  }
+
+  destroyTargets() {
+    const gl=this.gl;
+    for(const target of [this.scene,...(this.targets||[]).flat()].filter(Boolean)) {
+      gl.deleteFramebuffer(target.fbo); gl.deleteTexture(target.tex);
+    }
+    this.scene=null; this.targets=[];
+  }
+
+  bindPosition(buffer,end=null) {
+    const gl=this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+    if(end) { gl.bindBuffer(gl.ARRAY_BUFFER,end); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1,3,gl.FLOAT,false,0,0); }
+    else gl.disableVertexAttribArray(1);
+  }
+
+  scenePass(w,h,o) {
+    const gl=this.gl, loc=this.locations.points;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,this.scene.fbo);
+    gl.viewport(0,0,this.width,this.height);
+    gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE);
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(this.points); gl.bindVertexArray(this.vao);
+    const t=o.reducedMotion?.42:finite(o.timeSec,0);
+    const ambient=o.ambient!==false;
+    const coh=ambient?.35:.92;
+    const stage=clamp(Math.round(finite(o.activeStageIdx,0)),0,5);
+    const dt=this.lastT?clamp(finite(o.dtSec,t-this.lastT),0,.15):0;
+    if(t<this.lastT) { this.hot.fill(0); this.flash=0; this.lastCross=-1; }
+    this.lastT=t;
+    for(let i=0;i<6;i++) this.hot[i]*=Math.exp(-dt*(ambient?3.:1.8));
+    this.flash*=Math.exp(-dt*9.);
+    const pulse=t*(ambient?.58:1.46);
+    const crossed=Math.floor((pulse-Math.PI*.5)/Math.PI);
+    if(crossed>this.lastCross) {
+      const n=(crossed%6+6)%6;
+      this.hot[n]=1.; this.hot[(n+3)%6]=Math.max(this.hot[(n+3)%6],.58);
+      this.lastCross=crossed;
+    }
+    const memoryHits=Array.isArray(o.memoryOrbs)?o.memoryOrbs.filter(orb=>orb?.hit).length:0;
+    if(!ambient&&memoryHits>0) this.hot[1]=Math.max(this.hot[1],Math.min(.65,.14+memoryHits*.08));
+    if(o.isError) this.hot[stage]=Math.max(this.hot[stage],.85);
+    const progress=finite(o.replayProgress,1);
+    if(!ambient && ((progress>=.95 && this.lastReplay<.95) || (stage===5&&this.lastStage!==5))) {
+      this.hot[stage]=1.; this.flash=1.;
+    }
+    this.lastReplay=progress; this.lastStage=stage;
+    const yaw=finite(o.yaw,.28),pitch=finite(o.pitch,.26),zoom=clamp(finite(o.zoom,9.4),6.2,14);
+    const focal=Math.min(w/10.1,h/4.8)*8.0;
+    const pixelScale=this.width/w;
+    gl.uniform2f(loc.uSize,w,h);
+    gl.uniform4f(loc.uCamera,yaw,pitch,zoom,focal);
+    gl.uniform1f(loc.uT,t); gl.uniform1f(loc.uCoh,coh);
+    gl.uniform1fv(loc.uHot,this.hot);
+    gl.uniform1i(loc.uStyle,o.style==='aura'?1:0);
+    gl.uniform1i(loc.uActive,stage);
+    gl.uniform1f(loc.uFlash,this.flash);
+    gl.uniform1i(loc.uLines,0);
+    const draw=(mode,count,primitive=gl.POINTS)=>{gl.uniform1i(loc.uMode,mode);gl.drawArrays(primitive,0,count);};
+    gl.disableVertexAttribArray(0); gl.disableVertexAttribArray(1);
+    if(!o.transparentBg) draw(2,900);
+    draw(7,6*48,gl.LINES);
+    draw(1,o.style==='aura'?28000:56000);
+    this.bindPosition(this.buffers.lines);
+    gl.uniform1i(loc.uLines,1); draw(4,NEURAL_GRAPH.lines.length/3,gl.LINES);
+    gl.uniform1i(loc.uLines,0);
+    this.bindPosition(this.buffers.nodes); draw(3,120);
+    this.bindPosition(this.buffers.starts,this.buffers.ends); draw(5,NEURAL_GRAPH.signals);
+    gl.disableVertexAttribArray(0); gl.disableVertexAttribArray(1);
+    draw(0,24000); draw(6,24);
+    gl.disable(gl.BLEND);
+    return {yaw,pitch,zoom,focal,t,pixelScale};
+  }
+
+  blurPass() {
+    const gl=this.gl, loc=this.locations.blur;
+    gl.useProgram(this.blur); gl.bindVertexArray(this.vao);
+    gl.activeTexture(gl.TEXTURE0); gl.uniform1i(loc.uInput,0);
+    let source=this.scene;
+    for(const [a,b] of this.targets) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER,a.fbo); gl.viewport(0,0,a.w,a.h);
+      gl.bindTexture(gl.TEXTURE_2D,source.tex); gl.uniform2f(loc.uDir,0,0);
+      gl.drawArrays(gl.TRIANGLES,0,3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,b.fbo);
+      gl.bindTexture(gl.TEXTURE_2D,a.tex); gl.uniform2f(loc.uDir,1/a.w,0);
+      gl.drawArrays(gl.TRIANGLES,0,3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,a.fbo);
+      gl.bindTexture(gl.TEXTURE_2D,b.tex); gl.uniform2f(loc.uDir,0,1/a.h);
+      gl.drawArrays(gl.TRIANGLES,0,3);
+      source=a;
+    }
+  }
+
+  composite(transparent,style) {
+    const gl=this.gl,loc=this.locations.comp;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null); gl.viewport(0,0,this.width,this.height);
+    gl.useProgram(this.comp); gl.bindVertexArray(this.vao);
+    const textures=[this.scene.tex,...this.targets.map(pair=>pair[0].tex)];
+    ['uScene','uBloom0','uBloom1','uBloom2'].forEach((name,i)=>{
+      gl.activeTexture(gl.TEXTURE0+i); gl.bindTexture(gl.TEXTURE_2D,textures[i]); gl.uniform1i(loc[name],i);
+    });
+    gl.uniform2f(loc.uPixel,1/this.width,1/this.height);
+    gl.uniform1f(loc.uTransparent,transparent?1:0);
+    gl.uniform1i(loc.uStyle,style==='aura'?1:0);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+  }
+
+  project(p,camera,w,h) {
+    const cy=Math.cos(camera.yaw),sy=Math.sin(camera.yaw),cp=Math.cos(camera.pitch),sp=Math.sin(camera.pitch);
+    const rx=cy*p.x+sy*p.z,rz=-sy*p.x+cy*p.z;
+    const ry=cp*p.y-sp*rz,depth=sp*p.y+cp*rz;
+    const scale=camera.focal/Math.max(1,camera.zoom-depth);
+    return {sx:w*.5+rx*scale,sy:h*.5-ry*scale*.86,scale};
+  }
+
+  targetsFor(o,camera,w,h) {
+    const stages=Array.isArray(o.stages)?o.stages:[];
+    const targets=[{id:'brain',kind:'brain',label:'550W BRAIN',detail:'QUANTUM NEURAL CORE',
+      ...this.project({x:0,y:0,z:0},camera,w,h),r:Math.max(17,camera.focal/camera.zoom*.65),hit:true}];
+    for(let q=0;q<6;q++) {
+      const p=curveJS(q*TAU/6+.5+camera.t*.06);
+      const spec=stages.find(s=>s?.id===STAGE_IDS[q])||stages[q]||{};
+      targets.push({id:STAGE_IDS[q],kind:'node',label:String(spec.name||spec.short||STAGE_NAMES[q]),
+        detail:String(spec.sub||spec.detail||spec.short||STAGE_NAMES[q]),
+        ...this.project(p,camera,w,h),r:Math.max(8,camera.focal/camera.zoom*.13),
+        hit:q===o.activeStageIdx||Boolean(spec.fired)});
+    }
+    return targets;
+  }
+
+  render(ctx,w,h,o) {
+    this.resize(Math.max(1,Math.round(w)),Math.max(1,Math.round(h)));
+    const camera=this.scenePass(w,h,o);
+    this.blurPass(); this.composite(Boolean(o.transparentBg),o.style);
+    if(o.transparentBg) ctx.clearRect(0,0,w,h);
+    ctx.drawImage(this.canvas,0,0,w,h);
+    const hitTargets=this.targetsFor(o,camera,w,h);
+    ctx.save();
+    ctx.font='9px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillStyle=o.style==='aura'?'rgba(98,242,156,.82)':'rgba(107,242,255,.84)';
+    ctx.fillText('550W BRAIN',w*.5,h*.5+Math.min(40,h*.17));
+    const highlighted=hitTargets.find(target=>target.id===o.hoveredId)
+      || (o.ambient===false?hitTargets[clamp(Math.round(finite(o.activeStageIdx,0))+1,1,6)]:null);
+    if(highlighted&&highlighted.id!=='brain') {
+      ctx.fillStyle='rgba(255,192,92,.9)';
+      ctx.fillText(highlighted.label,clamp(highlighted.sx,40,w-40),clamp(highlighted.sy-18,12,h-12));
+    }
+    ctx.restore();
+    this.frameCount++;
+    if(this.frameCount===1||this.frameCount%120===0) {
+      const error=this.gl.getError();
+      if(error!==this.gl.NO_ERROR) this.webglErrors.push(error);
+    }
+    return {rendered:true,hitTargets};
+  }
+
+  destroy() {
+    const gl=this.gl; this.destroyTargets();
+    for(const buf of Object.values(this.buffers)) gl.deleteBuffer(buf);
+    gl.deleteVertexArray(this.vao);
+    gl.deleteProgram(this.points); gl.deleteProgram(this.blur); gl.deleteProgram(this.comp);
+  }
+}
+
+/** Node and non-WebGL2 callers receive an ordinary fallback signal. Shader failures throw with logs. */
+export function renderInfinityGpu(ctx2d,width,height,opts={}) {
+  if(!ctx2d?.drawImage||typeof OffscreenCanvas==='undefined'&&typeof document==='undefined')
+    return {rendered:false,hitTargets:[]};
+  const key=String(opts.key||'default');
+  let renderer=renderers.get(key);
+  if(!renderer) {
+    const owner=ctx2d.canvas?.ownerDocument||(typeof document!=='undefined'?document:null);
+    const canvas=owner?.createElement?.('canvas')||new OffscreenCanvas(1,1);
+    const gl=canvas.getContext?.('webgl2',{alpha:true,premultipliedAlpha:true,
+      antialias:false,preserveDrawingBuffer:true,powerPreference:'high-performance'});
+    if(!gl || typeof gl.getExtension!=='function' || typeof gl.createShader!=='function'
+      || typeof gl.drawArrays!=='function' || typeof gl.isContextLost!=='function'
+      || typeof gl.RGBA16F!=='number') return {rendered:false,hitTargets:[]};
+    renderer=new InfinityRenderer(canvas,key,gl); renderers.set(key,renderer);
+  }
+  if(renderer.gl.isContextLost()) return {rendered:false,hitTargets:[]};
+  return renderer.render(ctx2d,Math.max(1,finite(width,1)),Math.max(1,finite(height,1)),opts);
+}
+
+export function getInfinityGpuDiagnostics(key) {
+  const renderer=renderers.get(String(key||'default'));
+  return renderer ? {renderedFrames:renderer.frameCount,hdr:renderer.hdr,
+    webglErrors:[...renderer.webglErrors],size:[renderer.width,renderer.height]} : null;
+}
+
+export function disposeGpuRenderer(key) {
+  if(key==null) { for(const k of [...renderers.keys()]) disposeGpuRenderer(k); return; }
+  const id=String(key), renderer=renderers.get(id);
+  if(renderer) { renderer.destroy(); renderers.delete(id); }
+}

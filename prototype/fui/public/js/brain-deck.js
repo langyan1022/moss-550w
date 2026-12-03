@@ -241,6 +241,7 @@ export function createBrainDeckController({
     containerEl: document.getElementById('brain-neural-deck'),
     canvasEl: document.getElementById('brain-neural-canvas'),
     replayBtn: document.getElementById('brain-neural-replay'),
+    styleBtn: document.getElementById('brain-neural-style'),
     metaEl: document.getElementById('brain-neural-meta'),
     stageBarEl: document.getElementById('brain-neural-stages'),
   });
