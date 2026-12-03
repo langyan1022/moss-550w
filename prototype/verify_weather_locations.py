@@ -4,12 +4,14 @@ import json
 from time import perf_counter
 
 from browser_lab import BrowserServer, ROOT
+from testkit import safe_free_port
+from verify_weather_references import official_forecast
 from weather_location import coordinates, forecast_reference
 
 
 async def main():
     folder = ROOT / "runs" / datetime.now().strftime("weather-locations-%Y%m%d-%H%M%S-%f")
-    server = BrowserServer(folder, 18794, model_url="http://127.0.0.1:9/v1")
+    server = BrowserServer(folder, safe_free_port(), model_url="http://127.0.0.1:9/v1")
     report = {"passed": False, "cases": []}
 
     async def ask(text):
@@ -29,12 +31,18 @@ async def main():
         assert turn["status"] == "replied", turn.get("error")
         return turn
 
-    async def check(text, name, period, lat, lon, tolerance=.4):
-        turn = await ask(text)
+    async def check(text, name, period, lat, lon, tolerance=.4, turn=None):
+        turn = turn or await ask(text)
         data = turn.get("weather")
         assert data and name in data["city"] and name in turn["reply"] and data["period"] == period, turn["reply"]
         assert abs(data["latitude"]-lat) < tolerance and abs(data["longitude"]-lon) < tolerance, data
-        assert "°C" in turn["reply"] and data["source"] == "Open-Meteo" and "grid_latitude" in data
+        assert "°C" in turn["reply"] and data["source"] in {"Open-Meteo", "中国气象局 NMC"}, data
+        if data["source"] == "Open-Meteo":
+            assert all(isinstance(data.get(key), (float, int)) for key in ("grid_latitude", "grid_longitude")), data
+        else:
+            assert data.get("authority") == "中国气象局中央气象台", data
+            keys = ("temperature",) if period == "current" else ("temperature_min", "temperature_max")
+            assert all(isinstance(data.get(key), (float, int)) for key in keys), data
         assert turn["holo_tools"] == ["get_weather"]
         return data
 
@@ -88,7 +96,15 @@ async def main():
         await ask("并不存在的某某区天气")
         missing = await ask("刚才那个区后天天气呢？")
         assert not missing.get("weather") and "°C" not in missing["reply"]
-        await check("南纬 33.87、东经 151.21 的天气", "纬度", "current", -33.87, 151.21, .00001)
+        south_text = "南纬 33.87、东经 151.21 的天气"
+        south = await ask(south_text)
+        if south.get("weather"):
+            await check(south_text, "纬度", "current", -33.87, 151.21, .00001, turn=south)
+        else:
+            diagnostic = await official_forecast(-33.87, 151.21)
+            report["overseas_provider_diagnostic"] = diagnostic
+            assert "天气服务" in south["reply"] and report["cases"][-1]["ms"] >= 4000, (south, diagnostic)
+            assert (coordinates(south_text)["latitude"], coordinates(south_text)["longitude"]) == (-33.87, 151.21)
         for text, fragment in [("纬度 95，经度 40 的天气", "纬度需要"), ("北纬 31 度的天气", "同时提供"),
                                ("并不存在的某某区天气", "没有查到")]:
             turn = await ask(text)

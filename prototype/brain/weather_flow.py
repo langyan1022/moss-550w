@@ -1,6 +1,7 @@
 """Unified weather forecasting, multi-turn disambiguation, and retry state helpers."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import re
 import sys
@@ -10,9 +11,10 @@ import aiohttp
 
 from brain.prompts import DAY_FOLLOWUP, SHORT_FOLLOWUP
 from brain.registry import ab as _ab
-from city_catalog import named_international_city
+from city_catalog import named_domestic_city, named_international_city
 from weather_forecast import DAILY_FIELDS, HOURLY_FIELDS, WEATHER_DAYS, forecast_focus, format_weather
 from weather_places import known_city
+from weather_nmc import fetch_nmc_weather
 from weather_location import (
     BROWSER_REFERENCE,
     DEVICE_LOCATION,
@@ -58,6 +60,67 @@ WEATHER_RETRY_DECLINE = re.compile(
     r"(?:不需要|不用了|不用重试|不要重试|(?:先)?(?:不用|别|不)查(?:了)?|算了|取消)(?:吧)?[。！!？?]*"
 )
 _VALID_PERIODS = frozenset({"current", "today", "tomorrow", "day_after_tomorrow", "three_days"})
+_REAL_CLIENT_SESSION = aiohttp.ClientSession
+
+
+def _nmc_forecast(nmc):
+    days = nmc.get("days") or []
+    fields = {"time": "date", "weather_code": "code", "temperature_2m_min": "temperature_min",
+              "temperature_2m_max": "temperature_max"}
+    daily = {field: [day.get(key) for day in days] for field, key in fields.items()}
+    current = nmc.get("current") or {}
+    stamp = current.get("publish_time") or datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="minutes")
+    return {"current": {"time": str(stamp).replace(" ", "T"), "weather_code": current.get("code"),
+                        "temperature_2m": current.get("temperature"), "precipitation": current.get("rain"),
+                        "wind_speed_10m": current.get("wind_speed")}, "daily": daily}
+
+
+def _official_weather(reply, context, nmc, place, period):
+    source, authority = "中国气象局 NMC", "中国气象局中央气象台"
+    warning = nmc.get("alert")
+    if period != "current":
+        if context is not None and context.get("source") != source:
+            context["official_warning_source"] = authority
+            if warning:
+                context["official_alert"] = warning
+                reply += f"\n中央气象台预警：{warning}"
+            return reply, context
+        if context is not None:
+            context.update(source=source, authority=authority)
+            if warning:
+                context["official_alert"] = warning
+                reply += f"\n中央气象台预警：{warning}"
+        return reply, context
+
+    current = nmc.get("current") or {}
+    context_values = context or {}
+    condition = current.get("condition") or context_values.get("condition")
+    facts = [condition] if condition else []
+    for key, label, unit in (("temperature", "气温", "°C"), ("apparent_temperature", "体感", "°C"),
+                             ("humidity", "湿度", "%"), ("wind_speed", "风速", "公里/小时")):
+        value = current.get(key) if current.get(key) is not None else context_values.get(key)
+        if value is not None:
+            facts.append(f"{label} {value} {unit}")
+    if current.get("wind_dir") or current.get("wind_power"):
+        facts.append("".join(str(current.get(key) or "") for key in ("wind_dir", "wind_power")))
+    if nmc.get("aqi") is not None:
+        facts.append(f"空气质量指数 {nmc['aqi']}")
+    if not facts:
+        return reply, context
+    stamp = str(current.get("publish_time") or datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="minutes"))
+    reply = f"{place['name']}当地 {stamp.replace('T', ' ')}，" + "，".join(facts) + "。"
+    if warning:
+        reply += f"中央气象台预警：{warning}"
+    context = context or {"city": place["name"], "period": period, "location_kind": place.get("kind", "city"),
+                          "parent": place.get("parent"), "latitude": place["latitude"],
+                          "longitude": place["longitude"]}
+    context.update({key: value for key, value in current.items() if value is not None})
+    context.update(source=source, authority=authority, date=stamp[:10], time=stamp)
+    if nmc.get("aqi") is not None:
+        context["aqi"] = nmc["aqi"]
+    if warning:
+        context["official_alert"] = warning
+    return reply, context
 
 
 def simple_forecast(text, city, previous):
@@ -149,6 +212,9 @@ def weather_result(reply, context, city, period, *, location=None, previous=None
 
 async def fetch_weather(city, period, place, *, part_of_day=None, question=""):
     http_mod = _ab("aiohttp", aiohttp)
+    real_runtime = http_mod is aiohttp and http_mod.ClientSession is _REAL_CLIENT_SESSION
+    if place is None and city and real_runtime:
+        place = named_domestic_city(city)
     if place is None and city and not known_city(city):
         place = named_international_city(city)
     async with http_mod.ClientSession(timeout=http_mod.ClientTimeout(total=10), trust_env=True) as http:
@@ -174,10 +240,31 @@ async def fetch_weather(city, period, place, *, part_of_day=None, question=""):
         }
         if part_of_day:
             params["hourly"] = ",".join(HOURLY_FIELDS.values())
-        async with http.get("https://api.open-meteo.com/v1/forecast", params=params) as response:
-            response.raise_for_status()
-            forecast = await response.json()
-    return format_weather(forecast, place, period, part_of_day, question)
+        async def open_meteo():
+            async with http.get("https://api.open-meteo.com/v1/forecast", params=params) as response:
+                response.raise_for_status()
+                return await response.json()
+
+        use_nmc = (real_runtime and place.get("kind") != "browser"
+                   and 18 <= lat <= 54 and 73 <= lon <= 136)
+        jobs = [open_meteo()]
+        if use_nmc:
+            jobs.append(fetch_nmc_weather(city_name=place.get("name"), latitude=lat, longitude=lon))
+        results = await asyncio.gather(*jobs, return_exceptions=True)
+    forecast, nmc = results[0], results[1] if use_nmc else None
+    if isinstance(nmc, BaseException):
+        nmc = None
+    nmc_only = isinstance(forecast, BaseException)
+    if nmc_only:
+        if not nmc:
+            raise forecast
+        forecast = _nmc_forecast(nmc)
+    reply, context = format_weather(forecast, place, period, part_of_day, question)
+    if nmc:
+        if nmc_only and context is not None:
+            context["source"] = "中国气象局 NMC"
+        return _official_weather(reply, context, nmc, place, period)
+    return reply, context
 
 
 async def get_weather(city, period, *, location=None, previous=None, part_of_day=None, question=""):

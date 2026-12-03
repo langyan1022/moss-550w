@@ -789,9 +789,10 @@ export function createMossApi({
     return data;
   }
 
-  async function fetchLocalWeather(lat, lon) {
+  async function fetchLocalWeather(lat, lon, city = '') {
     if (mode === 'simulated') throw new Error('Live weather unavailable in simulation');
-    const r = await fetch(`/fui/local-weather?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`, { cache: 'no-store' });
+    const cityQuery = typeof city === 'string' && city.trim() ? `&city=${encodeURIComponent(city.trim())}` : '';
+    const r = await fetch(`/fui/local-weather?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}${cityQuery}`, { cache: 'no-store' });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
   }

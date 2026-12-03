@@ -98,7 +98,7 @@ export function drawQuantumPulseMatrix(ctx, canvasOrW, stateOrH, nowOrState, sup
   const sec = reduced ? 0.42 : nowMs / 1000;
   const norm = { ...state, phaseIdx, memoryHits: Math.max(0, Number(state.memoryHits) || 0) };
   const memoryOrbs = memoryOrbsFor(norm, opts);
-  const tokens = buildStreamTokens(norm);
+  const tokens = state.isAmbient ? null : buildStreamTokens(norm);
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const result = renderInfinityBrain(ctx, w, h, {
@@ -107,11 +107,11 @@ export function drawQuantumPulseMatrix(ctx, canvasOrW, stateOrH, nowOrState, sup
     pitch: Number.isFinite(Number(opts.pitch)) ? Number(opts.pitch) : 0.26,
     stages: THINK_STAGES, activeStageIdx: phaseIdx, memoryOrbs,
     particles: opts.particles || (full ? FULL_PARTICLES : COMPACT_PARTICLES),
-    transparentBg: true, compact: !full, fullStage: full,
+    transparentBg: true, compact: !full, fullStage: full, ambient: Boolean(state.isAmbient),
     isError: Boolean(state.isError), hoveredId: opts.hoveredId || null, reducedMotion: reduced,
     headerLeft: '', headerRight: '',
   });
-  drawStreamAccents(ctx, w, h, tokens, sec, full);
+  if (!state.isAmbient) drawStreamAccents(ctx, w, h, tokens, sec, full);
   ctx.restore();
   opts.onHitTargets?.(result.hitTargets);
   return result;

@@ -162,6 +162,8 @@ export function createTelemetryController({
   };
   let siteWeather = null;
   let weatherLoading = false;
+  let pendingWeatherSite = null;
+  let liveWeatherMode = false;
 
   /* ── Hardware Telemetry Renderer (dynamic multi-tier color coding by live value band) ── */
   function evaluateHardware(data) {
@@ -470,6 +472,10 @@ export function createTelemetryController({
     if (Number.isFinite(c.wind_speed)) facts.push(`${t('geo.wind')} ${fixed(c.wind_speed, 0)} km/h`);
     if (Number.isFinite(c.humidity)) facts.push(`${t('geo.humidity')} ${fixed(c.humidity, 0)}%`);
     if (Number.isFinite(c.precipitation_probability)) facts.push(`${t('geo.precip')} ${fixed(c.precipitation_probability, 0)}%`);
+    if (c.wind_dir || c.wind_power) facts.push(`${c.wind_dir || ''}${c.wind_power || ''}`);
+    const aqi = siteWeather.aqi ?? c.aqi;
+    if (Number.isFinite(aqi)) facts.push(`AQI ${fixed(aqi, 0)}`);
+    if (siteWeather.authority) facts.push('中央气象台');
     weatherFacts.textContent = facts.join(' · ');
     if (geoForecastBtn) geoForecastBtn.disabled = false;
   }
@@ -477,10 +483,13 @@ export function createTelemetryController({
   async function loadSiteWeather({ silent = false } = {}) {
     if (!fetchLocalWeather) return;
     const target = site;
+    if (pendingWeatherSite === target) return;
+    pendingWeatherSite = target;
     weatherLoading = !silent && !siteWeather;
     renderSiteWeather();
     try {
-      const data = await fetchLocalWeather(target.lat, target.lon);
+      const city = target.customLabel || (target.id === 'REF-08' ? '北京' : '');
+      const data = await fetchLocalWeather(target.lat, target.lon, city);
       if (site !== target) return;
       siteWeather = data;
       weatherLoading = false;
@@ -489,7 +498,14 @@ export function createTelemetryController({
       if (site !== target) return;
       weatherLoading = false;
       renderSiteWeather();
+    } finally {
+      if (pendingWeatherSite === target) pendingWeatherSite = null;
     }
+  }
+
+  function syncBackendMode(mode) {
+    liveWeatherMode = mode === 'live';
+    if (liveWeatherMode && !siteWeather) void loadSiteWeather({ silent: false });
   }
 
   function focusSite({ lat, lon, id = 'FIX-01', labelKey = 'geo.query_site', customLabel = null, weather = null, fetchWeather = true }) {
@@ -557,6 +573,7 @@ export function createTelemetryController({
     globeHoldUntil = performance.now() + 2400;
     flyTo(globeView, { lon: site.lon, lat: site.lat }, redrawGlobe);
     renderSiteWeather();
+    if (liveWeatherMode) void loadSiteWeather({ silent: false });
   }
 
   geoSiteLabel?.addEventListener('click', () => onOpenCityPicker?.());
@@ -671,6 +688,7 @@ export function createTelemetryController({
     getBrowserLocation: () => Date.now() - browserLocationAt < 300000 ? browserLocation : null,
     isManualCityLocked: () => Boolean(manualCity),
     loadSiteWeather,
+    syncBackendMode,
     getSiteWeather: () => siteWeather,
     updateAudioChannel: audioLog.updateAudioChannel,
     setChannelAudioStyle: audioLog.setChannelAudioStyle,

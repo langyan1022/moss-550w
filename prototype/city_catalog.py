@@ -93,3 +93,27 @@ def named_international_city(query):
     if len(matches) == 1:
         city = matches[0]
         return {"name": city["name"], "latitude": city["latitude"], "longitude": city["longitude"], "kind": "city"}
+
+
+@cache
+def _domestic_city_names():
+    index = {}
+    for entry in city_catalog()["domestic"]:
+        if entry["district"]:
+            continue
+        names = {entry["name"], entry["city"], entry["name"].removesuffix("市"),
+                 entry["city"].removesuffix("市")}
+        for name in names:
+            index.setdefault(name, []).append(entry)
+    return index
+
+
+def named_domestic_city(query):
+    """Resolve an unambiguous bundled Chinese city before an online geocode request."""
+    name = query.strip()
+    matches = _domestic_city_names().get(name, ())
+    if len(matches) != 1:
+        return None
+    entry = matches[0]
+    return {"name": name, "latitude": entry["latitude"], "longitude": entry["longitude"],
+            "kind": "city", "parent": entry["province"]}

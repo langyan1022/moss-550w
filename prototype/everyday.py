@@ -147,7 +147,10 @@ def readback_source(last):
                                      "partial_reply", "local_overview_partial")):
         return None
     weather = last.get("weather")
-    verified_forecast = (isinstance(weather, dict) and weather.get("source") == "Open-Meteo" and weather.get("simple") is True
+    weather_source = weather.get("source", "") if isinstance(weather, dict) else ""
+    verified_source = weather_source == "Open-Meteo" or (isinstance(weather_source, str)
+                       and ("中国气象局" in weather_source or "NMC" in weather_source))
+    verified_forecast = (isinstance(weather, dict) and verified_source and weather.get("simple") is True
                          and weather.get("city") and weather.get("date")
                          and not last.get("_weather_memory_versions", last.get("_memory_versions")))
     if source == "holo" and tools == ["get_weather"] and verified_forecast:

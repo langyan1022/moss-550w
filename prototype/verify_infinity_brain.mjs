@@ -16,10 +16,14 @@ const near = (actual, expected, message, epsilon = 1e-8) => {
 
 function mockContext(width, height) {
   const stats = { fills: 0, fullFills: 0, clears: 0, strokes: 0, arcs: 0, lines: 0,
-    marks: [], largeDiscs: 0, texts: [], tones: new Set(), shadowViolations: 0 };
+    marks: [], rings: [], largeDiscs: 0, texts: [], textMarks: [], tones: new Set(), shadowViolations: 0 };
   let fillStyle = '#000';
   let shadowBlur = 0;
   let arcMark = null;
+  const effectiveAlpha = () => {
+    const match = String(fillStyle).match(/,([\d.]+)\)$/);
+    return (match ? Number(match[1]) : 1) * ctx.globalAlpha;
+  };
   const ctx = {
     lineWidth: 1, strokeStyle: '#fff', globalAlpha: 1,
     font: '', textAlign: 'left', textBaseline: 'alphabetic',
@@ -27,22 +31,29 @@ function mockContext(width, height) {
     beginPath() { arcMark = null; }, closePath() {}, rect() {}, clip() {}, moveTo() {},
     lineTo() { stats.lines += 1; },
     arc(x, y, r) { stats.arcs += 1; arcMark = { x, y, r }; },
-    stroke() { stats.strokes += 1; },
+    stroke() {
+      stats.strokes += 1;
+      if (arcMark) stats.rings.push({ ...arcMark, tone: ctx.strokeStyle });
+    },
     fill() {
       stats.fills += 1;
       if (arcMark?.r > 3) stats.largeDiscs += 1;
-      else if (arcMark) stats.marks.push({ ...arcMark, tone: fillStyle });
+      else if (arcMark) stats.marks.push({ ...arcMark, tone: fillStyle, alpha: effectiveAlpha() });
     },
     strokeRect() { stats.strokes += 1; },
     fillRect(x, y, w, h) {
       stats.fills += 1;
       if (x <= 0 && y <= 0 && w >= width && h >= height) stats.fullFills += 1;
-      if (w <= 5 && h <= 5) stats.marks.push({ x: x + w / 2, y: y + h / 2, r: Math.max(w, h) / 2, tone: fillStyle });
+      if (w <= 5 && h <= 5) stats.marks.push({ x: x + w / 2, y: y + h / 2,
+        r: Math.max(w, h) / 2, tone: fillStyle, alpha: effectiveAlpha() });
     },
     clearRect(x, y, w, h) {
       if (x === 0 && y === 0 && w >= width && h >= height) stats.clears += 1;
     },
-    fillText(value) { stats.texts.push(String(value)); },
+    fillText(value) {
+      stats.texts.push(String(value));
+      stats.textMarks.push({ label: String(value), alpha: effectiveAlpha() });
+    },
     measureText(value) { return { width: String(value).length * 6 }; },
   };
   Object.defineProperty(ctx, 'fillStyle', {
@@ -104,12 +115,12 @@ ok(cloudA.every((p) => ['u0', 'v', 'speed', 'size', 'phase', 'tone'].every((key)
 ok(new Set(cloudA.map((p) => p.tone)).size >= 2, 'starlight tone variation');
 const cloud560 = createInfinityParticles(560);
 eq(cloud560.length, 560, 'desktop stardust count');
-ok(cloud560.every((p) => p.v >= -1 && p.v <= 1 && p.size >= 0.6 && p.size <= 1.9),
-  'feathered particle bounds and delicate sizes');
+ok(cloud560.every((p) => p.v >= -1 && p.v <= 1 && p.size >= 0.85 && p.size <= 2.25
+  && p.alpha >= 0.42 && p.alpha <= 0.98), 'bright, crisp stardust bounds');
 ok(cloud560.reduce((sum, p) => sum + Math.abs(p.v), 0) / cloud560.length < 0.4,
   'Gaussian-like stardust concentrates toward ribbon center');
-const cyanShare = cloud560.filter((p) => p.tone === '#5ce6ff').length / cloud560.length;
-const whiteShare = cloud560.filter((p) => p.tone === '#dfeaf0').length / cloud560.length;
+const cyanShare = cloud560.filter((p) => p.tone === '#6bf2ff').length / cloud560.length;
+const whiteShare = cloud560.filter((p) => p.tone === '#f2f9ff').length / cloud560.length;
 ok(cyanShare > 0.7 && cyanShare < 0.85 && whiteShare > 0.1 && whiteShare < 0.25,
   'ribbon palette remains mostly ice cyan with starlight white');
 
@@ -128,9 +139,9 @@ eq(orbs.length, 4, 'real fragments retained');
 for (const kind of ['soul', 'sag', 'rsi', 'blocked']) ok(orbs.some((orb) => orb.kind === kind), `${kind} orb mapped`);
 ok(orbs.every((orb) => orb.hit), 'turn hit records light matching fragments');
 ok(orbs.every((orb) => Number.isFinite(orb.u) && Number.isFinite(orb.v)), 'orbs lie on ribbon');
-ok(orbs.find((orb) => orb.kind === 'sag').tone === '#52e58c', 'SAG emerald');
-ok(orbs.find((orb) => orb.kind === 'rsi').tone === '#ffb444', 'RSI amber');
-ok(orbs.find((orb) => orb.kind === 'blocked').tone === '#ff5c4d', 'blocked red');
+ok(orbs.find((orb) => orb.kind === 'sag').tone === '#62f29c', 'SAG emerald');
+ok(orbs.find((orb) => orb.kind === 'rsi').tone === '#ffc05c', 'RSI amber');
+ok(orbs.find((orb) => orb.kind === 'blocked').tone === '#ff6454', 'blocked red');
 const formattedHits = buildMemoryOrbs([
   { id: 'soul-profile:favorite', kind: 'soul', label: 'favorite', detail: 'favorite=tea' },
   { id: 'sag-entity:Europa', kind: 'sag', label: 'Europa', detail: 'PLANET' },
@@ -153,7 +164,18 @@ const deck = mockContext(640, 224);
 const deckResult = renderInfinityBrain(deck.ctx, 640, 224, renderOpts);
 ok(deck.stats.fullFills >= 1, 'Brain Deck fills dark void');
 ok(deck.stats.strokes < 48 && deck.stats.lines < 40, 'no continuous guide rail stroke segments');
+eq(deck.stats.lines, 0, 'particle brain contains no border or rail segments');
 ok(deck.stats.marks.length > 400 && deck.stats.fills > 50, 'stardust, sphere points, and pulses drawn');
+ok(deck.stats.marks.some((mark) => mark.tone.startsWith('rgba(107,242,255,') && mark.alpha >= 0.70),
+  'cyan ribbon contains brilliant, legible stardust');
+ok(deck.stats.rings.some((ring) => ring.r >= 3 && ring.r <= 7 && ring.tone.endsWith(',0.40)')),
+  'memory hit orbs retain crisp translucent halos');
+near(deck.stats.textMarks.find((mark) => mark.label === '550W BRAIN')?.alpha, 0.94,
+  'brain label has 94 percent opacity', 0.01);
+near(deck.stats.textMarks.find((mark) => mark.label === 'TOOLS')?.alpha, 1,
+  'active knot label reaches full opacity');
+near(deck.stats.textMarks.find((mark) => mark.label === 'PERCEIVE')?.alpha, 0.78,
+  'standby knot label remains legible');
 eq(deck.stats.shadowViolations, 0, 'Brain Deck never blurs');
 ok(deckResult.hitTargets.some((target) => target.id === 'brain'), 'brain core hit target');
 ok(deckResult.hitTargets.some((target) => target.id === 'soul-1'), 'memory orb hit target');
@@ -164,7 +186,23 @@ const isolatedResult = renderInfinityBrain(isolated.ctx, 640, 224,
 ok(isolated.stats.strokes <= 12 && isolated.stats.lines <= 8,
   'isolated spheres and comets have no guide rails');
 eq(isolated.stats.largeDiscs, 0, 'Brain and major nodes have no solid discs');
+eq(isolated.stats.lines, 0, 'isolated particle spheres use no line segments');
 eq(isolated.stats.shadowViolations, 0, 'isolated particles never use shadow blur');
+const ambientNodes = buildMajorNodes(THINK_STAGES, { ambient: true, activeStageIdx: 3 });
+ok(ambientNodes.slice(1).every((node) => node.state === 'idle' || node.state === 'done'),
+  'all six ambient cognitive knots remain calm');
+const ambient = mockContext(640, 224);
+renderInfinityBrain(ambient.ctx, 640, 224,
+  { ...renderOpts, particles: [], memoryOrbs: [], transparentBg: true, ambient: true });
+eq(ambient.stats.marks.length, isolated.stats.marks.length - 10, 'ambient uses two rather than three comets');
+ok(![...ambient.stats.tones].some((tone) => tone.includes('255,192,92')),
+  'ambient has no amber active beacon');
+ok(Math.max(...ambient.stats.marks.map((mark) => mark.alpha)) <= 0.88,
+  'ambient luminance stays at 88 percent');
+ok(Math.max(...isolated.stats.marks.map((mark) => mark.alpha)) > 0.88,
+  'active luminance reaches full brilliance');
+eq(ambient.stats.largeDiscs, 0, 'ambient stays pure particle with no solid discs');
+eq(ambient.stats.shadowViolations, 0, 'ambient never uses shadow blur');
 for (const target of isolatedResult.hitTargets) {
   const nearby = isolated.stats.marks.filter((mark) => Math.hypot(mark.x - target.sx, mark.y - target.sy)
     < (target.kind === 'brain' ? 42 : 23));

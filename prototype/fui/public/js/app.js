@@ -385,6 +385,7 @@ const api = createMossApi({
     const wasLive = currentLink.mode === 'live' && currentLink.online;
     currentLink = info;
     document.body.dataset.backend = info.mode;
+    telemetry.syncBackendMode(info.mode === 'live' && info.online ? 'live' : info.mode);
     voiceCoord.onLinkChange(info, wasLive);
     statusDeck.updateStripLink();
     statusDeck.updateBannerAndStage();
@@ -404,7 +405,7 @@ const api = createMossApi({
 });
 
 const telemetry = createTelemetryController({
-  fetchLocalWeather: (lat, lon) => api.fetchLocalWeather(lat, lon),
+  fetchLocalWeather: (lat, lon, city) => api.fetchLocalWeather(lat, lon, city),
   onOpenOverview: () => hudPopups.openHostStatus(),
   onOpenForecast: (data, label) => hudPopups.openCurrentForecast(data, label),
   onOpenCityPicker() {

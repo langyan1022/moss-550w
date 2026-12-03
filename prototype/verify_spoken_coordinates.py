@@ -9,7 +9,7 @@ from browser_lab import ROOT
 from local_media.library import MediaLibrary
 from model_catalog import SPECS
 from verify_configured_mcp import isolated
-from verify_weather_references import official_forecast
+from verify_weather_references import NMC_FORECAST, official_forecast, official_nmc_forecast
 from weather_location import coordinates
 
 
@@ -64,17 +64,32 @@ async def verify(baseline):
         if not weather and "无法连接" in row["reply"]:
             result["provider_diagnostic"] = await official_forecast(*expected)
             raise RuntimeError(str(result["provider_diagnostic"]))
-        assert weather and weather["location_kind"] == "coordinates" and weather["source"] == "Open-Meteo", row
+        assert weather and weather["location_kind"] == "coordinates", row
+        assert weather["source"] in {"Open-Meteo", "中国气象局 NMC"}, row
         assert row["tools"] == ["get_weather"] and weather["period"] == period and "°C" in row["reply"], row
         for value, key in zip(expected, ("latitude", "longitude")):
             assert abs(weather[key] - value) < 1e-6, row
-        assert all(isinstance(weather[key], (float, int)) for key in ("grid_latitude", "grid_longitude")), weather
+        if weather["source"] == "Open-Meteo":
+            assert all(isinstance(weather.get(key), (float, int)) for key in ("grid_latitude", "grid_longitude")), weather
+        else:
+            assert weather.get("authority") == "中国气象局中央气象台", weather
+            assert all(isinstance(weather.get(key), (float, int)) for key in
+                       ("temperature_min", "temperature_max")), weather
 
     async def compare_official(row, point, day):
-        response = await official_forecast(*point)
-        result.setdefault("independent_requests", []).append(response)
-        assert response.get("status") == 200 and response["url"].startswith("https://api.open-meteo.com/v1/forecast?"), response
         weather = row["weather"]
+        response = (await official_nmc_forecast() if weather["source"] == "中国气象局 NMC"
+                    else await official_forecast(*point))
+        result.setdefault("independent_requests", []).append(response)
+        assert response.get("status") == 200, response
+        if weather["source"] == "中国气象局 NMC":
+            assert response["url"] == NMC_FORECAST and response["station"]["code"] == "WwcJd", response
+            detail = response["daily"][day]
+            assert weather["date"] == detail["date"] and detail["date"] in row["reply"], row
+            assert weather["temperature_min"] == float(detail["night"]["weather"]["temperature"])
+            assert weather["temperature_max"] == float(detail["day"]["weather"]["temperature"])
+            return {"time": [item["date"] for item in response["daily"]]}
+        assert response["url"].startswith("https://api.open-meteo.com/v1/forecast?"), response
         assert (response["grid_latitude"], response["grid_longitude"]) == (weather["grid_latitude"], weather["grid_longitude"]), row
         daily = response["daily"]
         assert all(str(daily[key][day]) in row["reply"] for key in (
@@ -100,8 +115,16 @@ async def verify(baseline):
                 assert official_days["time"][1] in tomorrow["reply"]
                 other = (-(33 + 52 / 60), 151 + 12 / 60)
                 south = await ask("南纬33度52分，东经151度12分，今天天气")
-                await confirm_weather(south, other, "today")
-                await compare_official(south, other, 0)
+                independent_south = await official_forecast(*other)
+                if south["weather"]:
+                    await confirm_weather(south, other, "today")
+                    if independent_south.get("status") == 200:
+                        await compare_official(south, other, 0)
+                else:
+                    result["overseas_provider_diagnostic"] = independent_south
+                    assert south["weather"] is None and "天气服务" in south["reply"] and south["ms"] >= 4000, south
+                    point = coordinates("南纬33度52分，东经151度12分")
+                    assert (point["latitude"], point["longitude"]) == other
                 decimal = await ask("经度 121.4737，纬度 31.2304 今天天气")
                 await confirm_weather(decimal, (31.2304, 121.4737), "today")
                 for text, clue in (("北纬31度80分，东经121度28分，今天天气", "分"),

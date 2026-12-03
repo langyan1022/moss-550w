@@ -1,3 +1,4 @@
+import asyncio
 from math import isfinite
 from time import monotonic
 
@@ -5,6 +6,7 @@ import aiohttp
 from aiohttp import web
 
 from weather_current import CACHE_CELLS, CACHE_SECONDS, CURRENT_FIELDS, FORECAST_URL, describe_current
+from weather_nmc import fetch_nmc_weather
 
 
 DAILY_FIELDS = {"code": "weather_code", "temperature_min": "temperature_2m_min",
@@ -23,7 +25,7 @@ def forecast_rows(series, time_key, fields):
             for index, stamp in enumerate(series.get("time", []))]
 
 
-async def fetch_console_forecast(latitude, longitude):
+async def _fetch_open_meteo_forecast(latitude, longitude):
     params = {"latitude": str(latitude), "longitude": str(longitude), "timezone": "auto", "forecast_days": "3",
               "current": ",".join([*CURRENT_FIELDS.values(), "weather_code", "precipitation"]),
               "daily": ",".join(DAILY_FIELDS.values()), "hourly": ",".join(HOURLY_FIELDS.values())}
@@ -45,6 +47,41 @@ async def fetch_console_forecast(latitude, longitude):
                         "precipitation_probability": probability}, "days": days, "hourly": hourly}
 
 
+async def fetch_console_forecast(latitude, longitude, city_name=None):
+    meteo, official = await asyncio.gather(
+        _fetch_open_meteo_forecast(latitude, longitude),
+        fetch_nmc_weather(city_name=city_name, latitude=latitude, longitude=longitude),
+        return_exceptions=True,
+    )
+    if isinstance(meteo, BaseException):
+        meteo = None
+    if isinstance(official, BaseException):
+        official = None
+    if official and isinstance(official.get("current"), dict):
+        current = official["current"]
+        result = meteo or {"latitude": latitude, "longitude": longitude, "timezone": "Asia/Shanghai",
+                           "sampled_at": current.get("publish_time"), "current": {},
+                           "days": official.get("days") or [], "hourly": []}
+        result["current"] = {**result["current"], **{key: value for key, value in current.items() if value is not None}}
+        if not meteo and official.get("days"):
+            for key in ("condition", "code"):
+                if result["current"].get(key) is None and official["days"][0].get(key) is not None:
+                    result["current"][key] = official["days"][0][key]
+                    result["current"]["condition_source"] = "daily_forecast"
+        if current.get("publish_time"):
+            result["current"]["time"] = current["publish_time"].replace(" ", "T")
+            result["sampled_at"] = current["publish_time"]
+        if current.get("rain") is not None:
+            result["current"]["precipitation"] = current["rain"]
+        result.update(source="中国气象局 NMC", authority="中国气象局中央气象台",
+                      alert=official.get("alert"), aqi=official.get("aqi"),
+                      aqi_text=official.get("aqi_text"))
+        return result
+    if meteo:
+        return meteo
+    raise ValueError("天气服务暂时无法读取。")
+
+
 def install_fui(app, public):
     cache = {}
 
@@ -55,7 +92,8 @@ def install_fui(app, public):
                 raise ValueError
         except (KeyError, ValueError):
             return web.json_response({"error": "无效的经纬度。"}, status=400)
-        cell = (round(lat, 2), round(lon, 2))
+        city = (request.query.get("city") or "").strip()[:80]
+        cell = (round(lat, 2), round(lon, 2), city)
         expires, reading = cache.get(cell, (0, None))
         if expires <= monotonic():
             try:

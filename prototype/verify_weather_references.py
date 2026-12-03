@@ -15,6 +15,7 @@ from verify_configured_mcp import isolated
 COORDINATES = (31.2304, 121.4737)
 DISTRICT = (22.53, 113.93)
 FORECAST = "https://api.open-meteo.com/v1/forecast"
+NMC_FORECAST = "https://www.nmc.cn/rest/weather?stationid=WwcJd"
 
 
 async def official_forecast(latitude, longitude):
@@ -33,6 +34,21 @@ async def official_forecast(latitude, longitude):
                 return result
     except (aiohttp.ClientError, TimeoutError) as exc:
         return {"url":FORECAST, "error":type(exc).__name__, "message":str(exc)}
+
+
+async def official_nmc_forecast():
+    try:
+        async with aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=10)) as client:
+            async with client.get(NMC_FORECAST) as response:
+                result = {"url": str(response.request_info.url), "status": response.status}
+                if response.status == 200:
+                    payload = await response.json()
+                    data = payload.get("data") or {}
+                    result.update(station=(data.get("real") or {}).get("station"),
+                                  daily=(data.get("predict") or {}).get("detail"))
+                return result
+    except (aiohttp.ClientError, TimeoutError) as exc:
+        return {"url": NMC_FORECAST, "error": type(exc).__name__, "message": str(exc)}
 
 
 async def run():
@@ -87,9 +103,16 @@ async def run():
         assert weather and weather["location_kind"] == kind and weather["period"] == period, case
         tolerance = .00001 if kind == "coordinates" else .06
         assert abs(weather["latitude"] - lat) < tolerance and abs(weather["longitude"] - lon) < tolerance, case
-        assert case["tools"] == ["get_weather"] and "°C" in case["reply"] and weather["source"] == "Open-Meteo", case
+        assert case["tools"] == ["get_weather"] and "°C" in case["reply"], case
+        assert weather["source"] in {"Open-Meteo", "中国气象局 NMC"}, case
         assert weather["city"] in case["reply"] and (kind != "district" or "南山区" in weather["city"])
-        assert all(isinstance(weather[key], (float, int)) for key in ("grid_latitude", "grid_longitude"))
+        if weather["source"] == "Open-Meteo":
+            assert all(isinstance(weather.get(key), (float, int)) for key in
+                       ("grid_latitude", "grid_longitude")), case
+        else:
+            assert weather.get("authority") == "中国气象局中央气象台", case
+            assert all(isinstance(weather.get(key), (float, int)) for key in
+                       ("temperature_min", "temperature_max")), case
         day = datetime.now(timezone(timedelta(hours=8))).date() + timedelta(days={
             "today":0, "tomorrow":1, "day_after_tomorrow":2}[period])
         assert day.isoformat() in case["reply"], case
@@ -110,15 +133,26 @@ async def run():
             chat = state["chat_id"]
             assert state["model_id"] == "local" and state["memory_backend"] == "sqlite"
             first_forecast = await check("经度 121.4737，纬度 31.2304 今天天气", "coordinates", "today")
-            official = await official_forecast(*COORDINATES)
+            official = (await official_forecast(*COORDINATES) if first_forecast["source"] == "Open-Meteo"
+                        else await official_nmc_forecast())
             report["independent_official_request"] = official
-            assert official.get("status") == 200 and official["url"].startswith(FORECAST + "?"), official
-            assert (official["grid_latitude"], official["grid_longitude"]) == (
-                first_forecast["grid_latitude"], first_forecast["grid_longitude"])
-            day = official["daily"]
+            assert official.get("status") == 200, official
             reply = report["cases"][-1]["reply"]
-            assert all(str(day[key][0]) in reply for key in (
-                "time", "temperature_2m_min", "temperature_2m_max", "precipitation_probability_max")), reply
+            if first_forecast["source"] == "Open-Meteo":
+                assert official["url"].startswith(FORECAST + "?"), official
+                assert (official["grid_latitude"], official["grid_longitude"]) == (
+                    first_forecast["grid_latitude"], first_forecast["grid_longitude"])
+                day = official["daily"]
+                assert all(str(day[key][0]) in reply for key in (
+                    "time", "temperature_2m_min", "temperature_2m_max", "precipitation_probability_max")), reply
+            else:
+                assert official["url"] == NMC_FORECAST and official["station"]["code"] == "WwcJd", official
+                day = official["daily"][0]
+                assert first_forecast["date"] == day["date"] and day["date"] in reply, (first_forecast, day)
+                assert first_forecast["temperature_min"] == float(day["night"]["weather"]["temperature"])
+                assert first_forecast["temperature_max"] == float(day["day"]["weather"]["temperature"])
+                assert all(f"{label} {first_forecast[key]} °C" in reply for label, key in (
+                    ("最低", "temperature_min"), ("最高", "temperature_max"))), reply
             assert (await ask("查看我的便签"))["source"] == "notes"
             await check("说回刚才那组坐标，明天的天气呢？", "coordinates", "tomorrow")
             await check("深圳市南山区后天的天气", "district", "day_after_tomorrow")

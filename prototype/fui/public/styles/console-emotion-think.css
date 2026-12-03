@@ -302,6 +302,9 @@
   -webkit-user-select: none;
   pointer-events: auto;
 }
+.moss-think-matrix[data-think-mode="ambient"] .moss-think-matrix__head { top: 72px; left: 16px; right: auto; opacity: 0.72; }
+.moss-think-matrix[data-think-mode="ambient"] .moss-think-matrix__head:hover { opacity: 1; }
+.moss-think-matrix[data-think-mode="ambient"] .moss-think-matrix__meta { top: 102px; left: 16px; right: auto; justify-content: flex-start; }
 .moss-think-matrix__phase {
   font-size: var(--fui-num-sm);
   color: var(--fui-data);

@@ -1,13 +1,13 @@
 /** Shared, DOM-free Ma Zhao infinity particle brain for both 550W canvases. */
 const TAU = Math.PI * 2;
 const PAL = Object.freeze({
-  void: '#010305', cyan: '#5ce6ff', white: '#dfeaf0', green: '#52e58c',
-  amber: '#ffb444', red: '#ff5c4d', redHi: '#ff9a8b',
+  void: '#010305', cyan: '#6bf2ff', white: '#f2f9ff', green: '#62f29c',
+  amber: '#ffc05c', red: '#ff6454', redHi: '#ffb0a3',
 });
 const PAL_RGB = Object.freeze({
-  [PAL.cyan]: [92, 230, 255], [PAL.white]: [223, 234, 240],
-  [PAL.green]: [82, 229, 140], [PAL.amber]: [255, 180, 68],
-  [PAL.red]: [255, 92, 77], [PAL.redHi]: [255, 154, 139],
+  [PAL.cyan]: [107, 242, 255], [PAL.white]: [242, 249, 255],
+  [PAL.green]: [98, 242, 156], [PAL.amber]: [255, 192, 92],
+  [PAL.red]: [255, 100, 84], [PAL.redHi]: [255, 176, 163],
 });
 const COLOR_STYLES = new Map(Object.entries(PAL_RGB).map(([tone, rgb]) => [tone,
   Array.from({ length: 101 }, (_, alpha) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${(alpha / 100).toFixed(2)})`)]));
@@ -130,8 +130,8 @@ export function createInfinityParticles(count = 560) {
     const u0 = TAU * (idx + random() * 0.74) / Math.max(1, total);
     const v = (random() + random() + random()) / 1.5 - 1;
     const speed = 0.035 + random() * 0.12;
-    const size = 0.6 + random() * 1.3, phase = random() * TAU;
-    const alpha = 0.14 + random() * 0.74;
+    const size = 0.85 + random() * 1.4, phase = random() * TAU;
+    const alpha = 0.42 + random() * 0.56;
     const nexus = Math.abs(Math.cos(u0)) < 0.55;
     const roll = random();
     const tone = nexus ? (roll < 0.11 ? (roll < 0.03 ? PAL.redHi : PAL.amber)
@@ -222,7 +222,8 @@ export function buildMajorNodes(stages = [], opts = {}) {
       return {
         id, u, ...point, idx, label: String(input.name || input.short || label),
         detail: String(input.sub || input.detail || input.short || label),
-        state: opts.isError && idx === active ? 'error' : (idx === active ? 'active' : (idx < active || input.fired ? 'done' : 'idle')),
+        state: opts.ambient ? (idx % 2 ? 'done' : 'idle')
+          : opts.isError && idx === active ? 'error' : (idx === active ? 'active' : (idx < active || input.fired ? 'done' : 'idle')),
       };
     }),
   ];
@@ -240,15 +241,11 @@ function drawDot(ctx, x, y, size, tone, alpha) {
   ctx.fillStyle = rgba(tone, alpha);
   ctx.fillRect(x - size * 0.5, y - size * 0.5, size, size);
 }
-function strokeSegment(ctx, x0, y0, x1, y1, tone, alpha = 1, lineWidth = 0.65) {
-  ctx.strokeStyle = rgba(tone, alpha); ctx.lineWidth = lineWidth;
-  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-}
 function drawOrb(ctx, orb, world, p, camera, sec) {
   const tone = orb.tone || KIND_TONE[orb.kind] || PAL.cyan;
-  const alpha = orb.hit ? 0.90 : (orb.ghost ? 0.35 : 0.52);
+  const alpha = orb.hit ? 0.98 : (orb.ghost ? 0.52 : 0.66);
   const hazeR = (orb.hit ? 5.4 : 3.7) * (0.8 + p.depthNorm * 0.4);
-  strokeCircle(ctx, p.sx, p.sy, hazeR, tone, orb.hit ? 0.24 : 0.14);
+  strokeCircle(ctx, p.sx, p.sy, hazeR, tone, orb.hit ? 0.40 : orb.ghost ? 0.24 : 0.30);
   const spin = sec * 0.58 + finite(orb.u, 0), co = Math.cos(spin), si = Math.sin(spin);
   const satelliteWorld = { x: 0, y: 0, z: 0 }, satellite = {};
   ORB_CLUSTER.forEach((offset, idx) => {
@@ -256,13 +253,16 @@ function drawOrb(ctx, orb, world, p, camera, sec) {
     satelliteWorld.y = world.y + offset.y * 0.038;
     satelliteWorld.z = world.z + (-offset.x * si + offset.z * co) * 0.038;
     projectRenderPoint(satelliteWorld, camera, satellite);
-    drawDot(ctx, satellite.sx, satellite.sy, 0.8 + (idx % 3) * 0.2,
+    drawDot(ctx, satellite.sx, satellite.sy, 0.95 + (idx % 3) * 0.18,
       idx % 3 === 0 ? PAL.white : tone, alpha * (0.55 + satellite.depthNorm * 0.3));
   });
-  drawDot(ctx, p.sx, p.sy, orb.hit ? 1.8 : 1.2, PAL.white, alpha);
+  drawDot(ctx, p.sx, p.sy, orb.hit ? 2.1 : 1.3, PAL.white, alpha);
   if (orb.hit) {
-    strokeSegment(ctx, p.sx - 3, p.sy, p.sx + 3, p.sy, PAL.white, 0.45, 0.5);
-    strokeSegment(ctx, p.sx, p.sy - 3, p.sx, p.sy + 3, PAL.white, 0.45, 0.5);
+    for (let i = 0; i < 4; i += 1) {
+      const angle = i * Math.PI / 2;
+      drawDot(ctx, p.sx + Math.cos(angle) * 3.3, p.sy + Math.sin(angle) * 3.3,
+        0.85, PAL.white, 0.44);
+    }
   }
 }
 
@@ -272,11 +272,11 @@ function drawStageNode(ctx, node, p, compact, fullStage, sec, midline, width, he
   const tone = node.state === 'error' ? PAL.red : node.state === 'active' ? PAL.amber
     : node.state === 'done' ? PAL.green : PAL.cyan;
   if (marked) strokeCircle(ctx, p.sx, p.sy, r + 3 + Math.sin(sec * 2.2) * 1.1, tone, 0.26);
-  drawDot(ctx, p.sx, p.sy, 1.6, marked ? PAL.white : tone, marked ? 0.92 : 0.62);
+  drawDot(ctx, p.sx, p.sy, 1.85, marked ? PAL.white : tone, marked ? 1 : 0.78);
   ctx.font = `${compact ? 8.5 : 9}px "JetBrains Mono", ui-monospace, monospace`;
   ctx.textAlign = 'center'; ctx.textBaseline = p.sy > midline ? 'bottom' : 'top';
   ctx.fillStyle = rgba(node.state === 'error' ? PAL.amber : marked ? PAL.white : PAL.cyan,
-    marked ? 0.92 : (node.state === 'done' ? 0.68 : 0.55));
+    marked ? 1 : 0.78);
   const fontPx = compact ? 8.5 : 9;
   const labelWidth = ctx.measureText?.(node.label)?.width || node.label.length * fontPx * 0.62;
   const labelX = clamp(p.sx, 8 + labelWidth * 0.5, width - 8 - labelWidth * 0.5);
@@ -286,16 +286,16 @@ function drawStageNode(ctx, node, p, compact, fullStage, sec, midline, width, he
 }
 
 function drawBrainCore(ctx, p, compact, width, height) {
-  fillCircle(ctx, p.sx, p.sy, 1.1, PAL.redHi, 0.42);
-  drawDot(ctx, p.sx, p.sy, 1.1, PAL.white, 0.96);
+  fillCircle(ctx, p.sx, p.sy, 1.6, PAL.redHi, 0.65);
+  drawDot(ctx, p.sx, p.sy, 1.3, PAL.white, 1);
   for (let i = 0; i < 4; i += 1) {
     const a = i * Math.PI / 2;
-    strokeSegment(ctx, p.sx + Math.cos(a) * 5, p.sy + Math.sin(a) * 5,
-      p.sx + Math.cos(a) * 8, p.sy + Math.sin(a) * 8, PAL.redHi, 0.35, 0.5);
+    drawDot(ctx, p.sx + Math.cos(a) * 6.5, p.sy + Math.sin(a) * 6.5,
+      0.85, PAL.redHi, 0.48);
   }
   ctx.font = `${compact ? 8.5 : 9}px "JetBrains Mono", ui-monospace, monospace`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-  ctx.fillStyle = rgba(PAL.redHi, 0.82);
+  ctx.fillStyle = rgba(PAL.redHi, 0.94);
   const labelWidth = ctx.measureText?.('550W BRAIN')?.width || 61;
   ctx.fillText('550W BRAIN', clamp(p.sx, 8 + labelWidth * 0.5, width - 8 - labelWidth * 0.5),
     clamp(p.sy + p.scale * 0.29 + 11, 13, height - 12));
@@ -307,7 +307,7 @@ function drawHitStream(ctx, p, core, tone, sec, orbIdx) {
     const fraction = (travel + i * 0.095) % 1;
     drawDot(ctx, p.sx + (core.sx - p.sx) * fraction,
       p.sy + (core.sy - p.sy) * fraction, 0.55 + 0.35 * (1 - i / 8), tone,
-      0.24 * (1 - i / 8) * (0.45 + 0.55 * fraction));
+      0.44 * (1 - i / 8) * (0.45 + 0.55 * fraction));
   }
 }
 
@@ -320,7 +320,7 @@ function addEntry(drawList, kind, z = 0) {
   return entry;
 }
 
-function addSphereParticles(drawList, camera, world, points, radius, spin, tone, alpha, isBrain) {
+function addSphereParticles(drawList, camera, world, points, radius, spin, tone, isBrain) {
   const co = Math.cos(spin), si = Math.sin(spin);
   const location = { x: 0, y: 0, z: 0 };
   points.forEach((unit, idx) => {
@@ -332,10 +332,10 @@ function addSphereParticles(drawList, camera, world, points, radius, spin, tone,
     projectRenderPoint(location, camera, entry);
     const color = isBrain ? (idx % 9 === 0 ? PAL.white : idx % 3 === 0 ? PAL.redHi : PAL.red)
       : (idx % 5 === 0 ? PAL.white : tone);
-    const size = isBrain ? 1.1 + (idx % 5) * 0.25 : 0.9 + (idx % 4) * 0.18;
+    const size = isBrain ? 1.3 + (idx % 5) * 0.275 : 1.05 + (idx % 4) * (0.8 / 3);
     entry.x = entry.sx; entry.y = entry.sy;
     entry.size = size; entry.tone = color;
-    entry.alpha = alpha * (0.46 + entry.depthNorm * 0.54);
+    entry.alpha = isBrain ? 0.78 + entry.depthNorm * 0.22 : 0.72 + entry.depthNorm * 0.26;
   });
 }
 
@@ -348,7 +348,7 @@ const STANDBY_ORBS = buildMemoryOrbs();
 export function renderInfinityBrain(ctx, width, height, opts = {}) {
   const w = Math.max(1, finite(width, 640)), h = Math.max(1, finite(height, 224));
   if (!ctx) return { hitTargets: [] };
-  const compact = Boolean(opts.compact), fullStage = Boolean(opts.fullStage);
+  const compact = Boolean(opts.compact), fullStage = Boolean(opts.fullStage), ambient = Boolean(opts.ambient);
   const sec = opts.reducedMotion ? 0.42 : finite(opts.timeSec, 0);
   const baseScale = Math.min(w * (compact ? 0.20 : fullStage ? 0.19 : 0.195),
     h * (compact ? 0.495 : fullStage ? 0.42 : 0.528), Math.max(1, h - 16) / (fullStage ? 1.3 : 1.75));
@@ -368,6 +368,7 @@ export function renderInfinityBrain(ctx, width, height, opts = {}) {
       ctx.fillRect(x, y, 1, 1);
     }
   }
+  ctx.globalAlpha = ambient ? 0.88 : 1;
   const core = projectRenderPoint({ x: 0, y: 0, z: 0 }, camera, {});
   const particles = Array.isArray(opts.particles) ? opts.particles
     : DEFAULT_PARTICLES[compact ? 'compact' : fullStage ? 'fullStage' : 'desktop'];
@@ -381,9 +382,10 @@ export function renderInfinityBrain(ctx, width, height, opts = {}) {
     projectRenderPoint(ribbonWorld, camera, entry);
     const tone = particle.tone || PAL.cyan;
     entry.x = entry.sx; entry.y = entry.sy;
-    entry.size = clamp(finite(particle.size, 1) * (0.8 + entry.depthNorm * 0.4), 0.6, 1.9);
-    entry.alpha = finite(particle.alpha, 0.65) * (0.36 + entry.depthNorm * 0.64)
-      * (1 - 0.55 * Math.abs(v));
+    entry.size = clamp(finite(particle.size, 1) * (0.8 + entry.depthNorm * 0.4), 0.85, 2.25);
+    const baseAlpha = clamp(finite(particle.alpha, 0.70), 0.42, 0.98);
+    entry.alpha = clamp(0.42 + (baseAlpha - 0.42) * (0.70 + entry.depthNorm * 0.30)
+      * (1 - 0.20 * Math.abs(v)), 0.42, 0.98);
     entry.tone = tone;
   });
   const orbs = Array.isArray(opts.memoryOrbs) ? opts.memoryOrbs : STANDBY_ORBS;
@@ -412,23 +414,24 @@ export function renderInfinityBrain(ctx, width, height, opts = {}) {
     hitTargets.push({ id: node.id, kind: node.id === 'brain' ? 'brain' : 'node',
       label: node.label, detail: node.detail, sx: p.sx, sy: p.sy, r, hit: node.state === 'active' });
     if (node.id === 'brain') {
-      addSphereParticles(drawList, camera, node, BRAIN_SPHERE, 0.29, sec * 0.45,
-        PAL.red, 0.96, true);
+      addSphereParticles(drawList, camera, node, BRAIN_SPHERE, 0.29, sec * 0.45, PAL.red, true);
       addEntry(drawList, 3, p.z + 0.002).p = p;
     } else {
       const tone = node.state === 'error' ? PAL.red : node.state === 'active' ? PAL.amber
         : node.state === 'done' ? PAL.green : PAL.cyan;
       addSphereParticles(drawList, camera, node, MAJOR_SPHERE, marked ? 0.14 : 0.10,
-        sec * 0.6 + node.idx * 0.38, tone, marked ? 0.94 : node.state === 'done' ? 0.70 : 0.55, false);
+        sec * 0.6 + node.idx * 0.38, tone, false);
       const knot = addEntry(drawList, 2, p.z + 0.001);
       knot.node = node; knot.p = p;
     }
   });
-  const inReplay = Number.isFinite(Number(opts.replayProgress)) && Number(opts.replayProgress) < 1;
-  const baseU = (inReplay ? Number(opts.replayProgress) * 1.45 : sec * 0.34) * TAU;
-  for (let i = 0; i < 3; i += 1) {
-    const u = baseU + i * TAU / 3;
-    const tone = opts.isError && i === 0 ? PAL.red : i === 1 ? PAL.amber : PAL.cyan;
+  const inReplay = !ambient && Number.isFinite(Number(opts.replayProgress)) && Number(opts.replayProgress) < 1;
+  const baseU = (inReplay ? Number(opts.replayProgress) * 1.45 : sec * (ambient ? 0.18 : 0.34)) * TAU;
+  const cometCount = ambient ? 2 : 3;
+  for (let i = 0; i < cometCount; i += 1) {
+    const u = baseU + i * TAU / cometCount;
+    const tone = ambient ? (i === 0 ? PAL.cyan : PAL.green)
+      : opts.isError && i === 0 ? PAL.red : i === 1 ? PAL.amber : PAL.cyan;
     for (let trail = 9; trail >= 0; trail -= 1) {
       samplePointInto(u - trail * 0.027, 0, DEFAULT_SHAPE.a, DEFAULT_SHAPE.b,
         DEFAULT_SHAPE.cDepth, DEFAULT_SHAPE.ribbonW, ribbonWorld);
@@ -453,9 +456,9 @@ export function renderInfinityBrain(ctx, width, height, opts = {}) {
     const tone = hovered.kind === 'brain' || hovered.kind === 'blocked' ? PAL.red : PAL.white;
     strokeCircle(ctx, hovered.sx, hovered.sy, hovered.r + 4, tone, 0.84);
     for (let i = 0; i < 4; i += 1) {
-      const a = (i + 0.5) * Math.PI / 2, r0 = hovered.r + 7, r1 = r0 + 5;
-      strokeSegment(ctx, hovered.sx + Math.cos(a) * r0, hovered.sy + Math.sin(a) * r0,
-        hovered.sx + Math.cos(a) * r1, hovered.sy + Math.sin(a) * r1, tone, 0.9);
+      const a = (i + 0.5) * Math.PI / 2, r = hovered.r + 9;
+      drawDot(ctx, hovered.sx + Math.cos(a) * r, hovered.sy + Math.sin(a) * r,
+        1, tone, 0.9);
     }
   }
   if (opts.headerLeft || opts.headerRight) {
