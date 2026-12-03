@@ -330,6 +330,8 @@ BG_JOB_TOOL = schema(
                  "description": "web_research=后台多轮联网深度调研并入库 SAG；folder_digest=扫描本地目录文档分块入库 SAG。"},
         "title": {"type": "string", "description": "任务标题（4-60字）。"},
         "topic_or_path": {"type": "string", "description": "web_research 填调研主题；folder_digest 填本地绝对目录或文件路径。"},
+        "engine": {"type": "string", "enum": ["moss", "hermes", "auto"],
+                   "description": "默认 moss 后台执行。hermes 委派给已配置的 Hermes 并等待结果；auto 在 Hermes 不可用时改用 MOSS。"},
     },
     ["kind", "title", "topic_or_path"],
 )

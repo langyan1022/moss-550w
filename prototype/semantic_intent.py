@@ -360,7 +360,7 @@ def detect_semantic_action_claim(
                     continue
                 support = max(described, min(completed, requested))
                 evidence = support
-                if evidence < (0.44 if score.neural else 0.10):
+                if evidence < (0.52 if score.neural else 0.10):
                     continue
             ranked.append((0.60 * support + 0.40 * requested, tool, evidence))
         if not ranked:

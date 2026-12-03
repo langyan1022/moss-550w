@@ -1,4 +1,4 @@
-"""CS-owner HTTP routes for SAG knowledge sources and Hermes interop."""
+"""CS-owner HTTP routes for SAG knowledge sources and Hermes."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from functools import wraps
 
 from aiohttp import web
 
+import hermes_bridge
 from hermes_interop import memory_mirror_status, sync_memory_markdown_mirror, sync_skills_mirror
 from sag_sources import (
     add_knowledge_folder,
@@ -117,6 +118,64 @@ def install_brain_sag_source_routes(app, moss, *, json_resp, err_resp, read_dict
             return err_resp("无法同步 Hermes 镜像。", 500)
         return json_resp(summary)
 
+    @_owner_only
+    async def bridge_status(request, owner):
+        with moss._db_lock:
+            config = hermes_bridge.get_config(moss.db, db_lock=moss._db_lock)
+            proposals = hermes_bridge.list_skill_proposals(moss.db, owner, db_lock=moss._db_lock, status="pending")
+        return json_resp({**hermes_bridge.public_config(config), "pending_proposals": proposals})
+
+    @_owner_only
+    async def bridge_config(request, owner):
+        body = await read_dict(request)
+        return json_resp(await hermes_bridge.save_config(moss.db, body, db_lock=moss._db_lock))
+
+    @_owner_only
+    async def bridge_probe(request, owner):
+        config = hermes_bridge.get_config(moss.db, db_lock=moss._db_lock)
+        return json_resp(await hermes_bridge.probe_hermes_health(config))
+
+    @_owner_only
+    async def bridge_delegate(request, owner):
+        body = await read_dict(request)
+        prompt = body.get("prompt")
+        context_summary = body.get("context_summary", "")
+        skill_hint = body.get("skill_hint", "")
+        ingest_sag = body.get("ingest_sag")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("需要非空的 prompt 字符串。")
+        if not isinstance(context_summary, str) or not isinstance(skill_hint, str):
+            raise ValueError("context_summary 和 skill_hint 必须为字符串。")
+        if ingest_sag is not None and not isinstance(ingest_sag, bool):
+            raise ValueError("ingest_sag 必须为布尔值。")
+        return json_resp(await moss.jobs.delegate_hermes(
+            prompt, context_summary=context_summary, skill_hint=skill_hint, ingest_sag=ingest_sag,
+            owner_code=owner, data_dir=moss.drafts.parent,
+        ))
+
+    @_owner_only
+    async def bridge_approve(request, owner):
+        try:
+            result = await asyncio.to_thread(
+                hermes_bridge.approve_skill_proposal, moss.db, int(request.match_info["proposal_id"]),
+                moss.jobs, moss.drafts.parent, owner, db_lock=moss._db_lock,
+            )
+        except KeyError:
+            return err_resp("未找到技能提案。", 404)
+        except (OSError, RuntimeError):
+            return err_resp("无法批准技能提案。", 500)
+        return json_resp(result)
+
+    @_owner_only
+    async def bridge_reject(request, owner):
+        try:
+            result = hermes_bridge.reject_skill_proposal(
+                moss.db, int(request.match_info["proposal_id"]), owner, db_lock=moss._db_lock,
+            )
+        except KeyError:
+            return err_resp("未找到技能提案。", 404)
+        return json_resp(result)
+
     app.add_routes([
         web.get("/api/brain/sag/sources", sag_sources),
         web.post("/api/brain/sag/folders", sag_folder_add),
@@ -127,4 +186,10 @@ def install_brain_sag_source_routes(app, moss, *, json_resp, err_resp, read_dict
         web.post("/api/brain/sag/reindex", sag_reindex),
         web.get("/api/brain/hermes-interop", hermes_status),
         web.post("/api/brain/hermes-interop/sync", hermes_sync),
+        web.get("/api/brain/hermes-bridge", bridge_status),
+        web.post("/api/brain/hermes-bridge/config", bridge_config),
+        web.post("/api/brain/hermes-bridge/probe", bridge_probe),
+        web.post("/api/brain/hermes-bridge/delegate", bridge_delegate),
+        web.post(r"/api/brain/hermes-bridge/proposals/{proposal_id:[0-9]{1,18}}/approve", bridge_approve),
+        web.post(r"/api/brain/hermes-bridge/proposals/{proposal_id:[0-9]{1,18}}/reject", bridge_reject),
     ])

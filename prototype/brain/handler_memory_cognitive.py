@@ -368,16 +368,32 @@ async def _h_submit_background_job(ctx: BrainTurnContext, args: dict) -> ToolRes
         return ToolResult.denied("当前为非管理员授权身份，不能提交后台任务。")
     moss = ctx.moss
     kind = str(args.get("kind") or "web_research")
+    engine = str(args.get("engine", "moss"))
     title = str(args.get("title") or ctx.text[:40]).strip()
     target = str(args.get("topic_or_path") or "").strip()
     params = {"topic": target or title} if kind == "web_research" else {"path": target}
     avail_cloud = moss.model_id != "local" and moss.model_available(moss.model_id)
-    job = moss.jobs.submit_job(
-        kind=kind, title=title, params=params,
-        search_fn=run_web_search if kind == "web_research" else None,
-        llm_client=moss.model_client() if avail_cloud else None,
-        llm_model=moss.model_name if avail_cloud else "",
-    )
+    try:
+        result = await moss.jobs.submit_with_engine(
+            kind=kind, title=title, params=params, engine=engine, owner_code=ctx.turn_owner,
+            data_dir=moss.drafts.parent,
+            search_fn=run_web_search if kind == "web_research" else None,
+            llm_client=moss.model_client() if avail_cloud and engine != "hermes" else None,
+            llm_model=moss.model_name if avail_cloud else "",
+        )
+    except ValueError as exc:
+        return ToolResult.invalid(str(exc))
+    if not result["ok"]:
+        return ToolResult.soft_error(f"Hermes 委派未完成（{result['status']}）。{result.get('error') or ''}", target="hermes")
+    if result["status"] != "queued":
+        summary = result.get("summary") or "Hermes 委派已完成。"
+        details = [summary if len(summary) <= 4000 else summary[:4000] + "…（摘要已截断）"]
+        if result.get("proposals"):
+            details.append("技能提案已记录，请查看 Hermes 桥接状态。")
+        if result.get("sag_error"):
+            details.append(result["sag_error"])
+        return ToolResult.success("\n".join(details), target=str(result.get("sag_event_id") or "hermes"))
+    job = result["job"]
     return ToolResult.success(f"已提交后台异步任务 J#{job['id']}《{job['title']}》（类型：{kind}），执行进度将实时刷新到小屏，完成后自动写入 SAG 知识库并推送提示。", target=str(job["id"]))
 
 

@@ -224,7 +224,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/hardware/moss/stream", "/api/runtime-log/source",
         "/api/online-music/browse", "/api/mcp/servers", "/api/mcp/elicitations", "/api/mcp/progress",
         "/api/desktop/uia", "/api/desktop/som", "/api/brain/sag/sources",
-        "/api/brain/hermes-interop",
+        "/api/brain/hermes-interop", "/api/brain/hermes-bridge",
     })
     ADMIN_WRITE_PATHS = frozenset({
         "/api/select-model", "/api/console-settings/providers", "/api/console-settings/library",
@@ -244,7 +244,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     })
     ADMIN_WRITE_PREFIXES = (
         "/api/watchers/", "/api/rsi/lessons/", "/api/skills/", "/api/auth/users/",
-        "/api/brain/sag/",
+        "/api/brain/sag/", "/api/brain/hermes-bridge/",
         "/api/soul/profile/", "/api/soul/beliefs/", "/api/routines/", "/api/proactive/alerts/",
         "/api/notes/", "/api/mcp/servers/", "/api/mcp/elicitations/", "/api/proactive/digest/", "/api/proactive/bandit/",
     )
@@ -315,6 +315,8 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         }.get(request.path, "application/json")
         empty_brain_action = not request.can_read_body and (
             request.path in {"/api/brain/sag/folders/sync-all", "/api/brain/sag/reindex", "/api/brain/hermes-interop/sync"}
+            or request.path == "/api/brain/hermes-bridge/probe"
+            or (request.path.startswith("/api/brain/hermes-bridge/proposals/") and request.path.endswith(("/approve", "/reject")))
             or (request.path.startswith("/api/brain/sag/folders/") and request.path.endswith("/sync"))
         )
         if request.method == "POST" and request.content_type != expected_type and not empty_brain_action:

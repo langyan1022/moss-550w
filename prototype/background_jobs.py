@@ -24,6 +24,7 @@ import threading
 from time import time
 
 from cognitive_utils import is_sensitive_fs_path
+import hermes_bridge
 from model_catalog import before_model_request
 from sag_knowledge import SAGKnowledgeBase
 
@@ -52,6 +53,7 @@ class BackgroundJobManager:
         self._tasks: dict[int, asyncio.Task] = {}
         self._watcher_offsets: dict[int, int] = {}
         self._init_schema()
+        hermes_bridge.init_schema(self.db, db_lock=self._db_lock)
         self.reconcile_stalled_jobs()
         self._seed_default_skills()
 
@@ -170,6 +172,55 @@ class BackgroundJobManager:
     def get_job(self, job_id: int) -> dict | None:
         rows = self.list_jobs(limit=50)
         return next((j for j in rows if j["id"] == job_id), None)
+
+    async def delegate_hermes(
+        self, prompt: str, *, owner_code: str, data_dir: Path,
+        context_summary: str = "", skill_hint: str = "", ingest_sag: bool | None = None,
+    ) -> dict:
+        """Run a Hermes request with the current configuration and record its summary."""
+        config = hermes_bridge.get_config(self.db, db_lock=self._db_lock)
+        result = await hermes_bridge.delegate_to_hermes(
+            prompt, config=config, context_summary=context_summary, skill_hint=skill_hint,
+            owner_code=owner_code, data_dir=data_dir, db=self.db, db_lock=self._db_lock,
+            background_jobs=self,
+        )
+        should_ingest = config["auto_ingest_sag"] if ingest_sag is None else ingest_sag
+        result["sag_event_id"] = None
+        if result["ok"] and should_ingest and result.get("summary"):
+            try:
+                event = await asyncio.to_thread(
+                    self.sag.upsert_event, content=result["summary"], title="Hermes 委派摘要",
+                    source="hermes_bridge", owner_code=owner_code,
+                )
+                result["sag_event_id"] = event["id"]
+            except (OSError, sqlite3.Error, ValueError):
+                result["sag_error"] = "Hermes 委派成功，SAG 摘要写入失败。"
+        return result
+
+    async def submit_with_engine(
+        self, *, kind: str, title: str, params: dict, engine: str = "moss",
+        owner_code: str = "MOSS", data_dir: Path | None = None, **native_options,
+    ) -> dict:
+        if engine not in {"moss", "hermes", "auto"}:
+            raise ValueError("后台任务引擎仅支持 moss、hermes 或 auto。")
+        if kind not in {"web_research", "folder_digest"}:
+            raise ValueError("后台任务类型仅支持 web_research 或 folder_digest。")
+        if engine != "moss":
+            if data_dir is None:
+                raise ValueError("Hermes 委派需要运行数据目录。")
+            target = str(params.get("path") if kind == "folder_digest" else params.get("topic") or title)
+            if kind == "folder_digest" and (
+                not params.get("path") or is_sensitive_fs_path(Path(target).expanduser().resolve(), block_token_substr=True)
+            ):
+                raise ValueError("需要非敏感的文档目录或文件路径。")
+            result = await self.delegate_hermes(
+                target, context_summary=f"{kind}: {title}", owner_code=owner_code, data_dir=data_dir,
+            )
+            if engine == "hermes" or result["status"] not in {"unconfigured", "unreachable"}:
+                return result
+        return {"ok": True, "status": "queued", "job": self.submit_job(
+            kind=kind, title=title, params=params, **native_options,
+        )}
 
     def submit_job(
         self,

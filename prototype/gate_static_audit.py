@@ -36,6 +36,7 @@ LEAF_NO_BRAIN_MODULES = (
     "tool_result.py",
     "sag_sources.py",
     "hermes_interop.py",
+    "hermes_bridge.py",
     "rsi_engine.py",
     "rsi_signals.py",
     "online_music.py",
