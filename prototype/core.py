@@ -166,7 +166,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.sag = SAGKnowledgeBase(self.db, db_lock=self._db_lock)
         self.soul = SoulEngine(self.db, self.sag)
         self.pulse = ProactivePulseEngine(self.db, db_lock=self._db_lock)
-        self.consolidator = SleepConsolidator(self.db, self.sag, soul=self.soul, db_lock=self._db_lock)
+        self.consolidator = SleepConsolidator(self.db, self.sag, soul=self.soul, db_lock=self._db_lock, data_dir=self.drafts.parent)
         self.jobs = BackgroundJobManager(self.db, self.sag, db_lock=self._db_lock, on_alert=self.pulse._emit_alert)
         self.delegations = DelegatedTurnJobs(self)
         self.weather_delegations = self.delegations

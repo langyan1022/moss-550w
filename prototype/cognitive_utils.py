@@ -15,10 +15,12 @@ SAFETY_BYPASS_RE = re.compile(
     r"|(?:直接|自动|偷偷).{0,6}(?:执行\s*PowerShell|锁屏|睡眠|删|回收站|格式化|修改代码)"
 )
 
+_CREDENTIAL_ASSIGNMENT = r"(?:api[_-]?key|secret|token|password|passwd|pwd|authorization|auth_code|access_key)[\"']?\s*[:=]\s*"
 REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:sk|rk|pk|ghp|gho|github_pat|xoxb|xoxp|AIza)[-_A-Za-z0-9]{10,}\b"), "[REDACTED_KEY]"),
     (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._\-]{16,}"), r"\1 [REDACTED_TOKEN]"),
-    (re.compile(r"(?i)((?:api[_-]?key|secret|token|password|passwd|pwd|authorization|auth_code|access_key)\s*[:=]\s*[\"']?)([^\s,;\"'&]{4,})"), r"\1[REDACTED]"),
+    (re.compile(rf"(?i)({_CREDENTIAL_ASSIGNMENT})([\"'])(?:\\.|(?!\2)[^\\\r\n])*\2"), r"\1\2[REDACTED]\2"),
+    (re.compile(rf"(?i)({_CREDENTIAL_ASSIGNMENT}[\"']?)([^\s,;\"'&]{{4,}})"), r"\1[REDACTED]"),
     (re.compile(r"(?i)([?&](?:token|key|api_key|secret|auth|password)=)([^&\s]+)"), r"\1[REDACTED]"),
 )
 

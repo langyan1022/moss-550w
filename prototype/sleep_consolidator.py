@@ -19,13 +19,16 @@ import asyncio
 from collections import Counter
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import re
 import sqlite3
 import threading
 
 from cognitive_utils import delete_sag_events, normalize_owner_code
+from hermes_interop import sync_memory_markdown_mirror
 from memory_store import memories as read_active_memories
 from sag_knowledge import SAGKnowledgeBase, extract_entities
+from soul_distiller import render_markdown_bundle
 
 
 DATE_TOKEN_RE = re.compile(
@@ -41,11 +44,13 @@ def _now_iso() -> str:
 class SleepConsolidator:
     """Offline / idle cognitive consolidation for MOSS (SAG sync + World Model + Conflict Audit)."""
 
-    def __init__(self, db: sqlite3.Connection, sag: SAGKnowledgeBase, soul=None, on_log=None, *, db_lock: threading.RLock | None = None):
+    def __init__(self, db: sqlite3.Connection, sag: SAGKnowledgeBase, soul=None, on_log=None, *,
+                 db_lock: threading.RLock | None = None, data_dir: Path | None = None):
         self.db = db
         self.sag = sag
         self.soul = soul
         self._db_lock = db_lock or getattr(sag, "_lock", None) or threading.RLock()
+        self.data_dir = Path(data_dir) if data_dir is not None else None
         self.on_log = on_log
         self._async_lock = asyncio.Lock()
         self._init_schema()
@@ -77,6 +82,30 @@ class SleepConsolidator:
                 self.on_log(text, source="DREAM", level=level)
             except Exception:
                 pass
+
+    def _database_path(self) -> Path | None:
+        with self._db_lock:
+            for _, name, filename in self.db.execute("PRAGMA database_list"):
+                if name == "main" and filename:
+                    return Path(filename)
+        return None
+
+    def _sync_memory_mirror(self, owner: str) -> None:
+        try:
+            data_dir = self.data_dir
+            if data_dir is None:
+                db_path = self._database_path()
+                if db_path is None:
+                    return
+                data_dir = db_path.parent
+            if self.soul is not None:
+                bundle = self.soul.export_markdown_bundle(owner_code=owner)
+            else:
+                memories = read_active_memories(self.db, owner_code=owner)
+                bundle = render_markdown_bundle([], [], memories)
+            sync_memory_markdown_mirror(data_dir, bundle, owner_code=owner)
+        except Exception as exc:
+            self._log(f"Hermes memory mirror unavailable ({type(exc).__name__})", level="warn")
 
     def run_consolidation(self, *, trigger: str = "manual", owner_code: str = "MOSS") -> dict:
         """Synchronize notes/memories/RSI into SAG, rebuild Personal World Model, and detect conflicts."""
@@ -248,6 +277,7 @@ class SleepConsolidator:
             )
             gen_id = cur.lastrowid
 
+        self._sync_memory_mirror(owner)
         self._log(
             f"Gen #{gen_id} done: +{synced_notes}n +{synced_memories}m +{synced_lessons}r conflicts={len(conflicts)}",
             level="warn" if conflicts else "ok",
@@ -508,14 +538,10 @@ class SleepConsolidator:
     async def run_consolidation_async(self, *, trigger: str = "manual", owner_code: str = "MOSS") -> dict:
         """Run sleep consolidation off the event loop with an isolated WAL connection for file-backed DBs."""
         async with self._async_lock:
-            db_path = ""
             try:
-                for _, name, filename in self.db.execute("PRAGMA database_list").fetchall():
-                    if name == "main" and filename:
-                        db_path = str(filename)
-                        break
+                db_path = self._database_path()
             except sqlite3.Error:
-                db_path = ""
+                db_path = None
             if not db_path:
                 await asyncio.sleep(0)
                 return self.run_consolidation(trigger=trigger, owner_code=owner_code)
@@ -531,7 +557,7 @@ class SleepConsolidator:
                     if self.soul is not None:
                         from soul_memory import SoulEngine
                         wsoul = SoulEngine(wdb, wsag, on_log=getattr(self.soul, "on_log", self.on_log))
-                    worker = SleepConsolidator(wdb, wsag, soul=wsoul, on_log=self.on_log)
+                    worker = SleepConsolidator(wdb, wsag, soul=wsoul, on_log=self.on_log, data_dir=self.data_dir)
                     return worker.run_consolidation(trigger=trigger, owner_code=owner_code)
                 finally:
                     wdb.close()

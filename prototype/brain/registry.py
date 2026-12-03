@@ -160,7 +160,7 @@ MANAGE_NOTE = schema(
 )
 SAVE_MEMORY_TOOL = schema(
     "save_user_memory",
-    "把用户自然提及的长期个人事实、口味忌口、过敏、工作城市、技术栈或个人数据持久化写入长期记忆库；当用户搬家、换工作、改偏好等覆盖旧事实时，同时传 replace_keyword 自动淘汰旧条目。",
+    "记住用户要求保存或自然提及的长期个人事实，包括口味忌口、过敏、工作城市、技术栈和持久偏好。用户更新旧事实时可提供 replace_keyword 清理旧条目。",
     {
         "fact": {"type": "string", "description": "简洁完整的一条个人长期事实，例如「用户现在居住在杭州」（4-160字）。"},
         "replace_keyword": {"type": "string", "description": "选填：若该事实取代旧记忆（如从深圳搬到杭州），填旧记忆中的关键词（如「深圳」）以自动清理旧条目。"},
@@ -175,8 +175,8 @@ SEARCH_MEMORY_TOOL = schema(
 )
 FORGET_MEMORY_TOOL = schema(
     "forget_user_memory",
-    "当用户要求忘掉、删除或作废某条长期记忆或旧个人偏好（如「忘掉我不吃香菜那条」「删掉旧住址」）时调用，按关键词彻底移除并同步清理知识库。",
-    {"keyword": {"type": "string", "description": "要遗忘的旧记忆关键词（如「香菜」「深圳」）。"}},
+    "响应用户明确的遗忘、删除或作废指令，按关键词移除相应的长期个人记忆并同步清理知识库。",
+    {"keyword": {"type": "string", "description": "用于匹配待删除记忆条目的关键词。"}},
     ["keyword"],
 )
 CREATE_TIMER = schema(
@@ -479,7 +479,10 @@ UI_ACTION_TOOL = schema(
     },
     ["action"],
 )
-CAPABILITIES = schema("list_capabilities", "查看当前 MOSS 已经接通的能力和入口。")
+CAPABILITIES = schema(
+    "list_capabilities",
+    "查询 MOSS 已接通的能力和入口，查看实时自感知诊断，包括正在运行的主脑模型、可用的备选模型、记忆后端和系统健康状态。",
+)
 DISCOVER_TOOLS = schema(
     "discover_tools",
     "按需求关键词检索当前可用工具，并在本轮立即解锁匹配的能力；找不到所需工具时先调用。",

@@ -109,12 +109,13 @@ def _rank(clean: str) -> _Ranking:
     assert index is not None and query is not None
     summaries, full = index
     lexical = _bm25(clean)
-    scaled_lexical = lexical / (lexical + 3.0)
     if neural:
+        scaled_lexical = lexical / (lexical + 5.5)
         semantic = 0.70 * (summaries @ query) + 0.30 * (full @ query)
-        scores = semantic + 0.22 * scaled_lexical
-        floor, disclosure = 0.51, 0.59
+        scores = semantic + 0.29 * scaled_lexical
+        floor, disclosure = 0.50, 0.55
     else:
+        scaled_lexical = lexical / (lexical + 3.0)
         # Restrict the influence of hash collisions unless lexical evidence agrees.
         semantic = 0.65 * (summaries @ query) + 0.35 * (full @ query)
         agreement = np.maximum(0.0, semantic) * lexical / (lexical + 1.0)
@@ -125,11 +126,19 @@ def _rank(clean: str) -> _Ranking:
         key=lambda row: (-row[0], row[1]),
     ))
     best = next((idx for _, idx in rows if ALL_TOOL_SPECS[idx].name != "discover_tools"), None)
-    should_disclose = best is not None and scores[best] >= disclosure
+    should_disclose = best is not None and scores[best] >= (0.52 if neural else disclosure)
+    if best is not None and not neural and not should_disclose and scores[best] >= 0.23:
+        # The hash fallback benefits from agreement between related tool descriptions.
+        domain = ALL_TOOL_SPECS[best].domain
+        should_disclose = any(
+            idx != best and score >= scores[best] * 0.75 and ALL_TOOL_SPECS[idx].domain == domain
+            for score, idx in rows
+        )
     if should_disclose and neural:
-        # Reject conversational matches. Let lexical evidence settle close semantic scores.
+        # Reject conversational matches: moderate scores need a clear margin above banter.
         conversational = (_conversation_index() @ query).max(initial=0.0)
-        should_disclose = semantic[best] + 0.02 >= conversational
+        margin = 0.0 if scores[best] >= disclosure else 0.04
+        should_disclose = scores[best] >= conversational + margin
     return _Ranking(rows, bool(should_disclose))
 
 
@@ -150,6 +159,7 @@ def search_tool_specs(
     exclude_names: set[str] | frozenset[str] = frozenset(),
     no_weather_lookup: bool = False,
     limit: int = 5,
+    relative_score: float = 0.0,
 ) -> list[ToolSpec]:
     """Rank permitted ToolSpecs by normalized embedding similarity plus BM25."""
     clean = _clean(query)
@@ -157,12 +167,16 @@ def search_tool_specs(
         return []
     excluded = set(exclude_names) | {"discover_tools"}
     if ignore_memory:
+        # The briefing handler already projects a public diagnostics-only response.
         excluded.update(spec.name for spec in ALL_TOOL_SPECS if spec.domain in {"memory", "notes", "sag", "dream"})
-        excluded.add("get_situational_briefing")
     if no_weather_lookup:
         excluded.add("get_weather")
     ranked = []
-    for _, idx in _rank(clean).rows:
+    rows = _rank(clean).rows
+    minimum = rows[0][0] * relative_score if rows else 0.0
+    for score, idx in rows:
+        if score < minimum:
+            break
         spec = ALL_TOOL_SPECS[idx]
         if (spec.name in excluded or not is_host_owner and spec.name in HOST_ONLY_TOOL_NAMES
                 or allowed_tools is not None and spec.name not in allowed_tools):

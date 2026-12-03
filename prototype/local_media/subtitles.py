@@ -174,3 +174,10 @@ def matching_videos(rel, by_name):
         if not dot or not TRACK_TAG.fullmatch(tag):
             return ()
     return by_name[stem]
+
+
+def subtitle_time(seconds):
+    minutes, ms = divmod(round(seconds * 1000), 60000)
+    hours, minutes = divmod(minutes, 60)
+    prefix = f"{hours:d}:" if hours else ""
+    return f"{prefix}{minutes:02d}:{ms//1000:02d}.{ms%1000:03d}"

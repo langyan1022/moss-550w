@@ -1,77 +1,41 @@
-"""Unified domain classification and dynamic tool assembly (derived from ToolSpec registry)."""
+"""Semantic tool selection and deterministic turn protocol handling."""
 from __future__ import annotations
 
+from collections import defaultdict
 import re
 
 from brain.prompts import is_emotion_vent, is_farewell
+from brain.registry import ALL_TOOL_SPECS, CLOUD_CORE_TOOLS, DISCOVER_TOOLS, TOOL_BY_NAME
 from brain.tool_discovery import has_discovery_alias, search_tool_specs
-from brain.registry import (
-    ALL_TOOL_SPECS,
-    BG_JOB_TOOL,
-    BILIBILI_VIDEO_TOOL,
-    BRIEFING_TOOL,
-    CALC_DATE_TOOL,
-    CALC_MATH_TOOL,
-    CANCEL_CALENDAR_TOOL,
-    CANCEL_TIMER,
-    CAPABILITIES,
-    CATALOG,
-    CLOCK,
-    CLOUD_CORE_TOOLS,
-    CONSOLIDATE_TOOL,
-    CREATE_CALENDAR_TOOL,
-    CREATE_ROUTINE_TOOL,
-    CREATE_TIMER,
-    DELETE_ROUTINE_TOOL,
-    DESKTOP_UIA_TOOL,
-    DEVICE_STATUS,
-    DISCOVER_TOOLS,
-    FETCH_WEB_TOOL,
-    FORGET_MEMORY_TOOL,
-    FUI_WIDGET_TOOL,
-    GET_NEWS_TOOL,
-    HA_CONTROL_TOOL,
-    HA_LIST_TOOL,
-    HA_MCP_CALL_TOOL,
-    HOST_ONLY_TOOL_NAMES,
-    HW_MOSS_TOOL,
-    INGEST_KNOWLEDGE,
-    LIST_DIR_TOOL,
-    LIST_ROUTINES_TOOL,
-    MANAGE_NOTE,
-    MCP_CALL_TOOL,
-    MUSIC_PREF_TOOL,
-    QUERY_CALENDAR,
-    READ_FILE_TOOL,
-    RECALL_POINTER_TOOL,
-    RECORD_LESSON,
-    REMINDERS,
-    RESCHEDULE_CALENDAR_TOOL,
-    RESCHEDULE_TIMER,
-    REVIEW_LESSONS,
-    RUN_SKILL_TOOL,
-    SAVE_MEMORY_TOOL,
-    SAVE_NOTE,
-    SAVE_SKILL_TOOL,
-    SEARCH_KNOWLEDGE,
-    SEARCH_MEMORY_TOOL,
-    SEARCH_NOTES,
-    SLEEP_TIMER_TOOL,
-    SONG,
-    TOOL_BY_NAME,
-    UI_ACTION_TOOL,
-    VOLUME,
-    WEATHER,
-    WEB_SEARCH,
-)
 from brain.weather_flow import WEATHER_TOPIC
+from brain.working_state import build_working_state, resolve_working_keepalive
 from media_chat import NEGATION
-from rsi_engine import CORRECTION_SIGNAL, EXPLICIT_TEACH_SIGNAL, SELF_ITERATE_QUERY, detect_correction_signal
+from rsi_engine import detect_correction_signal
+from sag_embedding import QUOTED_RE
 from weather_location import NO_LOOKUP, forecast_reference
 
+
+_LOCAL_ALWAYS = tuple(spec.name for spec in ALL_TOOL_SPECS if spec.local_always)
 _LOCAL_TOOL_ORDER_INDEX = {spec.name: i for i, spec in enumerate(ALL_TOOL_SPECS)}
+_PRIVATE_DOMAINS = frozenset({"memory", "notes", "sag", "dream"})
+# Once a domain is retrieved, its related operations let the model disambiguate
+# the action and use a read tool before changing an existing object.
+_RELATED_DOMAINS = frozenset({"calendar", "files", "iot", "memory", "notes", "rsi", "routines", "skills", "timers", "desktop_uia"})
+_LINKED_TOOLS = {
+    "get_news_headlines": ("fetch_web_page", "web_search"),
+    "fetch_web_page": ("web_search",),
+    "recall_turn_context": ("search_knowledge",),
+    "search_knowledge": ("search_user_memory",),
+}
+_DOMAIN_TOOLS = defaultdict(list)
+for _spec in ALL_TOOL_SPECS:
+    if _spec.domain in _RELATED_DOMAINS:
+        _DOMAIN_TOOLS[_spec.domain].append(_spec.name)
+
+_AUDIO_TOOLS = ("play_song", "manage_music_pref", "set_music_sleep_timer")
 
 
+# The legacy facade and media handler use this explicit-play predicate.
 SONG_TOOL_REQUEST = re.compile(
     r"(?:^(?:(?:算了|好吧|行吧|那就|那|先|再|顺便|我说|我是说|请问|请你?|麻烦你?|帮我|给我|现在)[\s，,、]*)*"
     r"(?:播放|点歌|播(?:放|一首|首|一下)?|放(?:一首|首|点|一下)?|(?:我想|我要|想|要)?听|(?:再|先)?来(?:一首|首|点)|"
@@ -82,238 +46,120 @@ SONG_TOOL_REQUEST = re.compile(
     r"\b(?:audius|navidrome|jamendo|radio\s*browser)\b",
     re.IGNORECASE,
 )
-AUDIO_FOLLOWUP_TOPIC = re.compile(
-    r"(?:有没有|有|换(?:个|一首|首)?|再换|来(?:点|一首|首)?|想听).{0,12}"
-    r"(?:中文|华语|国语|粤语|日语|英文|轻音乐|纯音乐|国风|女声|男声|民谣|摇滚|爵士|说唱|歌曲|歌|首)"
-    r"|(?:再换|换|下一)(?:一首|首)",
-    re.I,
-)
-MEDIA_CATALOG_TOPIC = re.compile(r"媒体库|多媒体库|曲库|歌库|歌单|歌手|有谁的歌|有什么歌|本地音乐|多少首歌")
-VIDEO_TOOL_TOPIC = re.compile(
-    r"视频|电影|片子|看片|开片|影片|纪录片|解说|动漫|番剧|短片|vlog|b站|哔哩哔哩|bilibili|(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])|"
-    r"(?:我想|我要|想|要|给我|帮我|来(?:点|个)?)看(?!一下|看|起来|上去|出来|清楚|明白|懂|见|到|着|病|书|天气|时间|日程|日历|便签|记忆|文件|目录|硬件|内存|CPU|GPU|新闻|简报|提醒|电量)[^\s，,。！？?]{1,16}",
-    re.I,
-)
-_BILI_EXPLICIT_RE = re.compile(r"b站|哔哩哔哩|bilibili|(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])", re.I)
-_VIDEO_RETRY_RE = re.compile(r"再试试|再试一次|重试|试试看?|放吧|开片|来一个|换一个|放一下|播吧|播一个|怎么没(?:有)?(?:播|放)|播放第", re.I)
-WEB_SEARCH_TOPIC = re.compile(
-    r"联网|在线(?:搜|查)|网上(?:搜|查)|搜(?:索|一下|一搜)|查(?:一下|一查).{0,18}(?:新闻|资讯|价格|金价|股价|汇率|比分|攻略|最新|资料|百科|官网)|"
-    r"最新(?:消息|新闻|动态|价格|版本|发布|进展)|今天.{0,10}(?:新闻|热搜|金价|股价|油价|大事)|"
-    r"国际金价|金价走势|黄金价格|多少钱|什么行情|市值|口碑|测评|热搜|头条|百度|必应|谷歌|wikipedia|维基",
-    re.I,
-)
-URL_TOPIC = re.compile(r"https?://|网址|链接|原文|正文|详细读|点开看", re.I)
-DATE_CALC_TOPIC = re.compile(
-    r"还有(?:多[少久]|几天)|隔了?几天|相距|相差几天|星期几|周几|礼拜几|哪一天|往后推|往前推|天[之后以]?后|倒计时.*天|几天后|几天前",
-    re.I,
-)
-WORLD_CLOCK_TOPIC = re.compile(
-    r"(?:纽约|伦敦|东京|悉尼|洛杉矶|旧金山|巴黎|柏林|新加坡|首尔|莫斯科|迪拜|多伦多|温哥华|芝加哥|UTC|GMT).{0,8}(?:几点|时间|时差)",
-    re.I,
-)
-MEMORY_TOPIC = re.compile(
-    r"记住|记得|记忆|忘掉|忘记|删掉.*记忆|别记了|我(?:平时|一般|通常|最)?(?:喜欢|偏爱|不吃|过敏|忌口|住在|坐标|定居|工作|从事|常用)|"
-    r"我的(?:工号|职位|城市|公司|习惯)|下周出差|吃什么|喝什么|点什么|穿什么|怎么选",
-    re.I,
-)
 DIET_CADENCE_ONLY_TOPIC = re.compile(r"^(?:今天|中午|晚上|明早)?(?:该|应该)?吃(?:点儿?)?(?:啥|什么)[？?呢]?$")
-NEWS_TOPIC = re.compile(r"新闻|热搜|头条|热点|要闻|资讯|大事|top\s*\d+", re.I)
-MATH_TOPIC = re.compile(r"计算|算一下|精确算|利息|年利率|复利|折扣|折后|汇率|均摊|分摊|总额|合计|百分比|保留.{0,3}位小数|[0-9]+\s*[*×/÷+\-]\s*[0-9]+")
-FILE_READ_TOPIC = re.compile(r"[A-Za-z]:\\|/\S+\.(?:md|txt|json|csv|tsv|log|py|js|ts|yaml|yml|docx|xlsx|pdf)|读(?:一下|取)?(?:这个|本地)?文件|看看.{0,18}目录|总结(?:一下)?(?:这个)?(?:文件|文档|报告)", re.I)
-NOTE_TOPIC = re.compile(r"便签|记(?:一下|下来|到便签|进便签|一条)|备忘|存起来|先存|帮我存|归档|恢复便签")
-_SAG_INGEST_PATTERN = (
-    r"入库|存入知识|录入知识|收进知识|剪藏.{0,16}(?:网页|链接)|(?:网页|链接).{0,16}剪藏|"
-    r"挂载.{0,24}(?:目录|文件夹)|同步.{0,12}(?:知识|资料库|文档库)"
-)
-SAG_INGEST_TOPIC = re.compile(_SAG_INGEST_PATTERN)
-SAG_TOPIC = re.compile(
-    _SAG_INGEST_PATTERN + r"|知识库|SAG|资料库|文档库|多跳|关联线索|项目资料|档案|笔记里|"
-    r"红线|分工|先前|之前说过|讨论过|预算|规范|结论|文档|会议|纪要|老[张王李陈杨赵]|"
-    r"turn:[a-f0-9]{4,}|查(?:一下|查)?(?:我(?:的)?)?(?:资料|知识|档案|记录|项目)"
-)
-BRIEFING_TOPIC = re.compile(r"态势简报|综合简报|每日简报|早间简报|早安简报|今日简报|晚间简报|值守简报|(?:汇报|播报)(?:一下|一份)?(?:今天|今日|目前)?(?:的)?(?:综合)?态势")
-DREAM_TOPIC = re.compile(r"夜间整理|做梦整理|深度整理|整理(?:我的)?(?:知识|记忆|世界模型)|个人世界模型|排查(?:知识)?冲突|知识冲突")
-BG_JOB_TOPIC = re.compile(r"后台(?:帮我|去|深度)?(?:调研|研究|查|搜|整理|索引|扫描)|深度调研|批量入库|挂后台|异步(?:任务|调研)")
-FUI_WIDGET_TOPIC = re.compile(r"计算器|对比表|表格组件|比较(?:一下)?.{0,20}(?:区别|差异|参数|性价比|优缺点)|生成.{0,12}(?:看板|组件|面板|界面|清单|表格|计算)|交互(?:组件|界面|计算)|房贷|提前还款|复利|checklist|清单", re.I)
-SKILL_TOPIC = re.compile(r"(?:封装|沉淀|保存|新建|创建|运行|执行).{0,10}(?:技能|快捷(?:指令|按钮)|skill|工作流|早报巡检)", re.I)
-ROUTINE_TOPIC = re.compile(r"每天|每日|每个月|每月|工作日|每周|每星期|每(?:个?)?礼拜|每隔|例行|早报|晚报|周期")
-TIMER_TOPIC = re.compile(r"提醒|闹钟|倒计时|(?<![\u4e00-\u9fff])(?:延后|推迟|提前|改期|取消)(?!.*(?:日程|日历|会议|排期|便签|备忘|例行|每周|每天))")
-MUSIC_PREF_TOPIC = re.compile(r"收藏|红心|喜欢这首|拉黑|别再放|睡眠定时|停歌")
-HA_TOPIC = re.compile(
-    r"home\s*assistant|智能家居|客厅.{0,8}(?:灯|空调|插座|窗帘)|书房.{0,8}(?:灯|台灯|空调|温度|湿度|热|冷|闷)|"
-    r"屋里.{0,8}(?:暗|亮|热|冷|闷)|(?:准备)?睡觉模式|"
-    r"(?:打开|关闭|关掉|开启|调暗|调亮|熄灭).{0,8}(?:灯|台灯|主灯|空调|风扇|窗帘|插座|开关|场景)|"
-    r"把.{0,12}(?:灯|空调|风扇|窗帘|插座|开关).{0,6}(?:打开|关掉|关闭|调)|家里(?:温度|湿度|设备|灯光)|空调调到|室内(?:温度|湿度)",
+
+URL_TOPIC = re.compile(r"https?://[^\s<>]+", re.I)
+_FILE_PATH = re.compile(
+    r"(?:\b[A-Z]:[\\/]|\\\\[\w.-]+\\|(?<![:/0-9A-Z])/(?=[^/\s]+(?:/|\.[A-Z][A-Z0-9]*\b)))[^\s，；。<>]+",
     re.I,
 )
-HW_MOSS_TOPIC = re.compile(r"实体\s*(?:moss|550w)|舵机|云台|点点头|摇摇头|红眼|镜头转向|抬头看|看我|机箱灯|实体小屏|专注中|勿扰模式|硬件协议", re.I)
-MCP_TOPIC = re.compile(r"\bmcp\b|扩展工具|插件工具|外部\s*mcp|调用.{0,10}mcp", re.I)
-DESKTOP_UI_TOPIC = re.compile(r"前景窗口|桌面控件|界面控件|窗口布局|无障碍树|uia|屏幕上有(?:什么|哪些)(?:按钮|控件|入口)|点(?:击|一下)(?:屏幕|窗口|按钮)|在.{0,8}输入框", re.I)
-CALENDAR_TOPIC = re.compile(r"日程|日历|安排|计划|会议|行程|排期|改期|今天下午|明天上午|明天下午|后天(?:上午|下午|晚上)?|大后天|下周")
-DEVICE_TOPIC = re.compile(r"CPU|GPU|显卡|内存|硬盘|磁盘|电量|发烫|发热|温度|卡顿|有点卡|好卡|电脑状态|硬件", re.I)
+_TURN_POINTER = re.compile(r"\bturn:[a-f0-9]{4,}\b|\bE#\d+\b", re.I)
+_ISO_DATE = re.compile(r"(?<![0-9])\d{4}([/-])\d{1,2}\1\d{1,2}(?![0-9])")
+_MATH_EXPRESSION = re.compile(r"(?<![0-9A-Za-z])\d+(?:\.\d+)?\s*[+*×÷/−-]\s*[-−]?\d")
+_BILIBILI_REF = re.compile(r"(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])", re.I)
 COMPOUND_OTHER_INTENT = re.compile(
-    r"顺便|顺带|并且|同时|然后|接着|再把|再帮|再查|再看|再定|再放|再听|还要|另外|以及|并(?:放|播|查|记)|"
-    r"[、，,;；]\s*(?:(?:请|帮我|给我|那就)\s*)?(?:并|再|还|也|顺便|我想|我要)(?:提醒|设个?闹钟|倒计时|记(?:一下|下来|进)|查|搜|算|开|关|放|播|听|控|写)"
+    r"顺便|顺带|并且|同时|然后|接着|还要|另外|以及|并(?=\s*(?:放|播|查|记|搜|算|开|关))"
+    r"|(?<=[、，,;；])\s*(?=(?:请|帮我|给我)?(?:再|还|也)(?:提醒|设|定|记|查|搜|算|开|关|放|播|听|控|写))"
 )
-_LEADING_GREETING_VOCATIVE = re.compile(
-    r"^(?:(?:(?:MOSS|莫斯|摩斯|你好|您好|早安|早上好|下午好|晚上好|哈喽|嗨|嘿|喂|在吗|请问|麻烦(?:你|您)?|对了|那个|话说)[呀啊呢吧]*)[，,、\s!！:：]*)+"
-)
-CAPABILITY_QUERY = re.compile(
-    r"能做什么|会做什么|能干什么|有哪些(?:工具|功能|能力)|什么(?:工具|功能|能力)|"
-    r"能用哪些|支持什么|怎么用|帮助|在线搜索|联网搜索|能不能.*(?:搜|查|播|放|打开)|"
-    r"哪个模型|大脑状态|自身状态|什么模型在运行|系统自感知|状态自检|健康状态"
-)
-TOOL_SUBJECT = re.compile(
-    r"查询|查一下|搜索|联网|在线|实时|本机|当前|现在几点|今天几号|几点钟|日期|星期几|"
-    r"新闻|热搜|热点|头条|金价|股价|汇率|油价|计算|算一下|精确算|利息|折扣|分摊|均摊|复利|"
-    r"播放|点歌|歌曲|歌手|音乐|音轨|视频|媒体|曲库|音量|声音大小|提醒|闹钟|倒计时|"
-    r"便签|备忘|存起来|记下来|日程|日历|CPU|GPU|显卡|内存|电量|温度|发烫|有点卡|"
-    r"智能家居|主灯|台灯|客厅|书房|空调|关掉.{0,6}(?:灯|空调|风扇|窗帘)|"
-    r"打开(?:https?|网页|文件|目录|.{0,6}(?:灯|空调|风扇|窗帘|电台))|关闭.{0,6}(?:灯|空调|风扇|窗帘)|"
-    r"知识库|查.{0,4}项目|项目资料|红线要求|部署文档|"
-    r"实体|舵机|云台|简报|整理.{0,8}(?:文件|目录|资料|知识|记忆)|调研|组件|看板|表格|"
-    r"窗口|屏幕|剪贴板|文件|目录|草稿|工具|展开说说|查一下背景",
+_CLAUSE_DELIMITER = re.compile(r"[、，,;；。！？!?]+")
+_LEADING_VOCATIVE = re.compile(
+    r"^(?:(?:MOSS|莫斯|摩斯|你好|您好|早安|早上好|下午好|晚上好|哈喽|嗨|嘿|喂)[呀啊呢吧]*[，,、\s!！:：]*)+",
     re.I,
 )
-_CONCEPTUAL_MUSIC_COMPARE = re.compile(
-    r"对比|区别|差异|优缺点|分析|对比表|比较|为什么|原理|科普|介绍|哪张专辑|谁唱的|什么是"
-)
+_CONCEPTUAL_COMPARISON = re.compile(r"对比|区别|差异|优缺点|分析|比较|为什么|原理|科普|介绍|什么是")
+
+
+class _SemanticTopic:
+    """Expose the legacy .search() predicate for semantic topics on the public facade."""
+
+    def __init__(self, *names: str):
+        self.names = frozenset(names)
+
+    def search(self, text: str) -> bool:
+        if not has_discovery_alias(text):
+            return False
+        return not self.names or any(spec.name in self.names for spec in search_tool_specs(text, limit=3))
+
+
+TOOL_SUBJECT = _SemanticTopic()
+CALENDAR_TOPIC = _SemanticTopic(*_DOMAIN_TOOLS["calendar"])
+DATE_CALC_TOPIC = _SemanticTopic("calculate_date")
+MEDIA_CATALOG_TOPIC = _SemanticTopic("list_media_catalog")
+MEMORY_TOPIC = _SemanticTopic(*_DOMAIN_TOOLS["memory"])
+WEB_SEARCH_TOPIC = _SemanticTopic("web_search")
+
+
+def _protocol_tools(text: str) -> list[str]:
+    names = []
+    if _BILIBILI_REF.search(text):
+        if not NEGATION.search(text):
+            names.append("play_bilibili_video")
+    elif URL_TOPIC.search(text):
+        names.append("fetch_web_page")
+    non_url = URL_TOPIC.sub("", text)
+    if _FILE_PATH.search(non_url):
+        names.extend(_DOMAIN_TOOLS["files"])
+    if _TURN_POINTER.search(text):
+        names.append("recall_turn_context")
+    if _MATH_EXPRESSION.search(_ISO_DATE.sub("", non_url)):
+        names.append("calculate_math")
+    return names
+
+
+def _clauses(text: str) -> list[str]:
+    # Treat names in quotes as entities even when a title contains a conjunction.
+    pieces = QUOTED_RE.split(_LEADING_VOCATIVE.sub("", text).strip())
+    clauses: list[str] = []
+    tail = ""
+    for index, piece in enumerate(pieces):
+        if index % 2:
+            tail += f"《{piece}》"
+            continue
+        fragments = _CLAUSE_DELIMITER.split(COMPOUND_OTHER_INTENT.sub("；", piece))
+        tail += fragments[0]
+        if len(fragments) > 1:
+            clauses.extend([tail, *fragments[1:-1]])
+            tail = fragments[-1]
+    return [clause.strip() for clause in (*clauses, tail) if clause.strip()]
 
 
 def is_compound_request(colloquial_text: str, weather_text: str = "", *, song_title: str = "") -> bool:
-    """Detect genuine multi-intent turns while stripping leading greetings/vocatives like 'MOSS，...'."""
+    """Distinguish conjunctions between actions from titles and complete weather follow-ups."""
+    text = _LEADING_VOCATIVE.sub("", str(colloquial_text or "")).strip()
+    weather = _LEADING_VOCATIVE.sub("", str(weather_text or text)).strip()
     if song_title:
-        # A title already resolved by the media router can itself contain words such as 天气预报.
-        colloquial_text = colloquial_text.replace(song_title, "《曲名》", 1)
-        weather_text = weather_text.replace(song_title, "《曲名》", 1)
-    stripped = _LEADING_GREETING_VOCATIVE.sub("", str(colloquial_text or "")).strip()
-    w_body = _LEADING_GREETING_VOCATIVE.sub("", str(weather_text or colloquial_text or "")).strip()
-    # A complete weather follow-up can contain both 再看 and calendar words like 后天.
-    if forecast_reference(w_body)[1]:
+        text = text.replace(song_title, "《曲名》", 1)
+        weather = weather.replace(song_title, "《曲名》", 1)
+    if forecast_reference(weather)[1]:
         return False
-    if COMPOUND_OTHER_INTENT.search(stripped or str(colloquial_text or "")):
+    if COMPOUND_OTHER_INTENT.search(QUOTED_RE.sub("《曲名》", text)):
         return True
-    has_song = bool(SONG_TOOL_REQUEST.search(stripped) and not _CONCEPTUAL_MUSIC_COMPARE.search(stripped))
-    if has_song and any(
-        pat.search(w_body)
-        for pat in (WEATHER_TOPIC, CALENDAR_TOPIC, NOTE_TOPIC, TIMER_TOPIC, HA_TOPIC, MATH_TOPIC, DATE_CALC_TOPIC)
-    ):
-        return True
-    if re.search(r"[、，,;；]", stripped):
-        domain_hits = sum(
-            1 for pat in (
-                WEATHER_TOPIC, CALENDAR_TOPIC, NOTE_TOPIC, TIMER_TOPIC,
-                HA_TOPIC, MATH_TOPIC, DATE_CALC_TOPIC, WEB_SEARCH_TOPIC,
-            )
-            if pat.search(w_body if pat is WEATHER_TOPIC else stripped)
-        ) + (1 if has_song else 0)
-        if domain_hits >= 2:
-            return True
-    return False
+    clauses = _clauses(text)
+    if len(clauses) < 2:
+        return False
+    domains = set()
+    for clause in clauses:
+        protocol = _protocol_tools(clause)
+        if protocol:
+            domains.update(TOOL_BY_NAME[name].domain for name in protocol)
+        elif has_discovery_alias(clause):
+            domains.update(spec.domain for spec in search_tool_specs(clause, limit=1))
+        elif SONG_TOOL_REQUEST.search(clause) and not _CONCEPTUAL_COMPARISON.search(clause):
+            domains.add("media")
+    return len(domains) >= 2
 
 
 def has_any_tool_topic(colloquial_text: str, weather_text: str, text: str, earlier: dict | None = None) -> bool:
-    if any(
-        pat.search(colloquial_text)
-        for pat in (
-            TOOL_SUBJECT, CALENDAR_TOPIC, NEWS_TOPIC, WEB_SEARCH_TOPIC, URL_TOPIC, DATE_CALC_TOPIC,
-            WORLD_CLOCK_TOPIC, MEMORY_TOPIC, CAPABILITY_QUERY, FILE_READ_TOPIC, MATH_TOPIC, NOTE_TOPIC, SAG_TOPIC,
-            BRIEFING_TOPIC, DREAM_TOPIC, BG_JOB_TOPIC, FUI_WIDGET_TOPIC, SKILL_TOPIC, ROUTINE_TOPIC,
-            TIMER_TOPIC, MUSIC_PREF_TOPIC, HA_TOPIC, HW_MOSS_TOPIC, MCP_TOPIC, DESKTOP_UI_TOPIC, DEVICE_TOPIC, SONG_TOOL_REQUEST,
-            MEDIA_CATALOG_TOPIC, VIDEO_TOOL_TOPIC, CORRECTION_SIGNAL, EXPLICIT_TEACH_SIGNAL, SELF_ITERATE_QUERY,
-        )
-    ):
+    if (_protocol_tools(colloquial_text) or detect_correction_signal(text, earlier)
+            or SONG_TOOL_REQUEST.search(colloquial_text) and not _CONCEPTUAL_COMPARISON.search(colloquial_text)):
         return True
-    if WEATHER_TOPIC.search(weather_text):
-        return True
-    if detect_correction_signal(text, earlier):
-        return True
-    if _VIDEO_RETRY_RE.search(colloquial_text):
-        return True
-    return False
+    if is_farewell(text) or is_emotion_vent(text):
+        return False
+    return bool(WEATHER_TOPIC.search(weather_text) or has_discovery_alias(colloquial_text))
 
 
-def _add_shared_packs(
-    bag: list[dict],
-    text: str,
-    *,
-    wide: bool = False,
-    earlier_tools: set[str] = frozenset(),
-    song_requested: bool = False,
-    follow_play_hint: bool = False,
-    earlier_music: bool = False,
-    has_followup_ref: bool = False,
-    earlier: dict | None = None,
-) -> None:
-    conceptual_music = bool(_CONCEPTUAL_MUSIC_COMPARE.search(text) and not song_requested)
-    audio_followup = bool(earlier_music and AUDIO_FOLLOWUP_TOPIC.search(text) and not is_emotion_vent(text))
-    if (song_requested or (follow_play_hint and not conceptual_music) or (earlier_music and has_followup_ref) or audio_followup) and not (
-        NEGATION.search(text) and not song_requested
-    ):
-        bag.extend([SONG, MUSIC_PREF_TOOL, SLEEP_TIMER_TOOL])
-    retry_followup = bool(_VIDEO_RETRY_RE.search(text))
-    if (
-        VIDEO_TOOL_TOPIC.search(text)
-        or "play_bilibili_video" in earlier_tools
-        or retry_followup
-    ) and not (NEGATION.search(text) and not _BILI_EXPLICIT_RE.search(text)):
-        bag.append(BILIBILI_VIDEO_TOOL)
-    if (MEDIA_CATALOG_TOPIC.search(text) and not conceptual_music) or "list_media_catalog" in earlier_tools:
-        bag.append(CATALOG)
-    if NEWS_TOPIC.search(text) or "get_news_headlines" in earlier_tools:
-        bag.extend([GET_NEWS_TOOL, FETCH_WEB_TOOL, WEB_SEARCH])
-    if WEB_SEARCH_TOPIC.search(text) or URL_TOPIC.search(text) or "web_search" in earlier_tools or "fetch_web_page" in earlier_tools:
-        bag.extend([WEB_SEARCH, FETCH_WEB_TOOL])
-    if MATH_TOPIC.search(text) or wide:
-        bag.append(CALC_MATH_TOOL)
-    if DATE_CALC_TOPIC.search(text) or CALENDAR_TOPIC.search(text) or wide:
-        bag.append(CALC_DATE_TOOL)
-    if WORLD_CLOCK_TOPIC.search(text):
-        bag.append(CLOCK)
-    if FILE_READ_TOPIC.search(text) or wide or "list_local_directory" in earlier_tools or "read_local_file" in earlier_tools:
-        bag.extend([LIST_DIR_TOOL, READ_FILE_TOOL])
-    if NOTE_TOPIC.search(text) or wide or any(x in earlier_tools for x in ("save_note", "search_notes", "manage_note")):
-        bag.extend([SAVE_NOTE, SEARCH_NOTES, MANAGE_NOTE])
-    if MEMORY_TOPIC.search(text) or wide or any(x in earlier_tools for x in ("save_user_memory", "search_user_memory", "forget_user_memory")):
-        bag.extend([SAVE_MEMORY_TOOL, SEARCH_MEMORY_TOOL, FORGET_MEMORY_TOOL, RECALL_POINTER_TOOL])
-    if SAG_TOPIC.search(text) or wide or earlier_tools & {"search_knowledge", "ingest_knowledge"} or "turn:" in text.lower():
-        bag.extend([SEARCH_KNOWLEDGE, INGEST_KNOWLEDGE, RECALL_POINTER_TOOL])
-    if CALENDAR_TOPIC.search(text) or wide or any(x in earlier_tools for x in ("query_calendar", "create_calendar_event", "reschedule_calendar_event", "cancel_calendar_event")):
-        bag.extend([QUERY_CALENDAR, CREATE_CALENDAR_TOOL, RESCHEDULE_CALENDAR_TOOL, CANCEL_CALENDAR_TOOL])
-    if TIMER_TOPIC.search(text) or wide or any(x in earlier_tools for x in ("create_timer", "list_timers", "reschedule_timer", "cancel_timer")):
-        bag.extend([REMINDERS, CREATE_TIMER, RESCHEDULE_TIMER, CANCEL_TIMER])
-    if BRIEFING_TOPIC.search(text) or "简报" in text:
-        bag.append(BRIEFING_TOOL)
-    if DREAM_TOPIC.search(text):
-        bag.append(CONSOLIDATE_TOOL)
-    if BG_JOB_TOPIC.search(text):
-        bag.append(BG_JOB_TOOL)
-    if FUI_WIDGET_TOPIC.search(text):
-        bag.append(FUI_WIDGET_TOOL)
-    if SKILL_TOPIC.search(text) or "run_custom_skill" in earlier_tools:
-        bag.extend([SAVE_SKILL_TOOL, RUN_SKILL_TOOL])
-    if ROUTINE_TOPIC.search(text):
-        bag.extend([CREATE_ROUTINE_TOOL, LIST_ROUTINES_TOOL, DELETE_ROUTINE_TOOL])
-    if MUSIC_PREF_TOPIC.search(text) or (earlier_music and not conceptual_music):
-        bag.extend([MUSIC_PREF_TOOL, SLEEP_TIMER_TOOL])
-    if HA_TOPIC.search(text) or wide or "ha_list_devices" in earlier_tools or "ha_control_device" in earlier_tools:
-        bag.extend([HA_LIST_TOOL, HA_CONTROL_TOOL, HA_MCP_CALL_TOOL])
-    if MCP_TOPIC.search(text) or "mcp_call_tool" in earlier_tools:
-        bag.append(MCP_CALL_TOOL)
-    if HW_MOSS_TOPIC.search(text):
-        bag.append(HW_MOSS_TOOL)
-    if DESKTOP_UI_TOPIC.search(text) or "inspect_desktop_ui" in earlier_tools:
-        bag.extend([DESKTOP_UIA_TOOL, UI_ACTION_TOOL])
-    if DEVICE_TOPIC.search(text):
-        bag.append(DEVICE_STATUS)
-    if CAPABILITY_QUERY.search(text):
-        bag.append(CAPABILITIES)
-    if re.search(r"音量|声音大小", text):
-        bag.append(VOLUME)
-    if CORRECTION_SIGNAL.search(text) or EXPLICIT_TEACH_SIGNAL.search(text) or detect_correction_signal(text, earlier):
-        bag.append(RECORD_LESSON)
-    if SELF_ITERATE_QUERY.search(text):
-        bag.extend([REVIEW_LESSONS, RECORD_LESSON])
+def _related(name: str) -> tuple[str, ...]:
+    return (*_DOMAIN_TOOLS.get(TOOL_BY_NAME[name].domain, ()), *_LINKED_TOOLS.get(name, ()))
 
 
 def select_tools_for_turn(
@@ -337,154 +183,104 @@ def select_tools_for_turn(
     allowed_tools: set[str] | frozenset[str] | None = None,
     keepalive_tool_names: frozenset[str] | set[str] = frozenset(),
 ) -> list[dict]:
-    """Intent-aware dynamic tool assembly: keeps cloud lean, brings local 4B to parity, and preserves compound tools."""
+    """Assemble tool schemas from semantic retrieval, the cloud core and active working state."""
+    no_weather = bool(NO_LOOKUP.search(text) or day_follow and not previous_weather)
+
+    def permitted(name: str) -> bool:
+        spec = TOOL_BY_NAME.get(name)
+        return (
+            (allowed_tools is None or name in allowed_tools)
+            and (not spec or is_host_owner or not spec.host_only)
+            and (not ignore_memory or not spec or spec.domain not in _PRIVATE_DOMAINS)
+            and (not no_weather or name != "get_weather")
+        )
+
     if required and not compound_request:
-        selected = [required] if allowed_tools is None or required["name"] in allowed_tools else []
-        if selected and model_id != "local" and (allowed_tools is None or "discover_tools" in allowed_tools):
-            selected.append(DISCOVER_TOOLS)
-        return selected
-    sag_ingest_intent = is_host_owner and not ignore_memory and SAG_INGEST_TOPIC.search(text) is not None
-    plain_prose = plain_prose and not sag_ingest_intent
+        if not permitted(required["name"]):
+            return []
+        return [required, DISCOVER_TOOLS] if model_id != "local" and permitted("discover_tools") else [required]
     if literal_repeat or one_action:
         return []
-    free_prose = plain_prose and not (compound_request or required or keepalive_tool_names)
-    if free_prose and (is_farewell(text) or is_emotion_vent(text)):
+
+    local = model_id == "local"
+    compound_request = compound_request or bool(COMPOUND_OTHER_INTENT.search(QUOTED_RE.sub("", text)))
+    farewell = is_farewell(text)
+    vent = is_emotion_vent(text)
+    if (plain_prose and not (required or compound_request or keepalive_tool_names)
+            and (farewell or (vent and not _protocol_tools(text) and not has_discovery_alias(text)))):
         return []
-    conceptual_music = _CONCEPTUAL_MUSIC_COMPARE.search(text) and not song_requested
-    excluded = {SONG["name"], MUSIC_PREF_TOOL["name"], SLEEP_TIMER_TOOL["name"]} if conceptual_music else frozenset()
-    discovery_hint = free_prose and has_discovery_alias(text)
-    # Restricted sessions can reveal additional permitted tools through discovery.
-    semantic_candidates = [spec.schema for spec in search_tool_specs(
-        text, is_host_owner=is_host_owner, ignore_memory=ignore_memory,
-        exclude_names=excluded, no_weather_lookup=bool(NO_LOOKUP.search(text)), limit=3,
-    )] if discovery_hint and allowed_tools is None else []
-    prose_without_tools = free_prose and not discovery_hint
-    if prose_without_tools and (length or model_id == "local"):
+    if not keepalive_tool_names and earlier:
+        state = build_working_state(
+            None, {}, recent_turns=[earlier], is_host_owner=is_host_owner, ignore_memory=ignore_memory,
+        )
+        _, keepalive_tool_names = resolve_working_keepalive(text, state, is_farewell=farewell)
+    conceptual = bool(_CONCEPTUAL_COMPARISON.search(text))
+    video_continuation = "play_bilibili_video" in keepalive_tool_names
+    explicit_audio = not video_continuation and (
+        song_requested or earlier_music and (follow_play_hint or len(text) <= 28) and not vent and not conceptual
+    )
+    exclude = set(_AUDIO_TOOLS) if conceptual and not song_requested else set()
+    if explicit_audio and not compound_request:
+        best = search_tool_specs(text, limit=1)
+        if _BILIBILI_REF.search(text) or best and best[0].name == "play_bilibili_video":
+            explicit_audio = False
+        else:
+            exclude.add("play_bilibili_video")
+    if not song_requested and NEGATION.search(text):
+        exclude.update({"play_song", "play_bilibili_video"})
+
+    clauses = _clauses(text) if compound_request else [text]
+    clauses = clauses or [text]
+    explicit: list[str] = []
+    primary: list[str] = []
+    alternatives: list[str] = []
+    for clause in clauses:
+        protocol = _protocol_tools(clause)
+        explicit.extend(protocol)
+        if clause != text and not conceptual and not NEGATION.search(clause) and SONG_TOOL_REQUEST.search(clause):
+            explicit.extend(_AUDIO_TOOLS)
+        if "calculate_math" in protocol or not has_discovery_alias(clause):
+            continue
+        retrieved = search_tool_specs(
+            clause, is_host_owner=is_host_owner, ignore_memory=ignore_memory,
+            exclude_names=exclude, no_weather_lookup=no_weather, limit=2 if local else 1, relative_score=0.84,
+        )
+        if retrieved:
+            primary.append(retrieved[0].name)
+            alternatives.extend(spec.name for spec in retrieved[1:])
+    if WEATHER_TOPIC.search(text) or day_follow and previous_weather:
+        explicit.append("get_weather")
+    if explicit_audio:
+        explicit.extend(_AUDIO_TOOLS)
+    if detect_correction_signal(text, earlier):
+        explicit.append("record_self_lesson")
+    keepalive = sorted(keepalive_tool_names, key=lambda name: _LOCAL_TOOL_ORDER_INDEX.get(name, len(ALL_TOOL_SPECS)))
+    matched = bool(explicit or primary or keepalive or required or has_discovery_alias(text))
+    prose_without_tools = plain_prose and not (compound_request or matched)
+    if prose_without_tools and (local or length):
         return []
 
-    earlier_tools = set((earlier or {}).get("holo_tools") or ())
-    earlier_reply = str((earlier or {}).get("reply") or "")
-    has_followup_ref = bool(re.search(r"第[一二三四五六七八九十\d]+[条项个首]|刚才|那个|上一条|那条|那份|再查|展开|改|删|取消|推迟|延后|提前", text))
-
-    shared_kw = {
-        "earlier_tools": earlier_tools,
-        "song_requested": song_requested,
-        "follow_play_hint": follow_play_hint,
-        "earlier_music": earlier_music,
-        "has_followup_ref": has_followup_ref,
-        "earlier": earlier,
-    }
-    if model_id != "local":
-        tools = [required] if required else []
-        tools.extend(schema for schema in CLOUD_CORE_TOOLS
-                     if schema is not DISCOVER_TOOLS or not prose_without_tools or allowed_tools is not None)
-        _add_shared_packs(tools, text, wide=compound_request, **shared_kw)
-        tools.extend(semantic_candidates)
-        tools.extend(TOOL_BY_NAME[name].schema for name in keepalive_tool_names if name in TOOL_BY_NAME)
-        if "需要" in earlier_reply and "背景" in text:
-            tools.append(FETCH_WEB_TOOL)
+    if local:
+        base = [*_LOCAL_ALWAYS]
+        # Discovery lets the model recover from uncertain or missing local retrieval.
+        if not prose_without_tools:
+            base.append("discover_tools")
     else:
-        prioritized: list[tuple[int, dict]] = []
-        if required:
-            prioritized.append((1000, required))
-        clock_score = 260 if (WORLD_CLOCK_TOPIC.search(text) or re.search(r"几点|日期|星期几|几号", text)) else 45
-        weather_score = 260 if (WEATHER_TOPIC.search(text) or day_follow) else 45
-        prioritized.append((clock_score, CLOCK))
-        prioritized.append((weather_score, WEATHER))
-        if song_requested or (follow_play_hint and not _CONCEPTUAL_MUSIC_COMPARE.search(text)):
-            prioritized.append((250, SONG))
+        base = [schema["name"] for schema in CLOUD_CORE_TOOLS
+                if schema is not DISCOVER_TOOLS or not prose_without_tools or allowed_tools is not None]
+    if compound_request and not local:
+        base.append("calculate_math")
 
-        explicit_tools: list[dict] = []
-        _add_shared_packs(explicit_tools, text, wide=False, **shared_kw)
-        _has_cal = bool(CALENDAR_TOPIC.search(text))
-        _has_timer = bool(re.search(r"提醒|闹钟|倒计时", text))
-        _has_note = bool(re.search(r"便签|备忘", text))
-        _want_cancel = bool(re.search(r"取消|删掉?|撤掉|作废|移除", text))
-        _want_resched = bool(re.search(r"改期|推迟|延后|提前|改到|换到", text))
-        _want_query = bool(re.search(r"查|有哪些|有什么|安排|列表|多少|几点", text))
-        _want_forget = bool(re.search(r"忘掉|忘记|删掉.*记忆|别记了", text))
-        _want_note_mgmt = bool(re.search(r"归档|(?:恢复|删(?:除|掉)?|改).{0,6}(?:便签|备忘)", text))
-        _mgmt_hint = bool(_want_cancel or _want_resched or _want_forget or _want_note_mgmt or re.search(r"收藏|拉黑|睡眠|列表|有哪些", text))
-        _aux_tools = frozenset({
-            "list_timers", "reschedule_timer", "cancel_timer",
-            "reschedule_calendar_event", "cancel_calendar_event",
-            "manage_note", "forget_user_memory", "search_user_memory",
-            "manage_music_pref", "set_music_sleep_timer",
-            "list_recurring_tasks", "consolidate_world_model",
-        })
-        for t in explicit_tools:
-            tname = t["name"]
-            if tname == "cancel_calendar_event" and _want_cancel and (_has_cal or "create_calendar_event" in earlier_tools or "query_calendar" in earlier_tools):
-                score = 268
-            elif tname == "reschedule_calendar_event" and _want_resched and (_has_cal or "create_calendar_event" in earlier_tools or "query_calendar" in earlier_tools):
-                score = 268
-            elif tname == "query_calendar" and _want_query and _has_cal and not (_want_cancel or _want_resched):
-                score = 258
-            elif tname == "cancel_timer" and _want_cancel and (_has_timer or (not _has_cal and "create_timer" in earlier_tools)):
-                score = 268
-            elif tname == "reschedule_timer" and _want_resched and (_has_timer or "create_timer" in earlier_tools or "list_timers" in earlier_tools):
-                score = 268
-            elif tname == "list_timers" and _want_query and _has_timer and not (_want_cancel or _want_resched):
-                score = 258
-            elif tname == "forget_user_memory" and _want_forget:
-                score = 268
-            elif tname == "manage_note" and _want_note_mgmt and (_has_note or not _has_cal):
-                score = 268
-            elif tname == "ingest_knowledge":
-                score = 265 if sag_ingest_intent else 175
-            elif tname == "recall_turn_context" and not re.search(r"turn:[a-f0-9]{4,}|\[E#|原文|原话|当时怎么说|展开回忆", text, re.I):
-                score = 175
-            elif tname in _aux_tools:
-                score = 235 if _mgmt_hint else 195
-            else:
-                score = 240
-            prioritized.append((score, t))
-
-        for t in semantic_candidates:
-            prioritized.append((140, t))
-        for name in keepalive_tool_names:
-            if name in TOOL_BY_NAME:
-                prioritized.append((275, TOOL_BY_NAME[name].schema))
-        if not plain_prose or discovery_hint or (semantic_candidates and len(semantic_candidates) < 2):
-            prioritized.append((210, DISCOVER_TOOLS))
-
-        if "需要" in earlier_reply and "背景" in text:
-            prioritized.append((160, FETCH_WEB_TOOL))
-
-        if compound_request:
-            wide_tools: list[dict] = []
-            _add_shared_packs(wide_tools, text, wide=True, **shared_kw)
-            for t in wide_tools:
-                prioritized.append((30, t))
-
-        best_by_name: dict[str, tuple[int, int, dict]] = {}
-        for idx, (score, t) in enumerate(prioritized):
-            name = t["name"]
-            prev = best_by_name.get(name)
-            if prev is None or score > prev[0]:
-                best_by_name[name] = (score, prev[1] if prev else idx, t)
-        tools = [item[2] for item in sorted(best_by_name.values(), key=lambda x: (-x[0], x[1]))]
-
-    if ignore_memory:
-        tools = [
-            t for t in tools if t not in (
-                SAVE_MEMORY_TOOL, SEARCH_MEMORY_TOOL, FORGET_MEMORY_TOOL,
-                SAVE_NOTE, SEARCH_NOTES, MANAGE_NOTE,
-                RECALL_POINTER_TOOL, SEARCH_KNOWLEDGE, INGEST_KNOWLEDGE, CONSOLIDATE_TOOL,
-            )
-        ]
-    if not is_host_owner:
-        tools = [t for t in tools if t["name"] not in HOST_ONLY_TOOL_NAMES]
-    if (day_follow and not previous_weather) or NO_LOOKUP.search(text):
-        tools = [t for t in tools if t["name"] != "get_weather"]
-    if allowed_tools is not None:
-        tools = [t for t in tools if t["name"] in allowed_tools]
-
-    seen_tools = set()
-    unique_tools = [t for t in tools if not (t["name"] in seen_tools or seen_tools.add(t["name"]))]
-    if model_id == "local":
-        selected = unique_tools[:10]
-        # Canonical tool order keeps prefix tool schemas stable across local 4B turns for llama.cpp KV reuse.
-        selected.sort(key=lambda t: _LOCAL_TOOL_ORDER_INDEX.get(t["name"], 999))
-        return selected
-    return unique_tools
+    related = [other for name in (*explicit, *primary, *alternatives) for other in _related(name)]
+    direct = [required["name"]] if required and permitted(required["name"]) else []
+    extras = [*explicit, *primary, *keepalive, *alternatives, *related]
+    # Keep the cloud prefix stable and reserve local space for late discovery.
+    if local:
+        discovery = ["discover_tools"] if "discover_tools" in base else []
+        ranked = [*direct, *discovery, *extras, *base]
+    else:
+        ranked = [*direct, *base, *extras]
+    names = [name for name in dict.fromkeys(ranked) if permitted(name) and name not in exclude]
+    if local:
+        names = sorted(names[:10], key=lambda name: _LOCAL_TOOL_ORDER_INDEX.get(name, len(ALL_TOOL_SPECS)))
+    return [required if required and required["name"] == name else TOOL_BY_NAME[name].schema for name in names]

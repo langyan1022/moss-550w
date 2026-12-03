@@ -64,6 +64,7 @@ _TASK = (
     "安排一场会议，预约和大家讨论的时间。",
     "写一段文字，解释一下原因，给我些建议。",
     "查找资料，回答我的问题，告诉我怎么做。",
+    "查看今天的新闻资讯、最新动态或实时信息。",
     "查找之前讨论的内容，回顾那时的记录。",
     "控制一下设备，关掉灯或者打开空调。",
     "稍晚一点停止运行。",
@@ -170,7 +171,9 @@ def _prototype(text: str, neural: bool) -> tuple[np.ndarray | None, frozenset[st
     return embed_text_local(text), grams, _mass(grams)
 
 
-class _Similarity:
+class SemanticSimilarity:
+    """Compare against cached prototypes in the available embedding space."""
+
     def __init__(self, text: str, *, neural: bool = True) -> None:
         vector = embed_text_neural(text) if neural else None
         self.neural = vector is not None
@@ -234,12 +237,12 @@ def is_semantic_emotion_vent(text: str) -> bool:
     for clause in clauses:
         if _question(clause) or _negated_distress(clause):
             continue
-        score = _Similarity(clause)
+        score = SemanticSimilarity(clause)
         distress = score.best(_DISTRESS)
         contrast = score.best(_CONVERSATION + _TASK)
         if distress >= (0.50 if score.neural else 0.08) and distress - contrast >= (0.035 if score.neural else 0.010):
             if score.neural and clause != plain.rstrip("。!"):
-                whole = _Similarity(plain)
+                whole = SemanticSimilarity(plain)
                 if whole.best(_JOY) > max(0.60, whole.best(_DISTRESS) + 0.025):
                     return False
             return True
@@ -251,14 +254,14 @@ def is_semantic_farewell(text: str) -> bool:
     ending = plain.rstrip("。.!！~ ")
     if not plain or _explicit_request(plain) or _question(ending) or ending.endswith("呢"):
         return False
-    score = _Similarity(plain)
+    score = SemanticSimilarity(plain)
     farewell = score.best(_FAREWELL)
     contrast = score.best(_FAREWELL_CONTRAST + _DISTRESS)
     minimum = 0.54 if score.neural else 0.16
     margin = 0.045 if score.neural else 0.06
     closing = farewell >= minimum and farewell - contrast >= margin
     for clause in _clauses(plain):
-        clause_score = _Similarity(clause, neural=score.neural)
+        clause_score = SemanticSimilarity(clause, neural=score.neural)
         clause_farewell = clause_score.best(_FAREWELL)
         clause_conversation = clause_score.best(_CONVERSATION + _DISTRESS)
         clause_task = clause_score.best(_TASK)
@@ -317,7 +320,7 @@ def detect_semantic_action_claim(
     clean_user = _clean(user_text)
     context_scores: dict[bool, dict[str, float]] = {}
     for clause, excerpt, quoted in _action_clauses(reply_text):
-        score = _Similarity(clause)
+        score = SemanticSimilarity(clause)
         completed = score.best(_ACTION_COMPLETED)
         non_assertion = score.best(_ACTION_NON_ASSERTION)
         playback = score.best(_PLAYBACK_EVENT)
@@ -333,7 +336,7 @@ def detect_semantic_action_claim(
         if quoted and completed - non_assertion < (0.10 if score.neural else 0.08):
             continue
         if score.neural not in context_scores:
-            user = _Similarity(clean_user, neural=score.neural) if clean_user else None
+            user = SemanticSimilarity(clean_user, neural=score.neural) if clean_user else None
             context_scores[score.neural] = {
                 tool: user.best(_ACTION_DOMAINS[tool]) if user and user.neural == score.neural else 0.0
                 for tool in candidates

@@ -3,7 +3,7 @@
 Single source of truth for the 18 curated 550W emotions across 5 families
 (``core``, ``warmth``, ``joy``, ``wonder``, ``gravity``):
   - inline emotion markup stripping (``[emo:playful]``, ``[emotion:warm]``, ``[whisper]``)
-  - deterministic Chinese + English turn emotion analysis with negation guards & personality bias
+  - semantic Chinese + English turn emotion analysis with negation guards & personality bias
   - voice prosody modulation (speed clamped to 0.82..1.28, warm voice, vocal cue, streaming style)
   - read-only catalog export for ``GET /api/voice/emotions`` & BenBen 18 moods.
 
@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import re
 from typing import Any, Sequence
+
+from cognitive_utils import redact_secrets
+from semantic_intent import SemanticSimilarity
 
 EMOTION_FAMILIES: tuple[dict[str, str], ...] = (
     {"id": "core", "label_zh": "核心 / 理性", "label_en": "CORE / RATIONAL", "state": "data"},
@@ -75,76 +78,118 @@ _PREFIXED_TAG_RE = re.compile(r"\[(?:emo|emotion)\s*[:=]\s*([A-Za-z0-9_-]{2,24})
 # Standalone bare canonical IDs like [whisper] (never matching Markdown links [id](url) or OmniVoice cues)
 _BARE_TAG_RE = re.compile(rf"\[({'|'.join(re.escape(eid) for eid in EMOTION_IDS)})\](?!\s*[\(\[])", re.IGNORECASE)
 
-# Negation guards: mask negated distress/urgency clauses before lexical scoring
-_NEGATED_DISTRESS_RE = re.compile(
-    r"(?:一点也不|一点都没|并不|并没有|早就?不|不再|不算|才不|绝不|并非|没(?:有)?|不|别|无需|不用)"
-    r"(?:觉得|感到|太|很|怎么|那么|算|再)?"
-    r"(?:累|疲惫|疲劳|难过|伤心|委屈|焦虑|抑郁|崩溃|崩了|沮丧|失落|害怕|担心|紧张|郁闷|烦躁|难受|心累|痛苦)"
-    r"|\b(?:not|never|no\s+longer|don'?t\s+feel|hardly|barely)\s+(?:feeling\s+)?(?:very\s+|so\s+|too\s+)?"
-    r"(?:sad|tired|exhausted|anxious|depressed|worried|upset|stressed|overwhelmed|burnt\s+out|down|lonely)\b",
+# Clause punctuation defines the scope of a denied state and isolates short turns.
+_CLAUSE_BOUNDARY_RE = re.compile(r"[，。！？；,.!?;\n]+|\b(?:but|yet)\b|但是", re.IGNORECASE)
+_NEGATION_RE = re.compile(
+    r"(?<![得撑受扛睡])(?:并非|并未|并不|不再|无需|不用|没有|[没不](?![住起下着]))"
+    r"|(?:^|[，。！？；,.!?;\n])\s*(?:请\s*)?别"
+    r"|\b(?:not|never|no|hardly|barely|(?:do|does|did|is|are|was|were)n['’]t)\b",
     re.IGNORECASE,
 )
-_NEGATED_URGENCY_RE = re.compile(
-    r"(?:不|别|没|没有|无需|不用|并非)(?:太|很)?(?:着急|急|紧急|紧张|慌|报错|异常|故障|危险)"
-    r"|\b(?:not|no|never)\s+(?:urgent|critical|emergency|an\s+error|failing)\b",
-    re.IGNORECASE,
-)
+_POLARITY_SENSITIVE = frozenset({"empathetic", "somber", "alert", "urgent"})
 
-# Lexical scoring rules: (emotion_id, user_weight, reply_weight, regex)
-_LEXICAL_RULES: tuple[tuple[str, float, float, re.Pattern[str]], ...] = (
-    ("urgent", 0.56, 0.52, re.compile(
-        r"紧急|火急|十万火急|刻不容缓|危急|救命|宕机|断电|着火|失火|线上崩了|立刻处理|马上处理|赶紧处理"
-        r"|\b(?:urgent|emergency|sev0|p0|critical\s+outage|asap|right\s+now|mayday)\b", re.I)),
-    ("alert", 0.42, 0.46, re.compile(
-        r"警告|警觉|异常|风险|报错|失败|故障|漏洞|越权|拦截|注意安全|危险|拒绝访问|未授权|超时|中断"
-        r"|\b(?:alert|warning|caution|error|failed|failure|vulnerability|unauthorized|anomaly|timeout)\b", re.I)),
-    ("somber", 0.44, 0.46, re.compile(
-        r"凝重|沉重|遗憾|惋惜|哀悼|悲伤|悲痛|逝去|离世|惨痛|沉痛|唉[。！!,\s]|叹了?口气|节哀|\[sigh\]"
-        r"|\b(?:somber|solemn|grief|mourn|regret|tragic|heavy\s+heart)\b", re.I)),
-    ("whisper", 0.52, 0.52, re.compile(
-        r"轻声|小声|悄悄(?:话|说|告诉)?|低声|压低声音|嘘[。！!,\s]?|夜深了|别吵醒|睡着了|静悄悄"
-        r"|\b(?:whisper|quietly|softly|hush|secretly|tiptoe)\b", re.I)),
-    ("empathetic", 0.46, 0.44, re.compile(
-        r"好累|累死了|太累了|疲惫|心累|难过|伤心|委屈|压力好?大|焦虑|抑郁|崩溃|撑不住|失眠|被骂|受挫|不好受"
-        r"|熬得够呛|辛苦一天|先歇会儿|抱抱|我懂你|别自责|先缓一?缓|陪着你|接住你"
-        r"|\b(?:exhausted|overwhelmed|stressed|heartbroken|burnt\s+out|depressed|anxious|i\s+hear\s+you|rough\s+day)\b", re.I)),
-    ("encouraging", 0.40, 0.48, re.compile(
-        r"加油|你可以的|稳住|相信你|一定行|别放弃|顶住|打气|撑过去|你能做到|继续冲|放手去做|没问题的"
-        r"|\b(?:you\s+got\s+this|keep\s+going|believe\s+in\s+you|don'?t\s+give\s+up|stay\s+strong|cheer\s+up|rooting\s+for\s+you)\b", re.I)),
-    ("proud", 0.44, 0.46, re.compile(
-        r"太棒了|做到了|成功上线|全绿|全通过|拿下了|通关了|完美交付|干得漂亮|真出色|破纪录|满分|自豪|骄傲|恭喜"
-        r"|\b(?:proud|nailed\s+it|well\s+done|congrats|congratulations|milestone|shipped\s+it|all\s+green)\b", re.I)),
-    ("warm", 0.36, 0.40, re.compile(
-        r"晚安|早安|早上好|辛苦了|保重|多休息|喝口水|慢点走|路上小心|温暖|温和|不客气|谢谢你?|多谢|感谢|照顾好自己"
-        r"|\b(?:good\s+night|good\s+morning|take\s+care|rest\s+well|thank\s+you|you'?re\s+welcome|warmly|gentle)\b", re.I)),
-    ("amused", 0.46, 0.48, re.compile(
-        r"哈哈+|笑死|太逗了?|好笑|绷不住|忍俊不禁|段子|笑话|搞笑|乐死|笑喷|哈哈哈|\[laughter\]"
-        r"|\b(?:haha+|lol|lmao|hilarious|amused|cracking\s+up|funny)\b", re.I)),
-    ("playful", 0.42, 0.44, re.compile(
-        r"俏皮|皮一下|逗你|卖萌|猜猜看|小彩蛋|彩蛋|好玩|耍宝|嘿嘿|嘻嘻|开个玩笑|捉弄|调皮"
-        r"|\b(?:playful|cheeky|tease|mischief|just\s+kidding|wink)\b", re.I)),
-    ("sarcastic", 0.44, 0.46, re.compile(
-        r"冷幽默|嘴硬|行吧行吧|又指望我|别太感动|算你识相|真有你的|墨菲定律|阴阳怪气|得了吧|呵呵|傲娇|勉强答应"
-        r"|\b(?:sarcastic|deadpan|ironic|oh\s+brilliant|sure\s+sure|try\s+not\s+to\s+tear\s+up)\b", re.I)),
-    ("happy", 0.38, 0.40, re.compile(
-        r"开心|高兴|真好|太好了|好爽|愉快|好消息|顺心|乐呵|舒坦|美滋滋|真不错|太赞了"
-        r"|\b(?:happy|glad|awesome|delighted|wonderful|great\s+news|cheerful)\b", re.I)),
-    ("awe", 0.48, 0.48, re.compile(
-        r"震撼|壮观|浩瀚|星辰大海|星海|宏大|史诗级?|敬畏|不可思议|壮丽|波澜壮阔|奇迹|穹顶之上|宇宙尺度"
-        r"|\b(?:breathtaking|magnificent|staggering|awe(?:-inspiring)?|majestic|cosmic\s+scale|profound\s+wonder)\b", re.I)),
-    ("surprised", 0.46, 0.46, re.compile(
-        r"居然|竟然|哇塞?|天呐|天哪|不会吧|真的假的|没想到|意外惊喜|惊讶|惊喜|震惊|卧槽|居然能|\[surprise-wa\]"
-        r"|\b(?:whoa|wow|no\s+way|surprised|unexpected|astonishing|unbelievable)\b", re.I)),
-    ("curious", 0.36, 0.38, re.compile(
-        r"好奇|为什么|怎么回事|难道|猜测|探索|有意思|想知道|原理是什么|咦[？?,\s]?|\[question-yi\]"
-        r"|\b(?:curious|wonder|how\s+come|intriguing|what\s+if|why\s+does)\b", re.I)),
-    ("analytical", 0.36, 0.40, re.compile(
-        r"分析|推演|概率|原理|对比|权衡|架构|算法|因果|公式|假设|指标|基准|量化|逻辑|推导|时间复杂度|根因"
-        r"|\b(?:analy[sz]e|analytical|architecture|probability|trade-?off|benchmark|hypothesis|root\s+cause|metrics)\b", re.I)),
-    ("focused", 0.34, 0.38, re.compile(
-        r"专注|聚焦|步骤|清单|执行|排障|重构|核对|已保存|已归类|日程|提醒|任务|检查项|逐项|定位问题"
-        r"|\b(?:focused|checklist|execute|step\s+by\s+step|verify|refactor|debugging|scheduled)\b", re.I)),
-)
+# Bilingual meaning anchors shared by the BGE and local embedding spaces.
+_AFFECT_PROTOTYPES: dict[str, tuple[str, ...]] = {
+    "calm": (
+        "平常对话，语气平静，没有明显情绪变化。",
+        "收到，照原来的安排做就行。",
+        "你好，今天怎么样？我们随便聊聊。",
+        "A matter-of-fact conversation and a routine acknowledgment.",
+    ),
+    "focused": (
+        "按步骤执行，逐项检查清单，专注解决当前问题。",
+        "把任务拆成步骤，集中注意力排查问题。",
+        "Work through the checklist and verify each step.",
+    ),
+    "analytical": (
+        "分析原理和因果，比较各方案的数据指标和权衡。",
+        "根据假设和证据推导结论，解释算法与架构。",
+        "Evaluate the assumptions, tradeoffs, and underlying mechanism.",
+    ),
+    "whisper": (
+        "压低音量低声耳语，轻声细语。",
+        "嘘，小声一点，别吵醒周围的人。",
+        "Keep your voice down, say it in a hush and whisper.",
+    ),
+    "warm": (
+        "温柔地问候和关照，亲切地表达谢意。",
+        "辛苦了，记得休息，照顾好自己。",
+        "温和地陪伴与耐心倾听，体贴地安抚对方。",
+        "Good night, take care, and thank you for being here.",
+    ),
+    "empathetic": (
+        "我觉得难过、委屈，心里很不好受。",
+        "工作太累了，最近身心疲惫，快撑不住了。",
+        "我理解你受的苦，别苛责自己，先缓缓。",
+        "承接对方的压力和挫败，安慰疲惫、焦虑或伤心的人。",
+        "I'm exhausted and overwhelmed. I feel hurt and could use some support.",
+        "I understand how painful and draining this feels; take a breath and rest.",
+    ),
+    "encouraging": (
+        "加油，别放弃，你一定能做到。",
+        "考试前有些担心，相信自己的准备，尽力就好。",
+        "Keep going. You can do this, and I'm rooting for you.",
+    ),
+    "proud": (
+        "终于成功了，庆祝团队取得的成就。",
+        "真为你的成绩感到自豪，恭喜做得出色！",
+        "We did it! Congratulations on a milestone worth being proud of.",
+    ),
+    "happy": (
+        "太开心了，听到好消息心情特别好！",
+        "我今天过得很愉快，觉得高兴和满足。",
+        "I'm happy and delighted to hear the good news.",
+    ),
+    "amused": (
+        "哈哈，好好笑，你这个笑话真有趣。",
+        "这可把我逗乐了，忍不住笑出了声。",
+        "Haha, that's hilarious! I can't stop laughing.",
+    ),
+    "playful": (
+        "嘿嘿，猜猜我准备了什么小惊喜，逗你玩呢。",
+        "调皮地开个善意的玩笑，留一个彩蛋。",
+        "Playful banter, teasing with a wink and a little mischief.",
+    ),
+    "sarcastic": (
+        "故意反话正说，带着调侃和冷幽默。",
+        "呵，真是个绝妙的主意，又把麻烦留给我了。",
+        "Oh, brilliant, what could possibly go wrong? Dry, ironic sarcasm.",
+    ),
+    "curious": (
+        "我很好奇这是为什么，想弄懂其中的来龙去脉。",
+        "咦，这很有意思，接下来会发生什么？",
+        "I'm curious how this works and want to explore it.",
+    ),
+    "surprised": (
+        "哇，居然是这样，出乎意料！",
+        "这真让人吃惊，没想到会发生这种事。",
+        "Whoa, I didn't see that coming. What an unexpected surprise!",
+    ),
+    "awe": (
+        "宏伟壮丽的景象让我震撼，心里充满敬畏。",
+        "浩瀚宇宙与无垠星空，美得令人屏息。",
+        "An immense, breathtaking sight fills me with wonder and awe.",
+    ),
+    "somber": (
+        "得知故人去世，心情悲痛沉重，为逝者哀悼。",
+        "唉，这个消息令人惋惜，真让人遗憾。",
+        "A solemn farewell and deep grief after the loss of someone dear.",
+    ),
+    "alert": (
+        "警告，安全风险或设备异常，需要提高警惕。",
+        "操作失败，出现错误，检查故障和网络连接。",
+        "Warning: a failure or safety concern requires attention.",
+    ),
+    "urgent": (
+        "情况紧急，突发事故，必须立刻采取行动。",
+        "服务宕机，紧急响应并立即恢复，这是最高优先级。",
+        "Emergency! Immediate action is needed to contain a critical outage.",
+    ),
+}
+_AFFECT_ANCHORS = {
+    eid: (*prototypes, EMOTION_CATALOG[eid]["label_zh"], EMOTION_CATALOG[eid]["label_en"])
+    for eid, prototypes in _AFFECT_PROTOTYPES.items()
+}
 
 _TOOL_HINTS: dict[str, tuple[str, float]] = {
     "web_search": ("curious", 0.14), "search_web": ("curious", 0.14),
@@ -255,6 +300,40 @@ def strip_emotion_markup(text: str) -> tuple[str, str | None]:
     return "".join(out_parts).strip(), state["tag"]
 
 
+def _semantic_evidence(text: str) -> dict[str, float]:
+    redacted = redact_secrets(text)
+    for placeholder in ("[REDACTED]", "[REDACTED_KEY]", "[REDACTED_TOKEN]"):
+        redacted = redacted.replace(placeholder, " ")
+    prose = " ".join(_CODE_SPLIT_RE.split(redacted[:1000])[::2])
+    clauses = tuple(dict.fromkeys(part.strip() for part in _CLAUSE_BOUNDARY_RE.split(prose) if part.strip()))[:6]
+    evidence = dict.fromkeys(EMOTION_IDS, 0.0)
+    if not clauses:
+        return evidence
+    # Score the whole utterance with full weight; sub-clauses carry attenuated secondary weight
+    # so short ambiguous fragments never override a clear full-utterance emotion.
+    whole_text = prose.strip()
+    weighted_samples: list[tuple[str, float]] = [(whole_text, 1.0)] if whole_text else []
+    if len(clauses) > 1:
+        weighted_samples.extend((cl, 0.58) for cl in clauses if cl != whole_text)
+    for sample, scale in weighted_samples:
+        similarity = SemanticSimilarity(sample)
+        negated = _NEGATION_RE.search(sample) is not None
+        ranked = sorted(
+            ((similarity.best(prototypes), eid) for eid, prototypes in _AFFECT_ANCHORS.items()
+             if not (negated and eid in _POLARITY_SENSITIVE)),
+            reverse=True,
+        )
+        affinity, eid = ranked[0]
+        top_family = EMOTION_CATALOG[eid]["family"]
+        rival = next((score for score, other in ranked[1:] if EMOTION_CATALOG[other]["family"] != top_family), ranked[1][0])
+        floor, margin = (0.51, 0.012) if similarity.neural else (0.07, 0.025)
+        threshold = max(floor, rival + margin)
+        if eid != "calm" and affinity >= threshold:
+            weight = min(0.57, 0.21 + 1.25 * (affinity - threshold)) * scale
+            evidence[eid] = max(evidence[eid], weight)
+    return evidence
+
+
 def analyze_turn_emotion(
     user_text: str,
     reply_text: str,
@@ -270,22 +349,24 @@ def analyze_turn_emotion(
     r_clean, inline_tag = strip_emotion_markup(r_raw)
     explicit_id = normalize_emotion_id(existing_tag) or inline_tag
 
-    u_guarded = _NEGATED_URGENCY_RE.sub(" ", _NEGATED_DISTRESS_RE.sub(" ", u_raw))
-    r_guarded = _NEGATED_URGENCY_RE.sub(" ", _NEGATED_DISTRESS_RE.sub(" ", r_clean))
-
-    scores: dict[str, float] = {eid: 0.0 for eid in EMOTION_IDS}
+    scores = {eid: 0.0 for eid in EMOTION_IDS}
     scores["calm"] = 0.18
-
-    for eid, u_w, r_w, pattern in _LEXICAL_RULES:
-        u_hits = len(pattern.findall(u_guarded))
-        r_hits = len(pattern.findall(r_guarded))
-        if u_hits:
-            scores[eid] += u_w + min(0.28, (u_hits - 1) * 0.12)
-        if r_hits:
-            scores[eid] += r_w + min(0.28, (r_hits - 1) * 0.12)
+    if explicit_id is None:
+        u_negated = _NEGATION_RE.search(u_raw) is not None
+        u_ev = _semantic_evidence(u_raw)
+        r_ev = _semantic_evidence(r_clean)
+        for eid in EMOTION_IDS:
+            u_sig = u_ev[eid]
+            r_sig = 0.0 if (u_negated and eid in _POLARITY_SENSITIVE) else r_ev[eid]
+            if eid in ("empathetic", "somber") and u_sig > 0:
+                scores[eid] += u_sig * 1.25 + r_sig * 0.85
+            elif eid == "warm" and (u_ev["empathetic"] > 0 or u_ev["somber"] > 0):
+                scores[eid] += u_sig + r_sig * 0.65
+            else:
+                scores[eid] += u_sig + r_sig
 
     exclamations = r_clean.count("!") + r_clean.count("！") + u_raw.count("!") + u_raw.count("！")
-    if exclamations >= 3 and not _NEGATED_URGENCY_RE.search(u_raw):
+    if exclamations >= 3 and scores["urgent"] > 0:
         scores["urgent"] += 0.16
         scores["surprised"] += 0.10
     elif exclamations >= 1:

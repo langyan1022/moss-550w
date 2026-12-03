@@ -1,4 +1,4 @@
-"""CS-owner HTTP routes for SAG knowledge folders, URL clipping, and BGE 512d vector reindexing."""
+"""CS-owner HTTP routes for SAG knowledge sources and Hermes interop."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from functools import wraps
 
 from aiohttp import web
 
+from hermes_interop import memory_mirror_status, sync_memory_markdown_mirror, sync_skills_mirror
 from sag_sources import (
     add_knowledge_folder,
     get_sag_sources_overview,
@@ -19,9 +20,9 @@ from sag_sources import (
 
 
 def install_brain_sag_source_routes(app, moss, *, json_resp, err_resp, read_dict, read_optional_dict):
-    """Register the seven CS-owner-only /api/brain/sag/* endpoints."""
+    """Register CS-owner-only knowledge source and interop endpoints."""
 
-    def _sag_owner_only(handler):
+    def _owner_only(handler):
         @wraps(handler)
         async def authorized(request):
             ident = request.get("moss_identity")
@@ -30,18 +31,18 @@ def install_brain_sag_source_routes(app, moss, *, json_resp, err_resp, read_dict
                 ok, resolved = auth_check(request)
                 ident = resolved if ok else None
             if not isinstance(ident, dict) or ident.get("role") != "CS" or ident.get("code") != moss.DEFAULT_OWNER:
-                return err_resp("SAG 知识源管理需要 CS 管理员授权。", 403, required_role="CS")
+                return err_resp("此操作需要 CS 管理员授权。", 403, required_role="CS")
             try:
                 return await handler(request, moss.normalize_owner(ident["code"]))
             except (ValueError, TypeError, OSError) as exc:
                 return err_resp(str(exc), 400)
         return authorized
 
-    @_sag_owner_only
+    @_owner_only
     async def sag_sources(request, owner):
         return json_resp(await asyncio.to_thread(get_sag_sources_overview, moss.sag, owner_code=owner))
 
-    @_sag_owner_only
+    @_owner_only
     async def sag_folder_add(request, owner):
         body = await read_dict(request)
         recursive = body.get("recursive", True)
@@ -54,7 +55,7 @@ def install_brain_sag_source_routes(app, moss, *, json_resp, err_resp, read_dict
         )
         return json_resp(await asyncio.to_thread(sync_knowledge_folder, sag, folder["id"], owner_code=owner))
 
-    @_sag_owner_only
+    @_owner_only
     async def sag_folder_sync(request, owner):
         folder_id = int(request.match_info["folder_id"])
         try:
@@ -62,11 +63,11 @@ def install_brain_sag_source_routes(app, moss, *, json_resp, err_resp, read_dict
         except KeyError:
             return err_resp("未找到知识文件夹。", 404)
 
-    @_sag_owner_only
+    @_owner_only
     async def sag_folders_sync_all(request, owner):
         return json_resp(await asyncio.to_thread(sync_all_knowledge_folders, moss.sag, owner_code=owner))
 
-    @_sag_owner_only
+    @_owner_only
     async def sag_folder_remove(request, owner):
         folder_id = int(request.match_info["folder_id"])
         try:
@@ -74,7 +75,7 @@ def install_brain_sag_source_routes(app, moss, *, json_resp, err_resp, read_dict
         except KeyError:
             return err_resp("未找到知识文件夹。", 404)
 
-    @_sag_owner_only
+    @_owner_only
     async def sag_clip_url(request, owner):
         body = await read_dict(request)
         url = body.get("url")
@@ -83,12 +84,38 @@ def install_brain_sag_source_routes(app, moss, *, json_resp, err_resp, read_dict
         result = await ingest_url_to_sag(moss.sag, url, title=str(body.get("title") or ""), owner_code=owner)
         return json_resp(result, status=200 if result["ok"] else 400)
 
-    @_sag_owner_only
+    @_owner_only
     async def sag_reindex(request, owner):
         body = await read_optional_dict(request)
         return json_resp(await asyncio.to_thread(
             reindex_neural_vectors, moss.sag, owner_code=owner, limit=int(body.get("limit", 500)),
         ))
+
+    @_owner_only
+    async def hermes_status(request, owner):
+        try:
+            status = await asyncio.to_thread(memory_mirror_status, moss.drafts.parent, owner_code=owner)
+        except (ValueError, OSError, RuntimeError):
+            return err_resp("无法读取 Hermes 镜像。", 500)
+        return json_resp(status)
+
+    def sync_hermes(owner):
+        data_dir = moss.drafts.parent
+        with moss._db_lock:
+            bundle = moss.soul.export_markdown_bundle(owner_code=owner)
+            skills = moss.jobs.list_skills()
+        return {
+            "memory": sync_memory_markdown_mirror(data_dir, bundle, owner_code=owner),
+            "skills": sync_skills_mirror(data_dir, skills, owner_code=owner),
+        }
+
+    @_owner_only
+    async def hermes_sync(request, owner):
+        try:
+            summary = await asyncio.to_thread(sync_hermes, owner)
+        except (ValueError, TypeError, OSError, RuntimeError):
+            return err_resp("无法同步 Hermes 镜像。", 500)
+        return json_resp(summary)
 
     app.add_routes([
         web.get("/api/brain/sag/sources", sag_sources),
@@ -98,4 +125,6 @@ def install_brain_sag_source_routes(app, moss, *, json_resp, err_resp, read_dict
         web.delete(r"/api/brain/sag/folders/{folder_id:[0-9]{1,18}}", sag_folder_remove),
         web.post("/api/brain/sag/clip-url", sag_clip_url),
         web.post("/api/brain/sag/reindex", sag_reindex),
+        web.get("/api/brain/hermes-interop", hermes_status),
+        web.post("/api/brain/hermes-interop/sync", hermes_sync),
     ])

@@ -33,6 +33,14 @@ DEFAULT_DB = ROOT / "data" / "media.sqlite3"
 DEFAULT_CONFIG = ROOT / "sources.json"
 
 
+SOURCE_ISSUES = {"denied": "读取权限受限", "stale": "文件或目录已变化，请更新媒体索引",
+                 "new": "尚未建立索引", "partial": "只有部分目录可读", "offline": "当前不可用"}
+
+
+def describe_sources(problems):
+    return "。".join(f"来源 {s['id']} {SOURCE_ISSUES.get(s['state'], '需要更新索引')}" for s in problems) + "。"
+
+
 def words(text):
     return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold(), re.UNICODE)
 
@@ -41,12 +49,31 @@ def compact(text):
     return "".join(words(text))
 
 
+def track_key(text):
+    return " ".join(unicodedata.normalize("NFKC", str(text or "")).casefold().split())
+
+
+def browser_audio_supported(item):
+    return Path(item.get("path") or "").suffix.lower() not in BROWSER_UNSUPPORTED_AUDIO
+
+
+def version_label(item, items):
+    key = audio_metadata_key(item.get("title") or "", item.get("artist") or "")
+    peers = [p for p in items if audio_metadata_key(p.get("title") or "", p.get("artist") or "") == key]
+    if len(peers) < 2 or not item.get("path"):
+        return ""
+    path = Path(item["path"])
+    if sum(Path(p.get("path") or "").name.casefold() == path.name.casefold() for p in peers) > 1:
+        return str(Path(path.parent.name) / path.name)
+    return path.name
+
+
 def song_title_key(title):
     return compact(EDITION.sub("", unicodedata.normalize("NFKC", title or "")))
 
 
 def audio_metadata_key(title, artist):
-    return tuple(" ".join(unicodedata.normalize("NFKC", part).casefold().split()) for part in (title, artist))
+    return track_key(title), track_key(artist)
 
 
 def same_song(item, previous):

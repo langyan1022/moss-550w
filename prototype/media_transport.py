@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import math
 import re
 
@@ -103,3 +104,134 @@ def transport_reply(transport, report):
     if type(position) not in (int, float) or not math.isfinite(position) or position < 0:
         raise ValueError("播放器回执缺少有效的播放位置")
     return queue_reply + {"paused": f"已暂停{title}。", "playing": f"正在播放{title}。", "stopped": f"已停止{title}，播放位置已回到起点。"}[event]
+
+
+PLAY_CLAIM = re.compile(
+    r"(?<!没)(?<!未)(?<!不)(?<!还没)(?<!没能)(?<!暂未)(?<!无法)(?<!没办法)"
+    r"(?<!要不要)(?<!要不要我)(?<!需要我)(?<!要我)(?<!让我)(?<!可以)(?<!我能)(?<!如果)(?<!假如)(?<!如果我)(?<!假如我)"
+    r"(?<!说)(?<!\")(?<!')(?<!“)(?<!「)(?<!『)"
+    r"(?:"
+    r"(?:已经|正在|已|刚刚|刚才)(?:为(?:您|你)|帮(?:您|你)|给(?:您|你))?(?:开始|成功)?(?:播放|播出|放了|放上|播上|打开了)|"
+    r"(?:播放|播出)(?:了《|成功|完毕)|"
+    r"(?:给|帮|为)(?:您|你)(?:放上了?|播上了?|打开了?|放了|播了|播放了|放一?首《|播一?首《)|"
+    r"(?:给|帮|为)(?:您|你)?安排上了[，,\s]*《|安排上了[，,\s]*《|"
+    r"放起来了|播起来了|开播了|(?:点开|加载|载入)了《|"
+    r"已在\s*B\s*站找到.{0,16}视频|正在加载第\s*\d+\s*个|已切换到第\s*\d+\s*个视频"
+    r")",
+    re.I,
+)
+
+
+DIRECT_PLAY = re.compile(r"(?:(?:请|那就|现在|直接|就|赶紧)\s*)+(?:播(?:放)?|放)(?:这(?:一)?首|它)?(?:吧|啊|呀|呗)?"
+                         r"(?:[,，。!！\s]+(?:别废话了?|不用再问了?|别问了?|不用问了?))?[。!！]*")
+
+
+def followup_song(text, context, turns, player=None, queued_player=None, *, identified_audio=None):
+    if not turns or not DIRECT_PLAY.fullmatch(text.strip()):
+        return None
+    chat = turns[-1].get("chat_id")
+    for turn in reversed(turns[-4:]):
+        if turn.get("chat_id") != chat or turn.get("status") != "replied":
+            break
+        media = turn.get("media") or {}
+        identified = identified_audio if turn is turns[-1] else None
+        if identified and "unavailable_ordinal" in identified:
+            return {"action": "select", "current": True, "play": True, "mode": "track"}
+        selected = identified or media.get("suggested") or media.get("selected")
+        if selected and selected.get("kind") == "audio":
+            key = selected["media_id"]
+            if player and player.get("media_id") == key and player.get("state") in {"playing", "buffering"}:
+                state = "正在本页播放" if player["state"] == "playing" else "正在本页缓冲"
+                return {"action": "playback_note", "note": f"《{selected['title']}》{state}。", "identified_audio": identified}
+            if queued_player and queued_player.get("media_id") == key:
+                return {"action": "playback_note", "note": f"《{selected['title']}》正在本页等待开播。", "identified_audio": identified}
+            if identified:
+                return {"action": "select", "current": True, "play": True, "mode": "track"}
+            items = (context or {}).get("items") or []
+            index = next((i for i, item in enumerate(items, 1) if item.get("media_id") == key), None)
+            if index is not None:
+                return {"action": "select", "index": index, "play": True, "mode": "track"}
+            return {"action": "named_song", "title": selected["title"], "artist": selected.get("artist", ""),
+                    "play": True, "mode": "track"}
+        if DIRECT_PLAY.fullmatch(turn["user"].strip()):
+            continue
+        if not turn.get("source") and len(turn["user"].strip()) <= 80:
+            return {"action": "retry_named", "text": turn["user"]}
+        break
+    return {"action": "playback_note", "note": "这段对话里暂时没有待播放的曲目。"}
+
+
+def verified_media_answer(answer, media=None, receipts=()):
+    def asserted_play_claim():
+        for match in PLAY_CLAIM.finditer(answer):
+            before = answer[:match.start()]
+            if any(before.rfind(opener) > before.rfind(closer) for opener, closer in (("“", "”"), ("「", "」"), ("『", "』"))):
+                continue
+            if any(before.count(mark) % 2 for mark in ('"', "'", "`")):
+                continue
+            clause_start = max((before.rfind(mark) for mark in "，,。；;！!？?\n"), default=-1) + 1
+            if re.search(r"如果|假如|假设|要是|比如|例如|没能|无法|还没|暂未|要不要|需要我|推荐|建议|模型说|回复是|例子|示例", before[clause_start:]):
+                continue
+            return True
+        return False
+
+    if not asserted_play_claim() and not re.search(r"(?:源文件|音轨)时长已(?:经)?(?:估算|推算)", answer):
+        return answer
+    view = media or {}
+    played = next((record["result"] for record in receipts if record["tool"] == "play_media"
+                   and record["result"].get("status") == "played"), None)
+    if played is None and view.get("autoplay") and (view.get("playback") or {}).get("status") == "played":
+        played = view["playback"]
+    if played:
+        return f"测试播放器已播完《{played['title']}》的 {played['clip_s']:g} 秒片段。"
+    if view.get("autoplay") and view.get("play_mode") == "track" and view.get("selected"):
+        return f"已向浏览器请求播放《{view['selected']['title']}》。"
+    return "本轮没有收到播放器的播放回执。"
+
+
+def recover_artist_request(text, turns, chat_id, latest_start=None, *, classify):
+    reactions = {"啥玩意", "什么玩意", "哎", "唉"}
+    retry = {"怎么没放", "怎么没播", "怎么没播放", "那就放啊", "那就播啊", "再试一次"}
+    def wording(s):
+        return s.strip().rstrip("。！？!?…").strip()
+    followup = wording(text)
+    if followup not in reactions | retry:
+        return None
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
+    for turn in reversed(turns[-3:]):
+        if turn.get("chat_id") != chat_id or turn.get("status") != "replied":
+            return None
+        try:
+            if datetime.fromisoformat(turn["created_at"]) < cutoff:
+                return None
+        except (KeyError, ValueError, TypeError):
+            return None
+        original = wording(turn.get("user", ""))
+        media = turn.get("media") or {}
+        started = (turn.get("browser_playback") or {}).get("event") == "started"
+        if turn.get("retried_artist_turn") and followup in retry:
+            note = "上次重试已收到开始播放的回执。" if started else "上次重试还没有收到开始播放的回执。"
+            return {"action": "playback_note", "note": note}
+        if media.get("autoplay") or started or media.get("playback") or turn.get("receipt"):
+            return None
+        actions = set(turn.get("media_actions") or ())
+        tools_used = {entry.get("tool") for entry in turn.get("native_receipts") or ()}
+        if actions - {"search"} or tools_used - {"search_media"}:
+            return None
+        if original in reactions:
+            continue
+        if not (actions or tools_used) or not media.get("items"):
+            return None
+        intent = classify(original, None)
+        if not intent or intent["action"] != "listen" or not intent.get("artist"):
+            return None
+        if latest_start and latest_start.get("at"):
+            try:
+                if datetime.fromisoformat(latest_start["at"]) >= datetime.fromisoformat(turn["created_at"]):
+                    return None
+            except (TypeError, ValueError):
+                return None
+        if followup in reactions:
+            return {"action": "playback_note", "note": "刚才只收到了歌曲检索结果，播放器没有确认切歌。"}
+        return {**intent, "retried_artist_turn": turn["id"]}
+    return None

@@ -224,6 +224,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/hardware/moss/stream", "/api/runtime-log/source",
         "/api/online-music/browse", "/api/mcp/servers", "/api/mcp/elicitations", "/api/mcp/progress",
         "/api/desktop/uia", "/api/desktop/som", "/api/brain/sag/sources",
+        "/api/brain/hermes-interop",
     })
     ADMIN_WRITE_PATHS = frozenset({
         "/api/select-model", "/api/console-settings/providers", "/api/console-settings/library",
@@ -239,6 +240,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/shutdown", "/api/approve", "/api/timer-dismiss", "/api/notes",
         "/api/context/ocr", "/api/context/jev-handoff", "/api/context/vision-to-sag", "/api/prepare-speech",
         "/api/mcp/servers", "/api/mcp/test", "/api/desktop/uia/action",
+        "/api/brain/hermes-interop/sync",
     })
     ADMIN_WRITE_PREFIXES = (
         "/api/watchers/", "/api/rsi/lessons/", "/api/skills/", "/api/auth/users/",
@@ -311,11 +313,11 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
             "/api/hardware/moss/audio": "application/octet-stream",
             "/api/context/ocr": "image/png",
         }.get(request.path, "application/json")
-        empty_sag_action = not request.can_read_body and (
-            request.path in {"/api/brain/sag/folders/sync-all", "/api/brain/sag/reindex"}
+        empty_brain_action = not request.can_read_body and (
+            request.path in {"/api/brain/sag/folders/sync-all", "/api/brain/sag/reindex", "/api/brain/hermes-interop/sync"}
             or (request.path.startswith("/api/brain/sag/folders/") and request.path.endswith("/sync"))
         )
-        if request.method == "POST" and request.content_type != expected_type and not empty_sag_action:
+        if request.method == "POST" and request.content_type != expected_type and not empty_brain_action:
             raise web.HTTPUnsupportedMediaType()
         started = perf_counter()
         path = request.path
