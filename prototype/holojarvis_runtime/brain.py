@@ -186,14 +186,13 @@ class Brain:
         self._dispatch = dispatch
         self._ro_cache = {}
         self._duplicate_hits = 0
+        self._signature_counts = {}
+        self._signature_failures = {}
 
     def unlock_tools(self, new_tools: list[dict]) -> list[str]:
-        """Dynamically attach allowlisted tools mid-turn (used by run_custom_skill) for subsequent iterations."""
-        cap = (16 if self._compact_tools else 24)
+        """Append newly discovered schemas without changing the cached tool prefix."""
         added = []
         for t in new_tools or ():
-            if len(self._tools) >= cap:
-                break
             name = t.get("name") if isinstance(t, dict) else None
             if not name or name in self._tool_names:
                 continue
@@ -228,6 +227,26 @@ class Brain:
             parts.append(f"{ks}={val_s}")
         return ", ".join(parts)[:80]
 
+    @staticmethod
+    def _tool_result_failed(name: str, output: str) -> bool:
+        """Recognize ordinary tool errors that dispatch returns as text or JSON."""
+        result = str(output or "").strip()
+        if not result or result.startswith((
+            f"工具「{name}」执行失败", "查询失败", "网络请求失败", "无法连接", "请求超时", "读取失败",
+            "抓取网页失败", "网页返回状态码", "当前无法连接", "当前为非管理员", "拒绝", "链接内容类型",
+            "无法解析", "无法计算", "未找到", "暂未", "不支持", "格式有误", "请提供", "需要",
+            "安全策略", "args_json ", "调用或查看 MCP", "mode=call ", "参数无效", "执行失败：",
+            "未知的", "请先", "没有找到", "设备不存在", "无效", "失败", "错误",
+        )) or "MCP 未能完成这次请求" in result:
+            return True
+        if result.startswith("{"):
+            try:
+                payload = json.loads(result)
+            except json.JSONDecodeError:
+                return False
+            return isinstance(payload, dict) and (payload.get("ok") is False or payload.get("success") is False or bool(payload.get("error")))
+        return False
+
     async def _exec_one(self, tc_id, name, args, *, is_parallel=False):
         if self._is_cancelled():
             raise asyncio.CancelledError("turn cancelled")
@@ -238,7 +257,12 @@ class Brain:
             result = await self._dispatch(name, args)
             output = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
             ms = round((perf_counter() - started) * 1000)
-            self._emit_trace({"id": tc_id, "name": name, "status": "ok", "ms": ms, "parallel": is_parallel, "args": args_preview})
+            soft_failed = self._tool_result_failed(name, output)
+            entry = {"id": tc_id, "name": name, "status": "error" if soft_failed else "ok", "ms": ms,
+                     "parallel": is_parallel, "args": args_preview}
+            if soft_failed:
+                entry["error"] = "soft_failure"
+            self._emit_trace(entry)
             return output
         except asyncio.CancelledError:
             raise
@@ -251,6 +275,7 @@ class Brain:
 
     async def _run_tools(self, tool_calls):
         prepared = []
+        call_signatures = {}
         for tc in tool_calls:
             fn = tc["function"]
             if fn["name"] not in self._tool_names:
@@ -260,8 +285,22 @@ class Brain:
             if repair_err or args is None:
                 prepared.append((tc["id"], None, f"工具参数错误（{repair_err}），请修正参数后重试。"))
                 continue
+            signature = (fn["name"], json.dumps(args, sort_keys=True, ensure_ascii=False))
+            prior = self._signature_counts.get(signature, 0)
+            self._signature_counts[signature] = prior + 1
+            if self._signature_failures.get(signature, 0) >= 2 or prior >= 2:
+                message = (
+                    f"【防死循环熔断】工具 {fn['name']} 已使用相同参数连续执行多次且未取得进展。"
+                    "请更换参数、尝试其他工具，或直接如实向用户说明当前状况。"
+                )
+                prepared.append((tc["id"], None, message))
+                self._emit_trace({
+                    "id": tc["id"], "name": fn["name"], "status": "error", "ms": 0,
+                    "parallel": False, "args": self._sanitize_args_preview(args), "error": "stuck_loop_guard",
+                })
+                continue
             if fn["name"] in self._idempotent_tools:
-                cache_key = (fn["name"], json.dumps(args, sort_keys=True, ensure_ascii=False))
+                cache_key = signature
                 if cache_key in self._ro_cache:
                     self._duplicate_hits += 1
                     prev = str(self._ro_cache[cache_key])
@@ -271,6 +310,7 @@ class Brain:
                         f"本轮已使用相同参数调用过工具「{fn['name']}」，无需重复查询，请直接结合以下结果回答或改用其他工具：\n{prev[:600]}",
                     ))
                     continue
+            call_signatures[len(prepared)] = signature
             prepared.append((tc["id"], (fn["name"], args), None))
 
         valid_indices = [i for i, (_, call, _) in enumerate(prepared) if call is not None]
@@ -297,17 +337,25 @@ class Brain:
         for i in valid_indices:
             name, args = prepared[i][1]
             out_s = str(outputs[i] or "").strip()
-            is_err = (not out_s) or out_s.startswith((
-                f"工具「{name}」执行失败", "查询失败", "网络请求失败", "无法连接", "请求超时", "读取失败",
-                "抓取网页失败", "网页返回状态码", "当前无法连接", "当前为非管理员", "拒绝", "链接内容类型",
-                "无法解析", "无法计算", "未找到", "暂未", "不支持", "格式有误", "请提供",
-            ))
+            is_err = self._tool_result_failed(name, out_s)
+            signature = call_signatures[i]
+            self._signature_failures[signature] = self._signature_failures.get(signature, 0) + 1 if is_err else 0
             if name in self._idempotent_tools and not is_err:
-                cache_key = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
-                self._ro_cache[cache_key] = outputs[i]
+                self._ro_cache[signature] = outputs[i]
 
         if any(prepared[i][1][0] not in self._idempotent_tools for i in valid_indices):
             self._ro_cache.clear()
+            if any(
+                prepared[i][1][0] not in self._idempotent_tools
+                and not self._tool_result_failed(prepared[i][1][0], outputs[i])
+                for i in valid_indices
+            ):
+                # A successful write can change a read-only result, so its old
+                # signature is a new query rather than another stuck repeat.
+                for signature in tuple(self._signature_counts):
+                    if signature[0] in self._idempotent_tools:
+                        self._signature_counts.pop(signature, None)
+                        self._signature_failures.pop(signature, None)
 
         for i, (tc_id, call, err_msg) in enumerate(prepared):
             content = outputs[i] if call is not None else err_msg
@@ -359,6 +407,8 @@ class Brain:
                          stream_prose=False):
         if required_tool is not None and required_tool not in self._tool_names:
             raise ValueError("指定的首轮工具未注册")
+        self._signature_counts.clear()
+        self._signature_failures.clear()
         unlock_tok = RUNTIME_TOOL_UNLOCK.set(self.unlock_tools)
         try:
             return await self._ask_stream_impl(

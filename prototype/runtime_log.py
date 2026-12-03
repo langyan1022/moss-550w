@@ -31,6 +31,7 @@ from cognitive_utils import TOOL_DISPLAY_NAMES
 
 TOOLS = {
     **TOOL_DISPLAY_NAMES,
+    "discover_tools": "按需发现工具",
     "search_media": "媒体检索",
     "search_tracks": "媒体检索",
     "inspect_audio": "音频读取",

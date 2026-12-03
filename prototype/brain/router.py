@@ -7,6 +7,7 @@ import unicodedata
 import numpy as np
 
 from brain.prompts import FAREWELL_RE, is_emotion_vent
+from brain.tool_discovery import has_discovery_alias
 from sag_knowledge import embed_text_local
 from brain.registry import (
     ALL_TOOL_SPECS,
@@ -28,6 +29,7 @@ from brain.registry import (
     DELETE_ROUTINE_TOOL,
     DESKTOP_UIA_TOOL,
     DEVICE_STATUS,
+    DISCOVER_TOOLS,
     FETCH_WEB_TOOL,
     FORGET_MEMORY_TOOL,
     FUI_WIDGET_TOOL,
@@ -60,6 +62,7 @@ from brain.registry import (
     SEARCH_NOTES,
     SLEEP_TIMER_TOOL,
     SONG,
+    TOOL_BY_NAME,
     UI_ACTION_TOOL,
     VOLUME,
     WEATHER,
@@ -345,16 +348,22 @@ def select_tools_for_turn(
     length=None,
     plain_prose: bool = False,
     allowed_tools: set[str] | frozenset[str] | None = None,
+    keepalive_tool_names: frozenset[str] | set[str] = frozenset(),
 ) -> list[dict]:
     """Intent-aware dynamic tool assembly: keeps cloud lean, brings local 4B to parity, and preserves compound tools."""
     if required and not compound_request:
-        return [required]
-    if literal_repeat or one_action or (length and plain_prose and not required):
+        selected = [required] if allowed_tools is None or required["name"] in allowed_tools else []
+        if selected and model_id != "local" and (allowed_tools is None or "discover_tools" in allowed_tools):
+            selected.append(DISCOVER_TOOLS)
+        return selected
+    semantic_candidates = _semantic_tool_candidates(text)
+    discovery_hint = has_discovery_alias(text) and not is_emotion_vent(text)
+    if literal_repeat or one_action or (length and plain_prose and not required and not semantic_candidates and not keepalive_tool_names and not discovery_hint):
         return []
     plain = unicodedata.normalize("NFKC", str(text or "")).strip()
     if plain_prose and not compound_request and not required and FAREWELL_RE.fullmatch(plain):
         return []
-    if model_id == "local" and plain_prose and not compound_request and not required and not _semantic_tool_candidates(text):
+    if model_id == "local" and plain_prose and not compound_request and not required and not semantic_candidates and not keepalive_tool_names and not discovery_hint:
         return []
 
     earlier_tools = set((earlier or {}).get("holo_tools") or ())
@@ -373,7 +382,8 @@ def select_tools_for_turn(
         tools = [required] if required else []
         tools.extend(CLOUD_CORE_TOOLS)
         _add_shared_packs(tools, text, wide=compound_request, **shared_kw)
-        tools.extend(_semantic_tool_candidates(text))
+        tools.extend(semantic_candidates)
+        tools.extend(TOOL_BY_NAME[name].schema for name in keepalive_tool_names if name in TOOL_BY_NAME)
         if "需要" in earlier_reply and "背景" in text:
             tools.append(FETCH_WEB_TOOL)
     else:
@@ -433,8 +443,13 @@ def select_tools_for_turn(
                 score = 240
             prioritized.append((score, t))
 
-        for t in _semantic_tool_candidates(text):
+        for t in semantic_candidates:
             prioritized.append((140, t))
+        for name in keepalive_tool_names:
+            if name in TOOL_BY_NAME:
+                prioritized.append((275, TOOL_BY_NAME[name].schema))
+        if not plain_prose or discovery_hint or (semantic_candidates and len(semantic_candidates) < 2):
+            prioritized.append((210, DISCOVER_TOOLS))
 
         if "需要" in earlier_reply and "背景" in text:
             prioritized.append((160, FETCH_WEB_TOOL))

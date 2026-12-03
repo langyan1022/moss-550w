@@ -50,6 +50,7 @@ _WEEKDAY_ZH = ("星期一", "星期二", "星期三", "星期四", "星期五", 
 
 
 _TOOL_GUIDES: dict[str, str] = {
+    "discover_tools": "当前可用工具里缺少所需能力时，先调用 discover_tools(query=需求关键词) 按需检索并立即解锁对应工具后再执行",
     "get_news_headlines": "问今天新闻/热搜优先调用 get_news_headlines",
     "fetch_web_page": "追问某条新闻详情或给出 http/https 链接时用 fetch_web_page 深读正文（口语回复不念冗长 URL）",
     "web_search": "实时资讯与公开资料检索用 web_search",

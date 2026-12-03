@@ -28,6 +28,7 @@ SAG_PUBLIC_SOURCES: frozenset[str] = frozenset({"web"})
 
 # Single source of truth for human-readable tool labels (re-exported by brain.registry for compatibility).
 TOOL_DISPLAY_NAMES: dict[str, str] = {
+    "discover_tools": "按需发现工具",
     "get_time": "时钟与世界时区",
     "get_weather": "天气",
     "get_news_headlines": "实时新闻头条",

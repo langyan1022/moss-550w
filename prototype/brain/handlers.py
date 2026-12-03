@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 from typing import Any, Callable
 
 from device_status import DEFAULT_DEVICE_CACHE  # noqa: F401
+from holojarvis_runtime.brain import RUNTIME_TOOL_UNLOCK
+from brain.tool_discovery import search_tool_specs
 from brain.handler_core import (
     _device_cache,
     _h_calculate_date,
@@ -106,10 +109,47 @@ class BrainTurnContext:
     lookup_weather: Callable[..., Any]
     allow_own_personal: bool = True
     web_search_calls: int = 0
+    allowed_tools: set[str] | frozenset[str] | None = None
+    unlocked_tools: set[str] = field(default_factory=set)
+    available_tools: set[str] = field(default_factory=set)
+    no_weather_lookup: bool = False
     _extra: dict = field(default_factory=dict)
 
 
+async def _h_discover_tools(ctx: BrainTurnContext, args: dict) -> str:
+    """Reveal and attach permitted tool schemas without changing the existing prefix."""
+    try:
+        limit = max(1, min(8, int(args.get("limit", 5))))
+    except (TypeError, ValueError):
+        limit = 5
+    specs = search_tool_specs(
+        str(args.get("query") or ""), limit=limit,
+        is_host_owner=ctx.is_host_owner, ignore_memory=ctx.ignore_memory,
+        allowed_tools=ctx.allowed_tools, exclude_names=ctx.available_tools,
+        no_weather_lookup=ctx.no_weather_lookup,
+    )
+    unlock_fn = RUNTIME_TOOL_UNLOCK.get(None)
+    unlocked = unlock_fn([spec.schema for spec in specs]) if unlock_fn and specs else []
+    ctx.unlocked_tools.update(unlocked)
+    ctx.available_tools.update(unlocked)
+    by_name = {spec.name: spec for spec in specs}
+    items = []
+    for name in unlocked:
+        spec = by_name.get(name)
+        if spec is None:
+            continue
+        schema = spec.schema["input_schema"]
+        items.append({
+            "name": name,
+            "description": spec.schema["description"][:105],
+            "parameters": list(schema["properties"])[:6],
+            "required": schema["required"],
+        })
+    return json.dumps({"unlocked_tools": items, "next": "可在本轮下一步立即调用以上工具。"}, ensure_ascii=False)
+
+
 TOOL_HANDLERS: dict[str, Callable[[BrainTurnContext, dict], Any]] = {
+    "discover_tools": _h_discover_tools,
     "get_time": _h_get_time,
     "get_volume": _h_get_volume,
     "list_timers": _h_list_timers,
@@ -184,6 +224,7 @@ __all__ = [
     "_h_create_timer",
     "_h_delete_recurring_task",
     "_h_draft_chat_reply",
+    "_h_discover_tools",
     "_h_fetch_web_page",
     "_h_forget_user_memory",
     "_h_get_device_status",

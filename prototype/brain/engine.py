@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+from itertools import islice
 import os
 import re
 from time import monotonic
 import unicodedata
 
 from brain.handlers import BrainTurnContext, TOOL_HANDLERS, _SAFE_SKILL_UNLOCK_ALLOWLIST
-from brain.action_verifier import detect_unverified_action_claim, has_action_receipt, verify_or_retry_action_claim
+from brain.action_verifier import TurnActionReceipt, detect_unverified_action_claim, evaluate_tool_receipt, verify_or_retry_action_claim
 from brain.prompts import (
     DAY_FOLLOWUP,
     FAREWELL_RE,
@@ -21,7 +22,7 @@ from brain.prompts import (
     strip_echoed_user_prefix,
     wants_one_action,
 )
-from brain.registry import CAPABILITIES, CLOCK, IDEMPOTENT_READONLY_TOOLS, JEV, PARALLEL_SAFE_TOOLS, SONG, WEATHER, ab as _ab
+from brain.registry import ALL_TOOL_SPECS, CAPABILITIES, CLOCK, IDEMPOTENT_READONLY_TOOLS, JEV, PARALLEL_SAFE_TOOLS, SONG, WEATHER, ab as _ab
 from brain.router import (
     COMPOUND_OTHER_INTENT,
     DIET_CADENCE_ONLY_TOPIC,
@@ -55,6 +56,7 @@ from brain.weather_flow import (
     weather_result,
     weather_retry_intent,
 )
+from brain.working_state import build_working_state, resolve_working_keepalive
 from cognitive_utils import redact_secrets
 from colloquial_zh import normalize_colloquial_erhua, normalize_weather_erhua
 from holo_kernel import run_holo
@@ -113,10 +115,15 @@ async def answer(
     required = JEV if jev is not None else SONG if named else None
     day_follow = DAY_FOLLOWUP.fullmatch(weather_text.strip())
     short_follow = SHORT_FOLLOWUP.fullmatch(text.strip())
-    earlier = next(moss._recent_turns(turn["chat_id"], before=turn["id"]), {}) if (not required or compound_request) else {}
+    recent_turns = list(islice(moss._recent_turns(turn["chat_id"], before=turn["id"]), 4))
+    earlier = recent_turns[0] if recent_turns and (not required or compound_request) else {}
     pending = active_weather_clarification(earlier, turn)
     turn_owner = turn.get("owner_code") or (moss.chat_owner(turn["chat_id"]) if hasattr(moss, "chat_owner") else "MOSS")
     is_host_owner = (turn_owner or "MOSS") == "MOSS"
+    working_state = build_working_state(
+        moss, turn, recent_turns=recent_turns, configured_location=configured_location,
+        browser_location=browser_location, is_host_owner=is_host_owner, ignore_memory=ignore_memory,
+    )
     allow_own_personal = not (ignore_memory or other_person_query(text))
     allow_personal = is_host_owner and allow_own_personal
     previous_weather, choices, weather_versions = weather_input(moss, earlier, ignore_memory)
@@ -399,6 +406,7 @@ async def answer(
     literal_repeat = bool(re.match(r"(?:请)?(?:原样复述|逐字复述|把刚才的安排压成|用三百字描述|只回复|翻译以下文字)", text))
 
     used: list[str] = []
+    receipts: list[TurnActionReceipt] = []
     last_write = 0.0
     published_preview = ""
     sent_paragraph_end = False
@@ -424,7 +432,8 @@ async def answer(
     client = moss.model_client()
 
     has_topic = has_any_tool_topic(colloquial_text, weather_text, text, earlier if isinstance(earlier, dict) else None)
-    plain_prose = not (required or has_topic or day_follow or (previous_weather and short_follow))
+    continuation, keepalive = resolve_working_keepalive(plain, working_state, is_farewell=bool(FAREWELL_RE.fullmatch(plain)))
+    plain_prose = not (required or has_topic or day_follow or (previous_weather and short_follow) or continuation)
     one_action = plain_prose and wants_one_action(text)
     length = reply_length(text) if not required else None
     tools = select_tools_for_turn(
@@ -433,7 +442,7 @@ async def answer(
         song_requested=song_requested, follow_play_hint=follow_play_hint, earlier_music=earlier_music,
         day_follow=bool(day_follow), previous_weather=previous_weather, literal_repeat=literal_repeat,
         compound_request=compound_request, one_action=one_action, length=length, plain_prose=plain_prose,
-        allowed_tools=allowed_tools,
+        allowed_tools=allowed_tools, keepalive_tool_names=keepalive,
     )
     if allowed_tools is not None:
         tools = [t for t in tools if (t.get("name") or (t.get("function") or {}).get("name")) in allowed_tools]
@@ -450,6 +459,8 @@ async def answer(
         nearby_location=nearby_location, location=location, day_follow=day_follow, short_follow=short_follow,
         follow_forecast=follow_forecast, song_requested=song_requested, offered_song=offered_song,
         used=used, current_row=current, retain_weather_memory=retain_weather_memory, lookup_weather=lookup,
+        allowed_tools=allowed_tools, available_tools={t["name"] for t in tools},
+        unlocked_tools=set(), no_weather_lookup=bool(NO_LOOKUP.search(text)),
     )
 
     async def dispatch(name, args):
@@ -461,17 +472,14 @@ async def answer(
         handler = TOOL_HANDLERS.get(name)
         if handler is None:
             raise ValueError("本轮没有对应的工具。")
-        res_text = await handler(ctx, args or {})
-        stripped_res = res_text.lstrip() if isinstance(res_text, str) else ""
-        err_prefix = (
-            "当前为非管理员", "安全策略", "args_json ", "调用或查看 MCP", "mode=call ",
-            "需要指定", "参数无效", "执行失败：", "未找到名为", "未知的", "不支持",
-        )
-        soft_failed = bool(
-            isinstance(res_text, str)
-            and (stripped_res.startswith(err_prefix) or "MCP 未能完成这次请求" in stripped_res)
-        )
-        if name != "get_weather" and not soft_failed and has_action_receipt(name, res_text if isinstance(res_text, str) else ""):
+        try:
+            res_text = await handler(ctx, args or {})
+        except Exception as exc:
+            receipts.append(TurnActionReceipt(name, False, redact_secrets(str(exc))[:120]))
+            raise
+        receipt_ok, receipt = evaluate_tool_receipt(name, args, res_text, media_state=current().get("media"), redact=redact_secrets)
+        receipts.append(receipt)
+        if name != "get_weather" and receipt_ok:
             used.append(name)
             moss._update(current(), holo_tools=list(used))
         if moss.model_id == "local" and isinstance(res_text, str) and len(res_text) > 1800:
@@ -481,7 +489,7 @@ async def answer(
     def on_text(content):
         nonlocal last_write, published_preview, sent_paragraph_end, sent_first_sentence
         if content and (filter_unverified_media_reply(content) != content or not literal_repeat and
-            detect_unverified_action_claim(user_text=text, reply_text=content, available_tools=tools, executed_tools=used, media=moss._get(turn["id"]).get("media"))):
+            detect_unverified_action_claim(user_text=text, reply_text=content, available_tools=ctx.available_tools, executed_tools=used, media=moss._get(turn["id"]).get("media"), receipts=receipts)):
             content = ""
         if content == published_preview:
             return
@@ -658,7 +666,7 @@ async def answer(
         elif browser_location and not ignore_memory and weather_turn:
             lat, lon = (round(browser_location[axis], 1) or 0.0 for axis in ("latitude", "longitude"))
             prompt += f"\n当前环境位置：浏览器定位可用，约纬度{lat:.1f}°、经度{lon:.1f}°。"
-        return prompt
+        return prompt + ("\n" + working_state.block_text if working_state.block_text else "")
 
     system = _assemble_prompt_for(moss.model_id, tools)
 
@@ -723,7 +731,7 @@ async def answer(
             song_requested=song_requested, follow_play_hint=follow_play_hint, earlier_music=earlier_music,
             day_follow=bool(day_follow), previous_weather=previous_weather, literal_repeat=literal_repeat,
             compound_request=compound_request, one_action=one_action, length=length, plain_prose=plain_prose,
-            allowed_tools=allowed_tools,
+            allowed_tools=allowed_tools, keepalive_tool_names=keepalive,
         )
         if allowed_tools is not None:
             c_tools = [t for t in c_tools if (t.get("name") or (t.get("function") or {}).get("name")) in allowed_tools]
@@ -737,8 +745,10 @@ async def answer(
             if cands:
                 run_kwargs["cascade_context_fn"] = _cascade_context
     answer_text = await holo_fn(**run_kwargs)
+    if ctx.unlocked_tools:
+        run_kwargs["tools"] = [*tools, *(spec.schema for spec in ALL_TOOL_SPECS if spec.name in ctx.unlocked_tools)]
     answer_text, self_corrected_tool = await verify_or_retry_action_claim(
-        user_text=text, reply_text=answer_text, available_tools=tools, executed_tools=used,
+        user_text=text, reply_text=answer_text, available_tools=ctx.available_tools, executed_tools=used, receipts=receipts,
         history=history, holo_fn=holo_fn, run_kwargs=run_kwargs, media_getter=lambda: moss._get(turn["id"]).get("media"),
         clear_preview=lambda: on_text(""), enabled=not (literal_repeat or token.cancelled or moss.closing or required))
     if not literal_repeat and answer_text:
@@ -748,23 +758,12 @@ async def answer(
         or (allow_own_personal and (sag_auto_block or wm_skill_lines or ("用户画像档案" in soul_block) or ("长期协作信念" in soul_block)))
     )
     turn_trace = build_turn_trace(
-        moss_model_id=str(moss.model_id or ""),
-        moss_model_name=str(moss.model_name or ""),
-        is_local_model=is_local_model,
-        failover_info=failover_info,
-        tool_trace_list=tool_trace_list,
-        used=used,
-        allow_own_personal=allow_own_personal,
-        eff_soul_static=eff_soul_static,
-        soul_static_block=soul_static_block,
-        eff_soul_profile=eff_soul_profile,
-        soul_profile_block=soul_profile_block,
-        eff_sag=eff_sag,
-        sag_auto_block=sag_auto_block,
-        sag_hit_items=sag_hit_items,
-        rsi_applied_trace=rsi_applied_trace,
-        rsi_suppressed_trace=rsi_suppressed_trace,
-        self_corrected_tool=self_corrected_tool,
+        moss_model_id=str(moss.model_id or ""), moss_model_name=str(moss.model_name or ""),
+        is_local_model=is_local_model, failover_info=failover_info, tool_trace_list=tool_trace_list, used=used,
+        allow_own_personal=allow_own_personal, eff_soul_static=eff_soul_static, soul_static_block=soul_static_block,
+        eff_soul_profile=eff_soul_profile, soul_profile_block=soul_profile_block, eff_sag=eff_sag,
+        sag_auto_block=sag_auto_block, sag_hit_items=sag_hit_items, rsi_applied_trace=rsi_applied_trace,
+        rsi_suppressed_trace=rsi_suppressed_trace, self_corrected_tool=self_corrected_tool,
     )
     row = _record_done(personal_ctx=used_personal, extra_tokens=usage_totals, trace=turn_trace)
     compiled_tools = collect_compilable_tools(tool_trace_list, used, _SAFE_SKILL_UNLOCK_ALLOWLIST)

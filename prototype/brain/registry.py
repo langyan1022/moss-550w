@@ -475,8 +475,19 @@ UI_ACTION_TOOL = schema(
     ["action"],
 )
 CAPABILITIES = schema("list_capabilities", "查看当前 MOSS 已经接通的能力和入口。")
+DISCOVER_TOOLS = schema(
+    "discover_tools",
+    "按需求关键词检索当前可用工具，并在本轮立即解锁匹配的能力；找不到所需工具时先调用。",
+    {
+        "query": {"type": "string", "description": "所需能力的简短关键词或一句话。"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 8, "default": 5,
+                  "description": "最多解锁的工具数（1 到 8，默认 5）。"},
+    },
+    ["query"],
+)
 
 ALL_TOOL_SPECS: tuple[ToolSpec, ...] = (
+    ToolSpec(DISCOVER_TOOLS, "discovery", is_readonly=True, parallel_safe=True, cloud_core=True),
     ToolSpec(CLOCK, "clock", is_readonly=True, parallel_safe=True, cloud_core=True, local_always=True),
     ToolSpec(WEATHER, "weather", is_readonly=True, cloud_core=True, local_always=True),
     ToolSpec(GET_NEWS_TOOL, "news", is_readonly=True, parallel_safe=True, cloud_core=True),

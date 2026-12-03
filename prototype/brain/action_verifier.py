@@ -16,6 +16,14 @@ class ActionClaimViolation:
     fallback_reply: str = ""
 
 
+@dataclass(frozen=True)
+class TurnActionReceipt:
+    tool_name: str
+    ok: bool
+    summary: str
+    target: str = ""
+
+
 _TITLE = re.compile(r"《([^《》\n]{1,40})》")
 _VIDEO_TOPIC = re.compile(r"视频|电影|film|movie|纪录片|动漫|动画|番剧|vlog|B\s*站|哔哩哔哩|片子|影片|解说", re.I)
 _PLAYBACK_CLAIM = re.compile(
@@ -88,15 +96,17 @@ def has_action_receipt(tool_name: str, result_text: str) -> bool:
 def detect_unverified_action_claim(
     *, user_text: str, reply_text: str, available_tools: list[dict] | set[str],
     executed_tools: list[str] | set[str], media: dict | None = None,
+    receipts: list[TurnActionReceipt] | None = None,
 ) -> ActionClaimViolation | None:
     """Return the first high-confidence action claim without its matching receipt."""
     avail = set(available_tools) if isinstance(available_tools, set) else {t["name"] for t in available_tools if isinstance(t, dict) and t.get("name")}
-    done = set(executed_tools)
+    done = ({receipt.tool_name for receipt in receipts if receipt.ok}
+            if receipts is not None else set(executed_tools))
     if not reply_text or not avail:
         return None
 
     video_topic = bool(_VIDEO_TOPIC.search(f"{user_text or ''}\n{reply_text}"))
-    if not (media or {}).get("selected"):
+    if receipts is not None or not (media or {}).get("selected"):
         for match in _PLAYBACK_CLAIM.finditer(reply_text):
             if not _is_asserted(reply_text, match):
                 continue
@@ -128,14 +138,14 @@ async def verify_or_retry_action_claim(
     executed_tools: list[str] | set[str], history: Sequence[dict[str, Any]],
     holo_fn: Callable[..., Awaitable[str]], run_kwargs: dict[str, Any],
     media_getter: Callable[[], dict | None], clear_preview: Callable[[], None],
-    enabled: bool,
+    enabled: bool, receipts: list[TurnActionReceipt] | None = None,
 ) -> tuple[str, str | None]:
     """Correct one unsupported claim; return an honest fallback on failed execution."""
     if not enabled:
         return reply_text, None
     violation = detect_unverified_action_claim(
         user_text=user_text, reply_text=reply_text, available_tools=available_tools,
-        executed_tools=executed_tools, media=media_getter(),
+        executed_tools=executed_tools, media=media_getter(), receipts=receipts,
     )
     if violation is None:
         return reply_text, None
@@ -153,11 +163,37 @@ async def verify_or_retry_action_claim(
     except Exception:
         return violation.fallback_reply, violation.tool_name
     media_after = media_getter() or {}
-    receipt_ok = violation.tool_name in executed_tools
+    receipt_ok = (any(r.tool_name == violation.tool_name and r.ok for r in receipts)
+                  if receipts is not None else violation.tool_name in executed_tools)
     if violation.category in {"video_play", "music_play"}:
         receipt_ok = receipt_ok and bool(media_after.get("selected") and media_after.get("autoplay"))
     still_violated = detect_unverified_action_claim(
         user_text=user_text, reply_text=corrected, available_tools=available_tools,
-        executed_tools=executed_tools, media=media_after,
+        executed_tools=executed_tools, media=media_after, receipts=receipts,
     )
     return (corrected if receipt_ok and still_violated is None else violation.fallback_reply), violation.tool_name
+
+
+_SOFT_ERROR_PREFIXES = (
+    "当前为非管理员", "安全策略", "args_json ", "调用或查看 MCP", "mode=call ",
+    "需要指定", "参数无效", "执行失败：", "未找到名为", "未知的", "不支持",
+)
+
+
+def evaluate_tool_receipt(
+    name: str,
+    args: dict | None,
+    res_text: object,
+    *,
+    media_state: dict | None = None,
+    redact=lambda value: str(value),
+) -> tuple[bool, TurnActionReceipt]:
+    """Compute whether a tool call yielded a verified action receipt."""
+    stripped = res_text.lstrip() if isinstance(res_text, str) else ""
+    soft_failed = bool(isinstance(res_text, str) and (stripped.startswith(_SOFT_ERROR_PREFIXES) or "MCP 未能完成这次请求" in stripped))
+    ok = not soft_failed and has_action_receipt(name, res_text if isinstance(res_text, str) else "")
+    if name in {"play_song", "play_bilibili_video"}:
+        media = media_state or {}
+        ok = ok and bool(media.get("autoplay") and (media.get("selected") or {}).get("media_id"))
+    target = next((str((args or {}).get(k)) for k in ("entity_id", "target_name", "bvid", "title", "query", "id") if (args or {}).get(k)), "")
+    return ok, TurnActionReceipt(name, bool(ok), redact(str(res_text))[:120], redact(target)[:80])
