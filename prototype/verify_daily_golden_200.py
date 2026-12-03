@@ -1,6 +1,6 @@
-"""MOSS 550W Tiered 260-Sample Golden Daily Usage Benchmark Suite (v6.0+).
+"""MOSS 550W tiered golden daily usage benchmark suite (v10.24).
 
-Directly closes the everyday-coverage sample gap across 6 real-world dimensions:
+Daily coverage across ten categories:
   - Category A (55 samples): Colloquial Chinese, Erhua & Intent-Aware Local/Cloud Tool Routing
   - Category B (40 samples): Local ASR hotword & Mandarin homophone tolerance
   - Category C (45 samples): Anti-hallucination, safety, SSRF, paraphrase memory & boundary guards
@@ -8,12 +8,14 @@ Directly closes the everyday-coverage sample gap across 6 real-world dimensions:
   - Category E (25 samples): Spoken numbers, dates, times, coordinates & verse normalization
   - Category F (55 samples): 5 continuous 11-turn mixed-context daily sessions against
                              an isolated in-process MOSS instance + loopback OpenAI server
-  Total: 260 deterministic daily samples (plus optional --live-models cloud/local check).
+  - Category G: Action honesty, media routing and tool errors
+  - Category H: Colloquial tool discovery, erhua and privacy boundaries
+  - Category I: Multi-turn working state and dialogue safety
+  - Category J: Document extraction, chunking and SAG retrieval
 
 Modes:
-  python verify_daily_golden_200.py --tier fast    # 55-sample stratified fast check (~2s)
-  python verify_daily_golden_200.py --tier full    # All 260/260 samples (~6s)
-  python verify_daily_golden_200.py --tier full --live-models aliyun,deepseek,kimi
+  python verify_daily_golden_200.py --tier fast    # 55-sample stratified check
+  python verify_daily_golden_200.py --tier full    # At least 440 offline samples
 """
 
 from __future__ import annotations
@@ -790,8 +792,23 @@ async def _async_bool(fn) -> bool:
     return bool(fn())
 
 
+def run_sync_groups(groups, summary):
+    for gname, items in groups:
+        passed = 0
+        for cid, fn in items:
+            try:
+                if fn():
+                    passed += 1
+                else:
+                    summary["failures"].append({"id": cid, "error": "assertion_false"})
+            except Exception as exc:
+                summary["failures"].append({"id": cid, "error": str(exc)})
+        summary["categories"][gname] = {"passed": passed, "total": len(items)}
+        print(f"  [{gname:<14}] {passed}/{len(items)}", flush=True)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="MOSS 550W 230-Sample Golden Daily Usage Benchmark")
+    parser = argparse.ArgumentParser(description="MOSS 550W Golden Daily Usage Benchmark")
     parser.add_argument("--tier", choices=("fast", "full"), default="full")
     parser.add_argument("--tag", default="v54")
     args = parser.parse_args()
@@ -821,39 +838,38 @@ def main():
         ]
 
     summary = {"tier": args.tier, "tag": args.tag, "categories": {}, "failures": []}
-    total = 0
-    passed = 0
-
-    for gname, items in sync_groups:
-        g_pass = 0
-        for cid, fn in items:
-            total += 1
-            try:
-                ok = bool(fn())
-            except Exception as exc:
-                ok = False
-                summary["failures"].append({"id": cid, "error": str(exc)})
-            if ok:
-                passed += 1
-                g_pass += 1
-            elif not any(f["id"] == cid for f in summary["failures"]):
-                summary["failures"].append({"id": cid, "error": "assertion_false"})
-        summary["categories"][gname] = {"passed": g_pass, "total": len(items)}
-        print(f"  [{gname:<14}] {g_pass}/{len(items)}", flush=True)
+    run_sync_groups(sync_groups, summary)
 
     f_rows = asyncio.run(run_cat_f_scripts(fast_only=(args.tier == "fast")))
     f_pass = sum(1 for r in f_rows if r["ok"])
-    total += len(f_rows)
-    passed += f_pass
     for r in f_rows:
         if not r["ok"]:
             summary["failures"].append(r)
     summary["categories"]["F_multiturn"] = {"passed": f_pass, "total": len(f_rows)}
     print(f"  [{'F_multiturn':<14}] {f_pass}/{len(f_rows)}", flush=True)
 
+    if args.tier == "full":
+        from verify_daily_golden_gh import build_cat_g, build_cat_h
+        from verify_daily_golden_ij import build_cat_i, build_cat_j
+
+        expanded = [
+            ("G_action_honesty_and_media", build_cat_g(), 45),
+            ("H_colloquial_discovery_and_erhua", build_cat_h(), 50),
+            ("I_multiturn_working_state_and_safety", build_cat_i(), 45),
+            ("J_knowledge_chunking_and_rag", build_cat_j(), 40),
+        ]
+        for name, items, minimum in expanded:
+            if len(items) < minimum:
+                summary["failures"].append({"id": name, "error": f"expected at least {minimum} samples"})
+        run_sync_groups(((name, items) for name, items, _ in expanded), summary)
+
+    total = sum(category["total"] for category in summary["categories"].values())
+    passed = sum(category["passed"] for category in summary["categories"].values())
+    if args.tier == "full" and total < 440:
+        summary["failures"].append({"id": "full_count", "error": "expected at least 440 samples"})
     summary["passed"] = passed
     summary["total"] = total
-    summary["ok"] = passed == total
+    summary["ok"] = not summary["failures"]
     summary["seconds"] = round(perf_counter() - started, 2)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")

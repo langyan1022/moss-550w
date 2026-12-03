@@ -1,4 +1,4 @@
-"""MOSS Brain v6.0 100-Sample Deterministic Cognitive, Self-Learning, RSI, Adaptive & Self-Perception Suite.
+"""MOSS Brain deterministic cognitive, self-learning, RSI and adaptive suite.
 
 Zero external API/GPU/Playwright dependencies (hermetic, CI-safe on Windows & Linux):
   1. Cross-Locale Date/Calendar/Overview Formatting (10 samples under C & English_United States.1252)
@@ -8,7 +8,8 @@ Zero external API/GPU/Playwright dependencies (hermetic, CI-safe on Windows & Li
   5. Self-Iteration (RSI): Scoped Credit, Positive Boost, Override Gating, Contradictions & Shadow Eval (12 samples)
   6. Adaptive Systems: ProviderHealthTracker Circuit-Breaker & EWMA + Pulse Night Quiet Hours (10 samples)
   7. Self-Perception & Tool Privacy Isolation: Live self_diagnostics, list_capabilities & C-operator Blocks (8 samples)
-Total: 100 deterministic cognitive samples.
+  Groups 8–12 extend architecture coverage and G13 covers v10.20–v10.23 cognition.
+  At least 200 deterministic samples in all.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from rsi_engine import RSIEngine, detect_positive_signal
 from sag_knowledge import SAGKnowledgeBase
 from sleep_consolidator import SleepConsolidator
 from soul_memory import SoulEngine
+from verify_brain_cognition_v1024 import run_group13_v1020_v1023_cognition
 
 
 class _Tok:
@@ -1718,6 +1720,7 @@ async def main_async() -> dict:
         ("G10_p5_p7_arch", await run_group10_p5_p7_arch()),
         ("G11_v62_arch", await run_group11_v62_arch()),
         ("G12_v63_arch", await run_group12_v63_arch()),
+        ("G13_v1020_v1023_cognition", await run_group13_v1020_v1023_cognition()),
     ]
     total = 0
     passed = 0
@@ -1736,6 +1739,8 @@ async def main_async() -> dict:
     elapsed = round(perf_counter() - t0, 2)
     out = {"passed": passed, "total": total, "seconds": elapsed, "groups": summary, "failures": failures}
     print(f"BRAIN_COGNITIVE_SUITE: {passed}/{total} passed ({elapsed}s) -> {json.dumps(summary, ensure_ascii=False)}", flush=True)
+    if total < 200:
+        failures.append({"id": "suite_sample_floor", "detail": f"Expected at least 200 samples, got {total}"})
     if failures:
         print("FAILURES:", json.dumps(failures, ensure_ascii=False, indent=2), flush=True)
         raise SystemExit(1)

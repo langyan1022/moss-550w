@@ -29,6 +29,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -249,6 +250,16 @@ console.log('V53_JS_UNITS_OK');
     return {"echo_strip": "PASS", "cloud_retry": "PASS", "onset_trim": onset_label, "gestures_5": "PASS", "cpu_debounce": "PASS"}
 
 
+def _require_sample_counts(result, summary_pattern, minimum):
+    match = re.fullmatch(summary_pattern, result["tail"])
+    if not match:
+        raise RuntimeError(f"[{result['label']}] Invalid sample summary: {result['tail']!r}")
+    passed, total = map(int, match.groups())
+    if passed != total or total < minimum:
+        raise RuntimeError(f"[{result['label']}] {passed}/{total} passed, expected at least {minimum} with no failures")
+    return passed, total
+
+
 def run_stage_unit():
     print("\n=== STAGE 2: UNIT & LOGIC REGRESSIONS ===")
     results = {}
@@ -261,11 +272,15 @@ def run_stage_unit():
     results["erhua_unit"] = run_cmd([sys.executable, "verify_multimodel_erhua_tone.py", "--models", "", "--no-audio", "--tag", "gate-unit"], label="verify_multimodel_erhua_tone unit")
     print(f"  [PASS] verify_multimodel_erhua_tone unit ({results['erhua_unit']['seconds']}s)")
 
-    results["daily_golden_260"] = run_cmd([sys.executable, "verify_daily_golden_200.py", "--tier", "full", "--tag", "gate"], label="verify_daily_golden_200 (260 samples)")
-    print(f"  [PASS] verify_daily_golden_200 (260/260 samples, {results['daily_golden_260']['seconds']}s)")
+    daily = run_cmd([sys.executable, "verify_daily_golden_200.py", "--tier", "full", "--tag", "gate"], label="verify_daily_golden_200")
+    passed, total = _require_sample_counts(daily, r"DAILY GOLDEN \(full\): (\d+)/(\d+) \(\d+(?:\.\d+)?s\) -> .+", 440)
+    results["daily_golden_260"] = daily  # Keep the established gate JSON key.
+    print(f"  [PASS] verify_daily_golden_200 ({passed}/{total} samples, {daily['seconds']}s)")
 
-    results["brain_cognitive_142"] = run_cmd([sys.executable, "verify_brain_cognitive_suite.py"], label="verify_brain_cognitive_suite (142 samples)")
-    print(f"  [PASS] verify_brain_cognitive_suite (142/142 samples, {results['brain_cognitive_142']['seconds']}s, {results['brain_cognitive_142']['tail']})")
+    cognitive = run_cmd([sys.executable, "verify_brain_cognitive_suite.py"], label="verify_brain_cognitive_suite")
+    passed, total = _require_sample_counts(cognitive, r"BRAIN_COGNITIVE_SUITE: (\d+)/(\d+) passed \(\d+(?:\.\d+)?s\) -> \{.*\}", 200)
+    results["brain_cognitive_142"] = cognitive  # Keep the established gate JSON key.
+    print(f"  [PASS] verify_brain_cognitive_suite ({passed}/{total} samples, {cognitive['seconds']}s, {cognitive['tail']})")
 
     results["v53_units"] = run_v53_unit_checks()
     print(f"  [PASS] v5.3 unit checks ({results['v53_units']})")

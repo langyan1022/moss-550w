@@ -60,8 +60,16 @@ _CLAIM_RULES = (
     ("save_note", "memory_note_calendar", r"已(?:经)?(?:帮你|为你|给你)?(?:记入|写入|存进|保存到|记进)[^。！？!?；;\n]{0,8}(?:便签|备忘)", "这次没能保存便签，请再试一次。"),
     ("save_user_memory", "memory_note_calendar", r"已(?:经)?(?:帮你|为你|给你)?(?:存入|写入|记录到)[^。！？!?；;\n]{0,8}长期记忆", "这次没能保存长期记忆，请再试一次。"),
     ("forget_user_memory", "memory_note_calendar", r"已(?:经)?(?:帮你|为你|给你)?(?:忘掉|删掉|删除|清除)[^。！？!?；;\n]{0,8}(?:这条|该)?记忆", "这次没能删除那条记忆，请再试一次。"),
-    ("ha_control_device", "device_control", r"已(?:经)?(?:帮你|为你|给你)?(?:打开|开启|关掉|关闭|调到|调暗|调亮)[^。！？!?；;\n]{0,10}(?:灯|台灯|主灯|空调|风扇|窗帘|插座|开关)", "这次没能完成设备控制，请再试一次。"),
-    ("control_physical_moss", "device_control", r"已(?:经)?(?:帮你|为你|给你)?(?:转动|抬头|点头|摇头|切换|点亮)[^。！？!?；;\n]{0,10}(?:云台|舵机|镜头|红眼|机箱灯|实体小屏)", "这次没能完成实体设备控制，请再试一次。"),
+    ("ha_control_device", "device_control",
+     r"已(?:经)?(?:帮你|为你|给你)?(?:"
+     r"(?:打开|开启|关掉|关闭|调到|调暗|调亮)[^。！？!?；;\n]{0,10}(?:灯|台灯|主灯|空调|风扇|窗帘|插座|开关)|"
+     r"(?:把|将)[^，,。！？!?；;\n]{0,10}(?:灯|空调|风扇|窗帘|插座|开关)\s*(?:打开|开启|开了|关掉|关闭|关了|熄了|调到|调暗|调亮))",
+     "这次没能完成设备控制，请再试一次。"),
+    ("control_physical_moss", "device_control",
+     r"已(?:经)?(?:帮你|为你|给你)?(?:"
+     r"(?:转动|抬头|点头|摇头|切换|点亮)[^。！？!?；;\n]{0,10}(?:云台|舵机|镜头|红眼|机箱灯|实体小屏)|"
+     r"(?:让|把|将)[^，,。！？!?；;\n]{0,10}(?:实体镜头|云台|舵机|红眼|机箱灯|实体小屏)\s*(?:转动|抬头|点头|摇头|切换|点亮))",
+     "这次没能完成实体设备控制，请再试一次。"),
 )
 _COMPILED_RULES = tuple((tool, category, re.compile(pattern), fallback) for tool, category, pattern, fallback in _CLAIM_RULES)
 
@@ -78,6 +86,8 @@ def _is_asserted(reply: str, match: re.Match[str]) -> bool:
         return False
     next_break = min((pos for mark in _CLAUSE_BREAK if (pos := reply.find(mark, match.end())) >= 0), default=len(reply))
     if next_break < len(reply) and reply[next_break] in "？?":
+        return False
+    if re.search(r"(?:吗|么|了没|没有)$", reply[match.end():next_break].rstrip()):
         return False
     return True
 
@@ -175,7 +185,7 @@ async def verify_or_retry_action_claim(
 
 
 _SOFT_ERROR_PREFIXES = (
-    "当前为非管理员", "安全策略", "args_json ", "调用或查看 MCP", "mode=call ",
+    "提示：", "当前为非管理员", "安全策略", "args_json ", "调用或查看 MCP", "mode=call ",
     "需要指定", "参数无效", "执行失败：", "未找到名为", "未知的", "不支持",
 )
 
