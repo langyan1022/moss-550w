@@ -21,6 +21,7 @@ import re
 import sqlite3
 import threading
 
+from doc_extract import chunk_document_text, extract_document_text
 from cognitive_utils import (  # noqa: F401
     REDACT_PATTERNS as _REDACT_PATTERNS,
     SAG_PUBLIC_SOURCES,
@@ -32,6 +33,7 @@ from cognitive_utils import (  # noqa: F401
 from sag_embedding import (  # noqa: F401
     ASCII_TERM_RE,
     CONCEPT_CLUSTERS,
+    NEURAL_MODEL,
     NEURAL_VECTOR_DIM,
     PERSON_RE,
     PROJECT_RE,
@@ -62,6 +64,7 @@ from sag_embedding import (  # noqa: F401
     rank_hyperedge_candidates,
     score_sag_candidates,
 )
+from sag_sources import _replace_document_chunks, ensure_sag_source_tables
 
 
 class SAGKnowledgeBase:
@@ -71,6 +74,7 @@ class SAGKnowledgeBase:
         self.db = db
         self.on_event = on_event
         self._lock = db_lock or threading.RLock()
+        self._folder_sync_lock = threading.Lock()
         self._fts_ready = False
         self._vec_ready = False
         self._init_schema()
@@ -119,8 +123,6 @@ class SAGKnowledgeBase:
                     asserted_to TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_sag_rev_eid ON sag_event_revisions(event_id, rev_id DESC);
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_sag_source_ref
-                    ON sag_events(source, source_ref) WHERE source_ref != '';
                 CREATE TABLE IF NOT EXISTS sag_entities (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     canonical TEXT NOT NULL UNIQUE,
@@ -147,11 +149,16 @@ class SAGKnowledgeBase:
                 ("asserted_from", "TEXT NOT NULL DEFAULT ''"),
                 ("asserted_to", "TEXT NOT NULL DEFAULT ''"),
                 ("invalidated_by_id", "INTEGER"),
+                ("chunk_idx", "INTEGER NOT NULL DEFAULT -1"),
             ):
                 if col_name not in cols:
                     self.db.execute(f"ALTER TABLE sag_events ADD COLUMN {col_name} {col_def}")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_sag_owner ON sag_events(owner_code, source)")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_sag_valid ON sag_events(valid_to, valid_from)")
+            self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sag_source_chunks "
+                            "ON sag_events(owner_code, source_ref, source, chunk_idx) WHERE source_ref != ''")
+            self.db.execute("DROP INDEX IF EXISTS idx_sag_source_ref")
+            ensure_sag_source_tables(self.db)
             try:
                 self.db.execute(
                     "CREATE VIRTUAL TABLE IF NOT EXISTS sag_events_fts USING fts5(event_id UNINDEXED, tokens)"
@@ -203,6 +210,7 @@ class SAGKnowledgeBase:
         owner_code: str = "MOSS",
         valid_from: str = "",
         valid_to: str = "",
+        chunk_idx: int = -1,
     ) -> dict:
         text = _redact_secrets(str(content or "").strip())
         if not text:
@@ -216,21 +224,21 @@ class SAGKnowledgeBase:
         imp = max(0.4, min(1.8, float(importance or 1.0)))
         ptr = str(pointer_ref or "").strip()[:80]
         owner = self._norm_owner(owner_code)
-        scoped_ref = self._scope_ref(owner, source_ref)
+        scoped_ref = self._scope_ref(owner, source_ref) if chunk_idx == -1 else str(source_ref or "").strip()
         now = _now_iso()
         vf = _norm_iso_ts(valid_from) if valid_from else now
         vt = _norm_iso_ts(valid_to) if valid_to else ""
 
-        with self._lock, self.db:
+        with self._lock, (nullcontext() if self.db.in_transaction else self.db):
             existing = None
             if scoped_ref:
                 existing = self.db.execute(
-                    "SELECT id FROM sag_events WHERE source=? AND source_ref=? AND COALESCE(owner_code, 'MOSS')=?",
-                    (source, scoped_ref, owner),
+                    "SELECT id FROM sag_events WHERE owner_code=? AND source_ref=? AND source=? AND chunk_idx=?",
+                    (owner, scoped_ref, source, chunk_idx),
                 ).fetchone()
-                if existing is None and owner == "MOSS":
+                if existing is None and owner == "MOSS" and chunk_idx == -1:
                     existing = self.db.execute(
-                        "SELECT id FROM sag_events WHERE source=? AND source_ref=?",
+                        "SELECT id FROM sag_events WHERE source=? AND source_ref=? AND chunk_idx=-1",
                         (source, scoped_ref),
                     ).fetchone()
             if existing:
@@ -249,6 +257,7 @@ class SAGKnowledgeBase:
                 self.db.execute(
                     """UPDATE sag_events
                        SET title=?, content=?, fts_tokens=?, embedding=?, importance=?, pointer_ref=?, owner_code=?,
+                           embed_model='local-sag-256d',
                            valid_from=CASE WHEN ?!='' THEN ? ELSE COALESCE(NULLIF(valid_from,''), ?) END,
                            valid_to=?, asserted_from=?, asserted_to='', updated_at=?
                        WHERE id=?""",
@@ -261,25 +270,18 @@ class SAGKnowledgeBase:
             else:
                 cur = self.db.execute(
                     """INSERT INTO sag_events
-                       (source, source_ref, title, content, fts_tokens, embedding, importance, pointer_ref, owner_code,
+                       (source, source_ref, chunk_idx, title, content, fts_tokens, embedding, importance, pointer_ref, owner_code,
                         valid_from, valid_to, asserted_from, asserted_to, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)""",
-                    (source, scoped_ref, title_clean, text[:4000], tokens, vec.tobytes(), imp, ptr, owner,
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)""",
+                    (source, scoped_ref, chunk_idx, title_clean, text[:4000], tokens, vec.tobytes(), imp, ptr, owner,
                      vf, vt, now, now, now),
                 )
                 event_id = cur.lastrowid
 
             if self._fts_ready and tokens:
                 self.db.execute("INSERT INTO sag_events_fts(event_id, tokens) VALUES (?, ?)", (event_id, tokens))
-            if self._vec_ready and nvec is not None:
-                try:
-                    self.db.execute("DELETE FROM sag_vec_events WHERE event_id=?", (event_id,))
-                    self.db.execute(
-                        "INSERT INTO sag_vec_events(event_id, owner_code, embedding) VALUES (?, ?, ?)",
-                        (event_id, owner, nvec.tobytes()),
-                    )
-                except sqlite3.Error:
-                    pass
+            if self._vec_ready and (existing or nvec is not None):
+                self._write_neural_vector(event_id, owner, nvec.tobytes() if nvec is not None else None)
 
             entity_names = []
             for display, kind, weight in entities:
@@ -323,30 +325,46 @@ class SAGKnowledgeBase:
                 return 0
             return delete_sag_events(self.db, [r[0] for r in rows], fts_ready=self._fts_ready, prune_entities=True)
 
-    def ingest_file(self, file_path: Path, *, max_chunks: int = 40) -> list[dict]:
-        """Chunk a local .md/.txt/.json file into atomic SAG events."""
+    def purge_by_source_ref(self, source_ref: str, *, owner_code: str = "MOSS") -> int:
+        raw_ref = str(source_ref or "").strip()
+        if not raw_ref:
+            return 0
+        owner = self._norm_owner(owner_code)
+        with self._lock:
+            ids = self.db.execute(
+                "SELECT id FROM sag_events WHERE COALESCE(owner_code, 'MOSS')=? AND source_ref IN (?, ?)",
+                (owner, raw_ref, self._scope_ref(owner, raw_ref)),
+            ).fetchall()
+            return delete_sag_events(self.db, [row[0] for row in ids], fts_ready=self._fts_ready)
+
+    def _purge_legacy_file_chunks(self, filename: str, *, owner_code: str) -> int:
+        # Early file ingestion used just the basename and numeric chunk suffix as its identity.
+        prefix = f"{filename}#"
+        with self._lock:
+            ids = self.db.execute(
+                "SELECT id FROM sag_events WHERE source='file' AND chunk_idx=-1 "
+                "AND COALESCE(owner_code, 'MOSS')=? AND substr(source_ref, 1, ?)=? "
+                "AND length(source_ref)>? AND substr(source_ref, ?) NOT GLOB '*[^0-9]*'",
+                (self._norm_owner(owner_code), len(prefix), prefix, len(prefix), len(prefix) + 1),
+            ).fetchall()
+            return delete_sag_events(self.db, [row[0] for row in ids], fts_ready=self._fts_ready)
+
+    def ingest_file(
+        self, file_path: str | Path, *, max_chunks: int = 40, owner_code: str = "MOSS", title: str = "",
+    ) -> list[dict]:
+        """Replace the chunks of a local document with a structure-aware extraction."""
         path = Path(file_path).expanduser().resolve()
         if is_sensitive_fs_path(path, block_token_substr=True):
             raise ValueError("出于安全与隐私保护，拒绝导入敏感凭据或数据库文件。")
         if not path.is_file():
             raise ValueError(f"找不到文件：{path}")
-        if path.suffix.lower() not in {".md", ".txt", ".json", ".csv", ".log"}:
-            raise ValueError("仅支持导入 .md / .txt / .json / .csv / .log 文本文件。")
-        with path.open("rb") as fh:
-            raw = fh.read(1_048_576).decode("utf-8", errors="replace")
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", raw) if len(p.strip()) >= 12]
-        if not paragraphs and raw.strip():
-            paragraphs = [raw.strip()[:2000]]
-        results = []
-        for idx, chunk in enumerate(paragraphs[:max_chunks], 1):
-            res = self.upsert_event(
-                content=chunk[:1500],
-                title=f"{path.name} #{idx}",
-                source="file",
-                source_ref=f"{path.name}#{idx}",
+        doc_title = title.strip() or path.name
+        with self._folder_sync_lock:
+            text = extract_document_text(path, max_chars=120000)
+            chunks = chunk_document_text(text, title=doc_title, max_chunks=max_chunks)
+            return _replace_document_chunks(
+                self, chunks, title=doc_title, source="file", source_ref=str(path), owner_code=owner_code, legacy_filename=path.name,
             )
-            results.append(res)
-        return results
 
     def invalidate_event(
         self,
@@ -396,15 +414,32 @@ class SAGKnowledgeBase:
             self._log(f"Async startup BGE backfill indexed {total} event(s)", level="ok")
         return total
 
-    def backfill_neural_vectors(self, limit: int = 120, *, owner_code: str | None = None) -> int:
-        """Lazily populate 512-d BGE sqlite-vec index for active rows without neural vectors."""
+    def _write_neural_vector(self, event_id: int, owner: str, embedding: bytes | None) -> bool:
+        try:
+            self.db.execute("DELETE FROM sag_vec_events WHERE event_id=?", (event_id,))
+            if embedding is not None:
+                self.db.execute(
+                    "INSERT INTO sag_vec_events(event_id, owner_code, embedding) VALUES (?, ?, ?)",
+                    (event_id, owner, embedding),
+                )
+                self.db.execute("UPDATE sag_events SET embed_model=? WHERE id=?", (NEURAL_MODEL, event_id))
+        except sqlite3.Error:
+            return False
+        return embedding is not None
+
+    def backfill_neural_vectors(
+        self, limit: int = 120, *, owner_code: str | None = None, include_inactive: bool = False,
+    ) -> int:
+        """Backfill 512-d BGE vectors for rows with missing or legacy embeddings."""
         if not self._vec_ready or _resolve_bge_dir() is None:
             return 0
         owner = self._norm_owner(owner_code) if owner_code is not None else None
         where = (
-            "WHERE se.id NOT IN (SELECT event_id FROM sag_vec_events) "
-            "AND COALESCE(se.valid_to, '') = '' AND COALESCE(se.asserted_to, '') = ''"
+            "WHERE (se.embed_model='local-sag-256d' OR "
+            "NOT EXISTS (SELECT 1 FROM sag_vec_events sv WHERE sv.event_id=se.id)) "
         )
+        active_only = " AND COALESCE(valid_to, '')='' AND COALESCE(asserted_to, '')=''" if not include_inactive else ""
+        where += active_only
         params: list = []
         if owner is not None:
             where += " AND COALESCE(se.owner_code, 'MOSS')=?"
@@ -414,33 +449,24 @@ class SAGKnowledgeBase:
                 f"SELECT se.id, se.title, se.content, COALESCE(se.owner_code, 'MOSS') FROM sag_events se {where} ORDER BY se.id DESC LIMIT ?",
                 (*params, int(limit)),
             ).fetchall()
-        prepared_vecs: list[tuple[int, str, bytes]] = []
+        prepared_vecs = []
         for eid, title, content, own in rows:
             txt = f"{title}\n{content}" if title and title not in content else content
             nvec = embed_text_neural(txt)
             if nvec is None:
                 break
-            prepared_vecs.append((int(eid), self._norm_owner(own), nvec.tobytes()))
+            prepared_vecs.append((eid, title, content, own, nvec.tobytes()))
         if not prepared_vecs:
             return 0
         inserted = 0
         with self._lock, (nullcontext() if self.db.in_transaction else self.db):
-            for eid_i, norm_own, emb_bytes in prepared_vecs:
-                still_active = self.db.execute(
-                    "SELECT 1 FROM sag_events WHERE id=? AND COALESCE(valid_to, '') = '' AND COALESCE(asserted_to, '') = ''",
-                    (eid_i,),
+            for eid, title, content, own, emb_bytes in prepared_vecs:
+                still_current = self.db.execute(
+                    "SELECT 1 FROM sag_events WHERE id=? AND title=? AND content=? AND owner_code=?" + active_only,
+                    (eid, title, content, own),
                 ).fetchone()
-                if not still_active:
-                    continue
-                try:
-                    self.db.execute("DELETE FROM sag_vec_events WHERE event_id=?", (eid_i,))
-                    self.db.execute(
-                        "INSERT INTO sag_vec_events(event_id, owner_code, embedding) VALUES (?, ?, ?)",
-                        (eid_i, norm_own, emb_bytes),
-                    )
+                if still_current and self._write_neural_vector(eid, own, emb_bytes):
                     inserted += 1
-                except sqlite3.Error:
-                    continue
         return inserted
 
     def _touch_events(self, hit_ids: list[int]) -> None:
@@ -526,11 +552,12 @@ class SAGKnowledgeBase:
                 for po in part_owners:
                     try:
                         knn_rows = self.db.execute(
-                            "SELECT event_id, distance FROM sag_vec_events WHERE embedding MATCH ? AND owner_code = ? AND k = 32",
-                            (q_blob, po),
+                            f"SELECT event_id, distance FROM sag_vec_events WHERE embedding MATCH ? AND owner_code = ? "
+                            f"AND event_id IN (SELECT id FROM sag_events WHERE {owner_clause} AND {temporal_clause}) AND k = 32",
+                            (q_blob, po) + owner_params + temporal_params,
                         ).fetchall()
                         for eid_raw, dist in knn_rows:
-                            sim = max(0.0, 1.0 - float(dist or 1.0))
+                            sim = max(0.0, 1.0 - float(dist if dist is not None else 1.0))
                             eid_i = int(eid_raw)
                             if sim > neural_scores.get(eid_i, 0.0):
                                 neural_scores[eid_i] = sim
@@ -735,16 +762,22 @@ class SAGKnowledgeBase:
 
     def prune_cold_events(self, max_events: int = 2500, *, owner_code: str | None = None) -> int:
         """Retire lowest-salience stale episode/doc entries strictly within the target owner partition over budget."""
+        outside_mounts = """NOT EXISTS (
+            SELECT 1 FROM sag_folder_files f JOIN sag_knowledge_folders d ON d.id=f.folder_id
+            WHERE f.abs_path=sag_events.source_ref AND d.owner_code=COALESCE(sag_events.owner_code, 'MOSS')
+        )"""
         with self._lock:
             if owner_code is not None:
                 owner = self._norm_owner(owner_code)
                 owner_counts = self.db.execute(
-                    "SELECT COALESCE(owner_code, 'MOSS'), COUNT(*) FROM sag_events WHERE COALESCE(owner_code, 'MOSS')=? GROUP BY COALESCE(owner_code, 'MOSS')",
+                    f"SELECT COALESCE(owner_code, 'MOSS'), COUNT(*) FROM sag_events "
+                    f"WHERE COALESCE(owner_code, 'MOSS')=? AND {outside_mounts} GROUP BY COALESCE(owner_code, 'MOSS')",
                     (owner,),
                 ).fetchall()
             else:
                 owner_counts = self.db.execute(
-                    "SELECT COALESCE(owner_code, 'MOSS'), COUNT(*) FROM sag_events GROUP BY COALESCE(owner_code, 'MOSS')"
+                    f"SELECT COALESCE(owner_code, 'MOSS'), COUNT(*) FROM sag_events "
+                    f"WHERE {outside_mounts} GROUP BY COALESCE(owner_code, 'MOSS')"
                 ).fetchall()
             victims: list[int] = []
             for own, total in owner_counts:
@@ -752,8 +785,9 @@ class SAGKnowledgeBase:
                     continue
                 excess = int(total) - max_events
                 rows = self.db.execute(
-                    """SELECT id FROM sag_events
+                    f"""SELECT id FROM sag_events
                        WHERE COALESCE(owner_code, 'MOSS')=? AND source IN ('episode', 'doc', 'file')
+                       AND {outside_mounts}
                        ORDER BY importance ASC, access_count ASC, id ASC LIMIT ?""",
                     (own, excess),
                 ).fetchall()

@@ -1,15 +1,16 @@
-"""Zero-dependency structured document text extractor for MOSS 550W (v5.5).
+"""Structured document text extraction and chunking for MOSS 550W.
 
 Supports:
   - Plain text & code: .txt, .md, .log, .json, .yaml, .yml, .py, .js, .ts, .html, .css, .sql, .xml, .ini, .toml
   - CSV / TSV: structured markdown-like table preview
   - Microsoft Word (.docx): paragraphs + tables via stdlib zipfile + ElementTree
   - Microsoft Excel (.xlsx): sheet names + cell tables via sharedStrings + worksheets XML
-  - PDF (.pdf): lightweight pure-Python FlateDecode/text-operator extraction with honest fallback
+  - PDF (.pdf): page-aware pypdf extraction with a pure-Python stream fallback
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import csv
 import io
 from pathlib import Path
@@ -30,6 +31,15 @@ MAX_EXTRACT_CHARS = 14000
 MAX_FILE_BYTES = 15 * 1024 * 1024
 MAX_ZIP_ENTRY_BYTES = 16 * 1024 * 1024
 MAX_PDF_STREAM_BYTES = 4 * 1024 * 1024
+MAX_PDF_PAGES = 120
+_PDF_NO_TEXT = "（该 PDF 可能为扫描图片或自定义字体编码，纯本机未能直接提取文字；可在控制台「+ 文件」查看器中渲染，或截图后直接 Ctrl+V 粘贴让我识图解读。）"
+
+_DOCUMENT_BOUNDARY_RE = re.compile(
+    r"^(?:#{1,4}[ \t]+(?P<heading>\S[^\n]*)|\[第[ \t]*(?P<page>\d+)[ \t]*页\][ \t]*)",
+    re.MULTILINE,
+)
+_PARAGRAPH_BOUNDARY_RE = re.compile(r"\n(?:[^\S\n]*\n)+")
+_SENTENCE_END_RE = re.compile(r"[。！？!?]+|\.(?=\s|$)")
 
 
 def _safe_zip_read(zf: zipfile.ZipFile, member: str, max_bytes: int = MAX_ZIP_ENTRY_BYTES) -> bytes:
@@ -223,7 +233,7 @@ def _unescape_pdf_lit(s: bytes) -> str:
         return out.decode("latin-1", errors="ignore")
 
 
-def _extract_pdf(raw: bytes) -> tuple[str, dict]:
+def _extract_pdf_fallback(raw: bytes) -> tuple[str, dict]:
     # Pure-Python PDF text stream extractor (handles FlateDecode & uncompressed text ops;
     # scanned/CJK-CID-embedded PDFs fall back gracefully with an honest message).
     chunks: list[str] = []
@@ -256,9 +266,22 @@ def _extract_pdf(raw: bytes) -> tuple[str, dict]:
                 except ValueError:
                     pass
     joined = re.sub(r"[ \t]{2,}", " ", "\n".join(chunks)).strip()
-    if not joined:
-        joined = "（该 PDF 可能为扫描图片或自定义字体编码，纯本机未能直接提取文字；可在控制台「+ 文件」查看器中渲染，或截图后直接 Ctrl+V 粘贴让我识图解读。）"
-    return joined, {"kind": "pdf", "streams": len(streams), "extracted": bool(chunks)}
+    return joined or _PDF_NO_TEXT, {"kind": "pdf", "streams": len(streams), "extracted": bool(joined)}
+
+
+def _extract_pdf(raw: bytes) -> tuple[str, dict]:
+    try:
+        from pypdf import PdfReader
+
+        pages = PdfReader(io.BytesIO(raw)).pages
+        blocks = []
+        for page_no, page in enumerate(pages[:MAX_PDF_PAGES], 1):
+            text = (page.extract_text() or "").strip()
+            if text:
+                blocks.append(f"[第 {page_no} 页]\n{text}")
+    except Exception:
+        return _extract_pdf_fallback(raw)
+    return "\n\n".join(blocks) or _PDF_NO_TEXT, {"kind": "pdf", "pages": len(pages), "extracted": bool(blocks)}
 
 
 def extract_document_bytes(filename: str, raw: bytes, *, max_chars: int = MAX_EXTRACT_CHARS) -> dict:
@@ -301,3 +324,75 @@ def extract_document_path(path: Path, *, max_chars: int = MAX_EXTRACT_CHARS) -> 
     with path.open("rb") as fh:
         raw = fh.read(MAX_FILE_BYTES + 1)
     return extract_document_bytes(path.name, raw, max_chars=max_chars)
+
+
+def extract_document_text(path: str | Path, *, max_chars: int = MAX_EXTRACT_CHARS) -> str:
+    """Return document text without the viewer notice for image-only PDFs."""
+    try:
+        document = extract_document_path(Path(path), max_chars=max_chars)
+    except (csv.Error, ET.ParseError, zipfile.BadZipFile) as exc:
+        raise ValueError(f"无法解析文档：{Path(path).name}") from exc
+    return document["text"] if document["meta"].get("extracted", True) else ""
+
+
+def _split_long_paragraph(paragraph: str, chunk_size: int, overlap: int) -> Iterator[str]:
+    start = 0
+    while start < len(paragraph):
+        end = min(start + chunk_size, len(paragraph))
+        if end < len(paragraph):
+            boundary_start = start + max(chunk_size // 2, overlap + 1) - 1
+            for match in _SENTENCE_END_RE.finditer(paragraph, boundary_start, end):
+                end = match.end()
+        yield paragraph[start:end]
+        if end == len(paragraph):
+            break
+        start = end - overlap
+
+
+def _pack_document_section(text: str, chunk_size: int, overlap: int) -> Iterator[str]:
+    pending = ""
+    for block in _PARAGRAPH_BOUNDARY_RE.split(text):
+        paragraph = block.strip()
+        if not paragraph:
+            continue
+        if pending and len(pending) + len(paragraph) + 2 > chunk_size:
+            yield pending
+            pending = ""
+        if len(paragraph) > chunk_size:
+            yield from _split_long_paragraph(paragraph, chunk_size, overlap)
+        else:
+            pending = f"{pending}\n\n{paragraph}" if pending else paragraph
+    if pending:
+        yield pending
+
+
+def _document_sections(text: str, title: str) -> Iterator[tuple[str, int | None, str]]:
+    heading = title.strip()
+    page = None
+    start = 0
+    for marker in _DOCUMENT_BOUNDARY_RE.finditer(text):
+        yield heading, page, text[start:marker.start()]
+        if marker["heading"] is not None:
+            heading = re.sub(r"[ \t]+#+[ \t]*$", "", marker["heading"]).strip()
+        else:
+            page = int(marker["page"])
+        start = marker.end()
+    yield heading, page, text[start:]
+
+
+def chunk_document_text(
+    text: str, *, title: str = "", chunk_size: int = 900, overlap: int = 140, max_chunks: int = 80,
+) -> list[dict]:
+    """Pack paragraphs within heading and page boundaries, overlapping long paragraphs."""
+    if chunk_size <= 0 or max_chunks <= 0:
+        return []
+    overlap = chunk_size // 2 if overlap >= chunk_size else max(0, overlap)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    chunks: list[dict] = []
+    for heading, page, section in _document_sections(text, title):
+        for body in _pack_document_section(section, chunk_size, overlap):
+            if body.strip():
+                chunks.append({"chunk_idx": len(chunks), "heading": heading, "page": page, "text": body})
+                if len(chunks) >= max_chunks:
+                    return chunks
+    return chunks

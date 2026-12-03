@@ -223,7 +223,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/ha/entities", "/api/music/prefs", "/api/skills",
         "/api/hardware/moss/stream", "/api/runtime-log/source",
         "/api/online-music/browse", "/api/mcp/servers", "/api/mcp/elicitations", "/api/mcp/progress",
-        "/api/desktop/uia", "/api/desktop/som",
+        "/api/desktop/uia", "/api/desktop/som", "/api/brain/sag/sources",
     })
     ADMIN_WRITE_PATHS = frozenset({
         "/api/select-model", "/api/console-settings/providers", "/api/console-settings/library",
@@ -242,6 +242,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     })
     ADMIN_WRITE_PREFIXES = (
         "/api/watchers/", "/api/rsi/lessons/", "/api/skills/", "/api/auth/users/",
+        "/api/brain/sag/",
         "/api/soul/profile/", "/api/soul/beliefs/", "/api/routines/", "/api/proactive/alerts/",
         "/api/notes/", "/api/mcp/servers/", "/api/mcp/elicitations/", "/api/proactive/digest/", "/api/proactive/bandit/",
     )
@@ -310,7 +311,11 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
             "/api/hardware/moss/audio": "application/octet-stream",
             "/api/context/ocr": "image/png",
         }.get(request.path, "application/json")
-        if request.method == "POST" and request.content_type != expected_type:
+        empty_sag_action = not request.can_read_body and (
+            request.path in {"/api/brain/sag/folders/sync-all", "/api/brain/sag/reindex"}
+            or (request.path.startswith("/api/brain/sag/folders/") and request.path.endswith("/sync"))
+        )
+        if request.method == "POST" and request.content_type != expected_type and not empty_sag_action:
             raise web.HTTPUnsupportedMediaType()
         started = perf_counter()
         path = request.path

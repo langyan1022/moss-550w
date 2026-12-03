@@ -1,6 +1,7 @@
 """Memory, turn recall, RSI, SAG knowledge, briefing, world model, jobs, widgets, and skills handlers."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import TYPE_CHECKING
@@ -14,6 +15,7 @@ from device_status import GIB
 from holojarvis_runtime.brain import RUNTIME_TOOL_UNLOCK
 from local_overview import local_clock_reply
 from memory_store import find_memory, remove_memory, save_memory, select_memories
+from sag_sources import add_knowledge_folder, ingest_url_to_sag, sync_all_knowledge_folders, sync_knowledge_folder
 
 if TYPE_CHECKING:
     from brain.handlers import BrainTurnContext
@@ -278,10 +280,42 @@ async def _h_ingest_knowledge(ctx: BrainTurnContext, args: dict) -> str:
     if not ctx.is_host_owner:
         return "当前为非管理员授权身份，不能写入公共知识库。"
     title = str(args.get("title") or "").strip()
-    content = str(args.get("content") or "").strip()
+    url = str(args.get("url") or "").strip()
+    folder_path = str(args.get("folder_path") or "").strip()
+    file_path = str(args.get("file_path") or "").strip()
+    sag, owner = ctx.moss.sag, ctx.turn_owner
+    try:
+        if url:
+            result = await ingest_url_to_sag(sag, url, title=title, owner_code=owner)
+            if not result["ok"]:
+                return f"网页剪藏失败：{result['error']}"
+            return f"已剪藏《{result['title']}》到 SAG，共 {result['chunks']} 个知识片段。"
+        if folder_path:
+            folder = await asyncio.to_thread(
+                add_knowledge_folder, sag.db, folder_path, label=title, owner_code=owner, db_lock=sag._lock,
+            )
+            result = await asyncio.to_thread(sync_knowledge_folder, sag, folder["id"], owner_code=owner)
+            scope = f"知识文件夹《{folder['label'] or folder['path']}》"
+        elif args.get("sync_all") is True:
+            result = await asyncio.to_thread(sync_all_knowledge_folders, sag, owner_code=owner)
+            scope = "已挂载的知识文件夹"
+        else:
+            result = None
+        if result is not None:
+            return (
+                f"已同步{scope}。新增 {result['added_files']}，更新 {result['updated_files']}，"
+                f"移除 {result['removed_files']}，跳过 {result['skipped_files']}，"
+                f"入库 {result['chunks_ingested']} 个片段，{len(result['errors'])} 项失败。"
+            )
+        if file_path:
+            items = await asyncio.to_thread(sag.ingest_file, file_path, title=title, owner_code=owner)
+            return f"已导入本机文档，共 {len(items)} 个知识片段。"
+    except (ValueError, OSError) as exc:
+        return f"知识入库失败：{exc}"
+    content = str(args.get("content") or args.get("text") or "").strip()
     if not content:
         return "知识正文不能为空。"
-    ev = ctx.moss.sag.upsert_event(content=content, title=title or content[:40], source="doc")
+    ev = sag.upsert_event(content=content, title=title or content[:40], source="doc", owner_code=owner)
     ents = "、".join(ev["entities"][:6]) if ev["entities"] else "无"
     return f"已入库 SAG 知识节点 E#{ev['id']}《{ev['title']}》，自动关联实体：{ents}。"
 

@@ -21,6 +21,7 @@ from cognitive_utils import SAG_PUBLIC_SOURCES, redact_secrets as _redact_secret
 
 VECTOR_DIM = 256
 NEURAL_VECTOR_DIM = 512
+NEURAL_MODEL = "bge-small-zh-v1.5"
 
 _BGE_LOCK = threading.Lock()
 _BGE_SESS = None
@@ -219,7 +220,7 @@ def _resolve_bge_dir() -> Path | None:
 
 def _get_bge_embedder():
     global _BGE_SESS, _BGE_TOK, _BGE_FAILED
-    if _BGE_FAILED:
+    if _BGE_FAILED or os.environ.get("MOSS_SAG_NEURAL_EMBED", "1") == "0":
         return None, None
     with _BGE_LOCK:
         if _BGE_SESS is not None and _BGE_TOK is not None:
@@ -228,7 +229,6 @@ def _get_bge_embedder():
             return None, None
         model_dir = _resolve_bge_dir()
         if model_dir is None:
-            _BGE_FAILED = True
             return None, None
         try:
             import onnxruntime as ort
@@ -270,9 +270,9 @@ def embed_text_neural(text: str) -> np.ndarray | None:
         })[0]
         vec = np.asarray(out[0, 0, :], dtype=np.float32)
         norm = float(np.linalg.norm(vec))
-        if norm > 1e-8:
-            vec /= norm
-        return vec
+        if vec.shape != (NEURAL_VECTOR_DIM,) or not np.isfinite(norm) or norm <= 1e-8:
+            return None
+        return vec / norm
     except Exception:
         return None
 

@@ -125,7 +125,16 @@ NEWS_TOPIC = re.compile(r"新闻|热搜|头条|热点|要闻|资讯|大事|top\s
 MATH_TOPIC = re.compile(r"计算|算一下|精确算|利息|年利率|复利|折扣|折后|汇率|均摊|分摊|总额|合计|百分比|保留.{0,3}位小数|[0-9]+\s*[*×/÷+\-]\s*[0-9]+")
 FILE_READ_TOPIC = re.compile(r"[A-Za-z]:\\|/\S+\.(?:md|txt|json|csv|tsv|log|py|js|ts|yaml|yml|docx|xlsx|pdf)|读(?:一下|取)?(?:这个|本地)?文件|看看.{0,18}目录|总结(?:一下)?(?:这个)?(?:文件|文档|报告)", re.I)
 NOTE_TOPIC = re.compile(r"便签|记(?:一下|下来|到便签|进便签|一条)|备忘|存起来|先存|帮我存|归档|恢复便签")
-SAG_TOPIC = re.compile(r"知识库|SAG|资料库|文档库|入库|存入知识|多跳|关联线索|项目资料|档案|笔记里|红线|分工|先前|之前说过|讨论过|预算|规范|结论|文档|会议|纪要|老[张王李陈杨赵]|turn:[a-f0-9]{4,}|查(?:一下|查)?(?:我(?:的)?)?(?:资料|知识|档案|记录|项目)")
+_SAG_INGEST_PATTERN = (
+    r"入库|存入知识|录入知识|收进知识|剪藏.{0,16}(?:网页|链接)|(?:网页|链接).{0,16}剪藏|"
+    r"挂载.{0,24}(?:目录|文件夹)|同步.{0,12}(?:知识|资料库|文档库)"
+)
+SAG_INGEST_TOPIC = re.compile(_SAG_INGEST_PATTERN)
+SAG_TOPIC = re.compile(
+    _SAG_INGEST_PATTERN + r"|知识库|SAG|资料库|文档库|多跳|关联线索|项目资料|档案|笔记里|"
+    r"红线|分工|先前|之前说过|讨论过|预算|规范|结论|文档|会议|纪要|老[张王李陈杨赵]|"
+    r"turn:[a-f0-9]{4,}|查(?:一下|查)?(?:我(?:的)?)?(?:资料|知识|档案|记录|项目)"
+)
 BRIEFING_TOPIC = re.compile(r"态势简报|综合简报|每日简报|早间简报|早安简报|今日简报|晚间简报|值守简报|(?:汇报|播报)(?:一下|一份)?(?:今天|今日|目前)?(?:的)?(?:综合)?态势")
 DREAM_TOPIC = re.compile(r"夜间整理|做梦整理|深度整理|整理(?:我的)?(?:知识|记忆|世界模型)|个人世界模型|排查(?:知识)?冲突|知识冲突")
 BG_JOB_TOPIC = re.compile(r"后台(?:帮我|去|深度)?(?:调研|研究|查|搜|整理|索引|扫描)|深度调研|批量入库|挂后台|异步(?:任务|调研)")
@@ -271,7 +280,7 @@ def _add_shared_packs(
         bag.extend([SAVE_NOTE, SEARCH_NOTES, MANAGE_NOTE])
     if MEMORY_TOPIC.search(text) or wide or any(x in earlier_tools for x in ("save_user_memory", "search_user_memory", "forget_user_memory")):
         bag.extend([SAVE_MEMORY_TOOL, SEARCH_MEMORY_TOOL, FORGET_MEMORY_TOOL, RECALL_POINTER_TOOL])
-    if SAG_TOPIC.search(text) or wide or "search_knowledge" in earlier_tools or "turn:" in text.lower():
+    if SAG_TOPIC.search(text) or wide or earlier_tools & {"search_knowledge", "ingest_knowledge"} or "turn:" in text.lower():
         bag.extend([SEARCH_KNOWLEDGE, INGEST_KNOWLEDGE, RECALL_POINTER_TOOL])
     if CALENDAR_TOPIC.search(text) or wide or any(x in earlier_tools for x in ("query_calendar", "create_calendar_event", "reschedule_calendar_event", "cancel_calendar_event")):
         bag.extend([QUERY_CALENDAR, CREATE_CALENDAR_TOOL, RESCHEDULE_CALENDAR_TOOL, CANCEL_CALENDAR_TOOL])
@@ -363,6 +372,8 @@ def select_tools_for_turn(
         if selected and model_id != "local" and (allowed_tools is None or "discover_tools" in allowed_tools):
             selected.append(DISCOVER_TOOLS)
         return selected
+    sag_ingest_intent = is_host_owner and not ignore_memory and SAG_INGEST_TOPIC.search(text) is not None
+    plain_prose = plain_prose and not sag_ingest_intent
     semantic_candidates = _semantic_tool_candidates(text)
     discovery_hint = has_discovery_alias(text) and not is_emotion_vent(text)
     if literal_repeat or one_action or (length and plain_prose and not required and not semantic_candidates and not keepalive_tool_names and not discovery_hint):
@@ -440,8 +451,8 @@ def select_tools_for_turn(
                 score = 268
             elif tname == "manage_note" and _want_note_mgmt and (_has_note or not _has_cal):
                 score = 268
-            elif tname == "ingest_knowledge" and not re.search(r"入库|存入知识|录入知识|收进知识", text):
-                score = 175
+            elif tname == "ingest_knowledge":
+                score = 265 if sag_ingest_intent else 175
             elif tname == "recall_turn_context" and not re.search(r"turn:[a-f0-9]{4,}|\[E#|原文|原话|当时怎么说|展开回忆", text, re.I):
                 score = 175
             elif tname in _aux_tools:

@@ -297,12 +297,16 @@ SEARCH_KNOWLEDGE = schema(
 )
 INGEST_KNOWLEDGE = schema(
     "ingest_knowledge",
-    "将一段结构化知识、项目资料、会议结论或用户文档写入本机 SAG 知识库，自动抽取实体并建立动态超边关联。",
+    "将文字、本机文档或公开网页写入 SAG 知识库，或挂载并增量同步本机知识文件夹。",
     {
         "title": {"type": "string", "description": "知识标题（4-60字）。"},
         "content": {"type": "string", "description": "知识正文内容（10-2000字）。"},
+        "text": {"type": "string", "description": "可选：用文字直接提供知识正文，也可使用 content。"},
+        "file_path": {"type": "string", "description": "可选：要导入的本机文档路径。"},
+        "url": {"type": "string", "description": "可选：要剪藏入库的公开 http/https 网页链接（自动抓取正文并分块入库）。"},
+        "folder_path": {"type": "string", "description": "可选：要挂载并增量同步入库的本机知识文件夹路径（支持 md/txt/pdf/docx/xlsx/代码等）。"},
+        "sync_all": {"type": "boolean", "description": "用户要求同步知识库时设为 true，更新所有已挂载的知识文件夹。"},
     },
-    ["title", "content"],
 )
 RECALL_POINTER_TOOL = schema(
     "recall_turn_context",
