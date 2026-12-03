@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   sampleInfinityPoint, sampleCoupledRibbonPoint, projectPoint3D, createInfinityParticles,
-  buildMemoryOrbs, buildMajorNodes, renderInfinityBrain, findHitTarget,
+  buildMemoryOrbs, buildMajorNodes, renderInfinityBrain, findHitTarget, getParticleSprite,
+  BRAIN_OUTER_SHELL, BRAIN_INNER_CORE, MAJOR_SPHERE,
+  BRAIN_FIREFLIES, sampleBrainFireflyPosition,
 } from './fui/public/js/brain/infinity-particle-engine.js';
 import { THINK_STAGES, buildStreamTokens, drawQuantumPulseMatrix } from './fui/public/js/stage-think-canvas.js';
 
@@ -30,12 +32,13 @@ function addedMarks(withMarks, baselineMarks) {
   });
 }
 
-function mockContext(width, height) {
+function mockContext(width, height, withDrawImage = false) {
   const stats = { fills: 0, fullFills: 0, clears: 0, strokes: 0, arcs: 0, lines: 0,
-    marks: [], rings: [], largeDiscs: 0, texts: [], textMarks: [], tones: new Set(), shadowViolations: 0 };
+    marks: [], images: [], rings: [], largeDiscs: 0, texts: [], textMarks: [], tones: new Set(), shadowViolations: 0 };
   let fillStyle = '#000';
   let shadowBlur = 0;
   let arcMark = null;
+  const savedAlpha = [];
   const effectiveAlpha = () => {
     const match = String(fillStyle).match(/,([\d.]+)\)$/);
     return (match ? Number(match[1]) : 1) * ctx.globalAlpha;
@@ -43,7 +46,9 @@ function mockContext(width, height) {
   const ctx = {
     lineWidth: 1, strokeStyle: '#fff', globalAlpha: 1,
     font: '', textAlign: 'left', textBaseline: 'alphabetic',
-    save() {}, restore() {}, setTransform() {}, translate() {}, rotate() {}, setLineDash() {},
+    save() { savedAlpha.push(ctx.globalAlpha); },
+    restore() { ctx.globalAlpha = savedAlpha.pop() ?? 1; },
+    setTransform() {}, translate() {}, rotate() {}, setLineDash() {},
     beginPath() { arcMark = null; }, closePath() {}, rect() {}, clip() {}, moveTo() {},
     lineTo() { stats.lines += 1; },
     arc(x, y, r) { stats.arcs += 1; arcMark = { x, y, r }; },
@@ -60,7 +65,7 @@ function mockContext(width, height) {
     fillRect(x, y, w, h) {
       stats.fills += 1;
       if (x <= 0 && y <= 0 && w >= width && h >= height) stats.fullFills += 1;
-      if (w <= 5 && h <= 5) stats.marks.push({ x: x + w / 2, y: y + h / 2,
+      if (w <= 20 && h <= 20) stats.marks.push({ x: x + w / 2, y: y + h / 2,
         r: Math.max(w, h) / 2, tone: fillStyle, alpha: effectiveAlpha() });
     },
     clearRect(x, y, w, h) {
@@ -80,7 +85,29 @@ function mockContext(width, height) {
     get: () => shadowBlur,
     set(value) { shadowBlur = value; if (Number(value) > 0) stats.shadowViolations += 1; },
   });
+  if (withDrawImage) ctx.drawImage = (sprite, sx, sy, sw, sh, x, y, w, h) => {
+    stats.images.push({ sprite, sx, x: x + w / 2, y: y + h / 2, size: w, alpha: ctx.globalAlpha });
+  };
   return { ctx, stats };
+}
+
+eq(BRAIN_OUTER_SHELL.length, 128, 'outer brain shell has 96 Fibonacci and 32 ring points');
+eq(BRAIN_INNER_CORE.length, 36, 'inner quantum sphere has 36 points');
+eq(MAJOR_SPHERE.length, 36, 'each major node has 36 sphere points');
+ok(BRAIN_FIREFLIES.length >= 24, '24 independent brain fireflies are precomputed');
+ok(BRAIN_FIREFLIES.every((fly) => Object.isFrozen(fly) && fly.radius >= 0.35
+  && fly.radius <= 0.54 && fly.ecc >= 0.08 && fly.ecc <= 0.24
+  && fly.speed >= 0.75 && fly.speed <= 1.55), 'firefly orbital geometry is deterministic and bounded');
+const flyStart = BRAIN_FIREFLIES.map((fly) => sampleBrainFireflyPosition(fly, 1.25));
+const flyLater = BRAIN_FIREFLIES.map((fly) => sampleBrainFireflyPosition(fly, 2.25));
+ok(flyStart.every((point, idx) => Math.hypot(point.x - flyLater[idx].x,
+  point.y - flyLater[idx].y, point.z - flyLater[idx].z) > 0.05),
+  'all 24 brain fireflies dance independently between frames');
+ok(flyStart.some((point) => point.z > 0.1) && flyStart.some((point) => point.z < -0.1),
+  'brain fireflies orbit both front and back hemispheres');
+for (const shell of [BRAIN_OUTER_SHELL, BRAIN_INNER_CORE, MAJOR_SPHERE]) {
+  ok(shell.every((point) => Math.abs(Math.hypot(point.x, point.y, point.z) - 1) < 1e-9),
+    'all precomputed shell points lie on a true unit sphere');
 }
 
 // Bernoulli centerline, depth-separated crossing, and Möbius ribbon closure.
@@ -129,21 +156,21 @@ eq(cloudA.length, 300, 'particle count');
 deep(cloudA, cloudB, 'particle seeding is deterministic');
 ok(cloudA.every((p) => ['u0', 'v', 'speed', 'size', 'phase', 'tone'].every((key) => key in p)), 'particle fields');
 ok(new Set(cloudA.map((p) => p.tone)).size >= 2, 'starlight tone variation');
-const cloud560 = createInfinityParticles(560);
-eq(cloud560.length, 560, 'desktop stardust count');
-ok(cloud560.every((p) => p.speed >= 0.35), 'all ribbon particles advance at least 0.35 rad/s');
-const carriers = cloud560.filter((p) => p.speed >= 0.95);
-ok(carriers.length / cloud560.length >= 0.17 && carriers.length / cloud560.length <= 0.23,
+const cloud540 = createInfinityParticles(540);
+eq(cloud540.length, 540, 'desktop stardust count');
+ok(cloud540.every((p) => p.speed >= 0.35), 'all ribbon particles advance at least 0.35 rad/s');
+const carriers = cloud540.filter((p) => p.speed >= 0.95);
+ok(carriers.length / cloud540.length >= 0.17 && carriers.length / cloud540.length <= 0.23,
   'roughly one fifth of ribbon particles are fast luminous carriers');
 ok(carriers.every((p) => p.speed <= 1.35), 'carrier speed remains in the 0.95..1.35 rad/s range');
-ok(cloud560.filter((p) => p.speed < 0.95).every((p) => p.speed >= 0.38 && p.speed <= 0.84),
+ok(cloud540.filter((p) => p.speed < 0.95).every((p) => p.speed >= 0.38 && p.speed <= 0.84),
   'ordinary ribbon speed is 0.38..0.84 rad/s');
-ok(cloud560.every((p) => p.v >= -1 && p.v <= 1 && p.size >= 0.85 && p.size <= 2.25
+ok(cloud540.every((p) => p.v >= -1 && p.v <= 1 && p.size >= 0.85 && p.size <= 2.25
   && p.alpha >= 0.42 && p.alpha <= 0.98), 'bright, crisp stardust bounds');
-ok(cloud560.reduce((sum, p) => sum + Math.abs(p.v), 0) / cloud560.length < 0.4,
+ok(cloud540.reduce((sum, p) => sum + Math.abs(p.v), 0) / cloud540.length < 0.4,
   'Gaussian-like stardust concentrates toward ribbon center');
-const cyanShare = cloud560.filter((p) => p.tone === '#6bf2ff').length / cloud560.length;
-const whiteShare = cloud560.filter((p) => p.tone === '#f2f9ff').length / cloud560.length;
+const cyanShare = cloud540.filter((p) => p.tone === '#6bf2ff').length / cloud540.length;
+const whiteShare = cloud540.filter((p) => p.tone === '#f2f9ff').length / cloud540.length;
 ok(cyanShare > 0.7 && cyanShare < 0.85 && whiteShare > 0.1 && whiteShare < 0.25,
   'ribbon palette remains mostly ice cyan with starlight white');
 
@@ -204,14 +231,15 @@ const deckResult = renderInfinityBrain(deck.ctx, 640, 224, renderOpts);
 ok(deck.stats.fullFills >= 1, 'Brain Deck fills dark void');
 ok(deck.stats.strokes < 48 && deck.stats.lines < 40, 'no continuous guide rail stroke segments');
 eq(deck.stats.lines, 0, 'particle brain contains no border or rail segments');
+eq(deck.stats.strokes, 0, 'particle brain has no hard outline strokes');
 eq(deck.stats.largeDiscs, 0, 'Brain Deck has no solid opaque discs or marbles');
 ok(deck.stats.marks.length > 400 && deck.stats.fills > 50, 'stardust, sphere points, and pulses drawn');
 ok(deck.stats.marks.some((mark) => mark.tone.startsWith('rgba(107,242,255,') && mark.alpha >= 0.70),
   'cyan ribbon contains brilliant, legible stardust');
 const hitHaloTarget = deckResult.hitTargets.find((target) => target.id === 'soul-1');
-ok(deck.stats.rings.some((ring) => Math.hypot(ring.x - hitHaloTarget.sx, ring.y - hitHaloTarget.sy) < 0.1
-  && ring.r >= 3 && ring.r <= 9 && /^rgba\(107,242,255,0\.[4-6]\d\)$/.test(ring.tone)),
-  'hit memory orbs retain responsive translucent halos');
+ok(deck.stats.marks.some((mark) => Math.hypot(mark.x - hitHaloTarget.sx, mark.y - hitHaloTarget.sy) < 0.1
+  && mark.r >= 5 && mark.r <= 9 && /^rgba\(107,242,255,0\.[4-6]\d\)$/.test(mark.tone)),
+  'hit memory orbs use soft luminous sprite halos');
 near(deck.stats.textMarks.find((mark) => mark.label === '550W BRAIN')?.alpha, 0.94,
   'brain label has 94 percent opacity', 0.01);
 near(deck.stats.textMarks.find((mark) => mark.label === 'TOOLS')?.alpha, 1,
@@ -226,6 +254,17 @@ const ribbonOnlyOpts = { ...renderOpts, timeSec: 0, replayProgress: 0,
   memoryOrbs: [], particles: [], transparentBg: true };
 const ribbonBaseline = mockContext(640, 224);
 renderInfinityBrain(ribbonBaseline.ctx, 640, 224, ribbonOnlyOpts);
+const fireflyCamera = { yaw: 0.28, pitch: 0.26, cx: 320, cy: 224 * 0.443,
+  distance: 5.2, focalLength: Math.min(640 * 0.195, 224 * 0.528, (224 - 16) / 1.75) * 5.2 };
+const fireflyRgb = { '#ffb0a3': '255,176,163', '#ffc05c': '255,192,92',
+  '#6bf2ff': '107,242,255', '#f2f9ff': '242,249,255' };
+for (const fly of BRAIN_FIREFLIES) {
+  const point = projectPoint3D(sampleBrainFireflyPosition(fly, 0), fireflyCamera);
+  ok(ribbonBaseline.stats.marks.some((mark) => Math.abs(mark.x - point.sx) < 1e-6
+    && Math.abs(mark.y - point.sy) < 1e-6 && mark.r >= 2.15
+    && mark.tone.startsWith(`rgba(${fireflyRgb[fly.tone]},`)),
+  'each precomputed firefly head is rendered at its live 3D position');
+}
 const farParticleFrame = mockContext(640, 224);
 renderInfinityBrain(farParticleFrame.ctx, 640, 224, { ...ribbonOnlyOpts,
   particles: [{ u0: 0.5, v: 0.8, speed: 0, size: 1.5, phase: 0, alpha: 0.5, tone: '#6bf2ff' }] });
@@ -251,6 +290,7 @@ ok(isolated.stats.strokes <= 12 && isolated.stats.lines <= 8,
   'isolated spheres and comets have no guide rails');
 eq(isolated.stats.largeDiscs, 0, 'Brain and major nodes have no solid discs');
 eq(isolated.stats.lines, 0, 'isolated particle spheres use no line segments');
+eq(isolated.stats.strokes, 0, 'isolated particle spheres use no hard circular outlines');
 eq(isolated.stats.shadowViolations, 0, 'isolated particles never use shadow blur');
 const ambientNodes = buildMajorNodes(THINK_STAGES, { ambient: true, activeStageIdx: 3 });
 ok(ambientNodes.slice(1).every((node) => node.state === 'idle' || node.state === 'done'),
@@ -259,8 +299,8 @@ const ambient = mockContext(640, 224);
 renderInfinityBrain(ambient.ctx, 640, 224,
   { ...renderOpts, particles: [], memoryOrbs: [], transparentBg: true, ambient: true });
 ok(ambient.stats.marks.length > 150, 'ambient keeps its particle spheres and traveling comets alive');
-ok(![...ambient.stats.tones].some((tone) => tone.includes('255,192,92')),
-  'ambient has no amber active beacon');
+ok(rgbMarks(ambient.stats, 255, 192, 92).length >= 12,
+  'ambient keeps amber brain fireflies dancing without an active stage beacon');
 ok(Math.max(...ambient.stats.marks.map((mark) => mark.alpha)) <= 0.88,
   'ambient luminance stays at 88 percent');
 ok(Math.max(...isolated.stats.marks.map((mark) => mark.alpha)) > 0.88,
@@ -277,9 +317,11 @@ const crossCoreResult = renderInfinityBrain(coreCross.ctx, 640, 224,
   { ...pulseBaseOpts, replayProgress: 0.25 / 1.45 });
 const excitedBrainRadius = crossCoreResult.hitTargets.find((target) => target.id === 'brain').r;
 ok(excitedBrainRadius > calmBrainRadius + 3,
-  'comet crossing expands the 48-particle 550W brain sphere');
-ok(rgbMarks(coreCross.stats, 255, 176, 163).length >= rgbMarks(coreCalm.stats, 255, 176, 163).length + 14,
-  'comet crossing emits a 14-particle crimson brain shockwave');
+  'comet crossing expands both shells of the 550W brain sphere');
+const shockwaveMarks = rgbMarks(coreCross.stats, 255, 176, 163).filter((mark) =>
+  mark.alpha >= 0.71 && mark.alpha <= 0.73 && mark.r >= 1.5 && mark.r < 2);
+eq(shockwaveMarks.length, 16,
+  'comet crossing emits a 16-particle crimson brain shockwave');
 for (const node of nodes.slice(1)) {
   const baselineU = node.u + Math.PI / 3;
   ok(angularDist(baselineU, node.u) > 0.34, `${node.id} baseline comet is clear of its node`);
@@ -291,7 +333,9 @@ for (const node of nodes.slice(1)) {
   const igniteResult = renderInfinityBrain(igniteFrame.ctx, 640, 224,
     { ...pulseBaseOpts, replayProgress: node.u / (1.45 * Math.PI * 2) });
   const igniteRadius = igniteResult.hitTargets.find((target) => target.id === node.id).r;
-  ok(igniteRadius > baselineRadius + 1.5,
+  if (node.id === 'tools') near(igniteRadius, baselineRadius,
+    'already-active TOOLS orb stays at its 0.155 world-unit radius');
+  else ok(igniteRadius > baselineRadius + 1.5,
     `${node.id} particle sphere expands when the comet passes through`);
   if (node.id === 'memory') {
     const center = igniteResult.hitTargets.find((target) => target.id === node.id);
@@ -324,7 +368,7 @@ const streamPathMarks = memoryTint(idleRecallFrame.stats).filter((mark) => orbTa
   const dx = brainTarget.sx - orb.sx, dy = brainTarget.sy - orb.sy;
   const fraction = ((mark.x - orb.sx) * dx + (mark.y - orb.sy) * dy) / (dx * dx + dy * dy);
   const side = Math.abs((mark.x - orb.sx) * dy - (mark.y - orb.sy) * dx) / Math.hypot(dx, dy);
-  return mark.r < 0.5 && fraction > 0.12 && fraction < 0.88 && side < 1;
+  return mark.r >= 1 && mark.r <= 1.5 && fraction > 0.12 && fraction < 0.88 && side < 1;
 }));
 ok(streamPathMarks.length >= 6, 'idle memory micro-particles visibly travel toward the brain');
 const hitMemoryFrame = mockContext(640, 224);
@@ -335,7 +379,7 @@ ok(memoryTint(hitMemoryFrame.stats).length >= memoryTint(quietMemoryFrame.stats)
 for (const target of isolatedResult.hitTargets) {
   const nearby = isolated.stats.marks.filter((mark) => Math.hypot(mark.x - target.sx, mark.y - target.sy)
     < (target.kind === 'brain' ? 42 : 23));
-  ok(nearby.length >= (target.kind === 'brain' ? 44 : 14), `${target.id} is sculpted from sphere particles`);
+  ok(nearby.length >= (target.kind === 'brain' ? 164 : 36), `${target.id} is sculpted from a dense sphere`);
 }
 const stageCompact = mockContext(352, 124);
 const compactResult = renderInfinityBrain(stageCompact.ctx, 352, 124, { ...renderOpts, transparentBg: true, compact: true });
@@ -355,6 +399,56 @@ eq(findHitTarget([brain], brain.sx, brain.sy)?.id, 'brain', 'brain center hover'
 eq(findHitTarget([soul], soul.sx, soul.sy)?.id, 'soul-1', 'star-orb center hover');
 eq(findHitTarget([brain], brain.sx + brain.r + 2, brain.sy, 3)?.id, 'brain', 'hover pad');
 eq(findHitTarget(deckResult.hitTargets, -10000, -10000), null, 'far hover miss');
+const hoveredFrame = mockContext(640, 224);
+renderInfinityBrain(hoveredFrame.ctx, 640, 224, { ...ribbonOnlyOpts, hoveredId: 'brain' });
+eq(hoveredFrame.stats.strokes, 0, 'hover feedback remains a sparse soft-sprite constellation');
+
+// A fake OffscreenCanvas exercises the browser blit path without requiring a DOM in Node.
+eq(getParticleSprite(deck.ctx, '#ff6454'), null, 'mock context without drawImage uses DOM-free fallback');
+const hadOffscreen = Object.hasOwn(globalThis, 'OffscreenCanvas');
+const originalOffscreen = globalThis.OffscreenCanvas;
+const gradients = [];
+let spritesCreated = 0;
+globalThis.OffscreenCanvas = class {
+  constructor(width, height) { this.width = width; this.height = height; spritesCreated += 1; }
+  getContext() {
+    return {
+      createRadialGradient(...args) {
+        const gradient = { args, stops: [], addColorStop(at, color) { this.stops.push([at, color]); } };
+        gradients.push(gradient);
+        return gradient;
+      },
+      fillRect() {},
+    };
+  }
+};
+try {
+  const gpu = mockContext(640, 224, true);
+  gpu.ctx.globalAlpha = 0.73;
+  renderInfinityBrain(gpu.ctx, 640, 224, ribbonOnlyOpts);
+  ok(gpu.stats.images.length > 400, 'browser path blits every shell and comet particle');
+  eq(new Set(gpu.stats.images.map((mark) => mark.sprite)).size, 1,
+    'browser path samples one shared atlas texture');
+  eq(new Set(gpu.stats.images.map((mark) => mark.sx)).size, 6,
+    'browser path uses all six atlas color tiles');
+  eq(gpu.stats.fills, 0, 'browser particle rendering uses no square fallback fills');
+  eq(gpu.ctx.globalAlpha, 0.73, 'canvas alpha is restored after browser rendering');
+  eq(spritesCreated, 1, 'all six palette sprites share one atlas canvas');
+  const redSprite = getParticleSprite(gpu.ctx, '#ff6454');
+  eq(redSprite, getParticleSprite(gpu.ctx, '#ff6454'), 'sprite cache reuses one canvas per tone');
+  eq(redSprite, getParticleSprite(gpu.ctx, '#6bf2ff'), 'six tones use the same GPU texture');
+  eq(redSprite.width, 96, 'atlas width holds six 16-pixel tiles');
+  eq(redSprite.height, 16, 'atlas height is 16 pixels');
+  eq(spritesCreated, 1, 'reusing a palette tone does not redraw the atlas');
+  deep(gradients[0].args, [8, 8, 0, 8, 8, 8], 'sprite uses centered radial gradient');
+  deep(gradients[0].stops.map(([at]) => at), [0, 0.24, 0.55, 1],
+    'sprite has bright core, saturated middle, soft halo, transparent edge');
+  ok(gradients.every((gradient) => gradient.stops[0][1] === 'rgba(255,255,255,1.0)'),
+    'every palette sprite has a white-hot pinpoint');
+} finally {
+  if (hadOffscreen) globalThis.OffscreenCanvas = originalOffscreen;
+  else delete globalThis.OffscreenCanvas;
+}
 
 // The legacy canvas signature and stream token contract remain callable.
 eq(THINK_STAGES.length, 6, 'six thinking stages');
@@ -391,5 +485,7 @@ ok(Math.abs(directPerceive.sx - defaultPerceive.sx) > 1e-3 || Math.abs(directPer
 
 const engineSource = readFileSync(new URL('./fui/public/js/brain/infinity-particle-engine.js', import.meta.url), 'utf8');
 ok(!/\.\s*shadowBlur\s*=/.test(engineSource), 'particle engine never sets ctx.shadowBlur');
+ok(!/\bfillCircle\s*\(/.test(engineSource), 'no solid painted circular core');
+ok(!/\bstrokeCircle\s*\(/.test(engineSource), 'no continuous circular border rails');
 
 console.log(`INFINITY_BRAIN_OK · ${assertions} deterministic assertions`);

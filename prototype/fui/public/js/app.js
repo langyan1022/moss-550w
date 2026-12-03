@@ -658,22 +658,21 @@ const dialogue = createDialogueController({
 
 async function locationForMessage(text, state) {
   if (api.getMode() !== 'live') return {};
-  const weather = /天气|天儿|气温|温度|下雨|下雪|降水|带伞|穿什么|怎么穿|冷不冷|热不热|几度|多少度/u;
-  const here = /当前(?:的)?(?:定位点|定位|位置|经纬度|坐标)|我(?:现在|当前)?在(?:哪里|哪儿)|本机(?:位置|定位)|我这[边里儿]|这里|这儿|附近|本地|当地/u;
-  const previous = state.turns?.at(-1);
-  const followUp = /^[这那]?[早晚今明后][天天儿个早晚的]?(?:的)?(?:呢|怎么样)[？?。]?$/u;
-  const retryFollow = /(?:再|重)(?:试|查|看|来|问)|重试|重新查|试一下|试试/u;
-  const previousWeather = previous?.weather || previous?.holo_tools?.includes('get_weather') || /天气|气象|预报|城市/u.test((previous?.user || '') + (previous?.reply || ''));
-  if (!weather.test(text) && !here.test(text) && !(previousWeather && (followUp.test(text) || retryFollow.test(text)))) return {};
   const city = cityPicker.getManualCity();
   if (city) return city.backendId ? { preferred_city_id: city.backendId }
     : { browser_location: { latitude: city.lat, longitude: city.lon } };
-  const position = telemetry.getBrowserLocation() || await locateIfAllowed();
+  const cached = telemetry.getBrowserLocation();
+  if (!cached && ipCityLocation) return ipCityLocation.backend_id ? { preferred_city_id: ipCityLocation.backend_id } : { browser_location: { latitude: ipCityLocation.latitude, longitude: ipCityLocation.longitude } };
+  const weather = /天气|天儿|气温|温度|下雨|下雪|降水|带伞|穿|冷不冷|热不热|几度|多少度/u;
+  const here = /定位|位置|坐标|经纬度|城市|哪儿|哪里|去哪|附近|本地|当地|这里|这儿|我这[边里儿]|离.{0,12}多远/u;
+  const previous = state.turns?.at(-1);
+  const previousWeather = previous?.weather || previous?.holo_tools?.includes('get_weather') || /天气|气象|预报|城市/u.test((previous?.user || '') + (previous?.reply || ''));
+  const needsFix = weather.test(text) || here.test(text) || (previousWeather && (/^[这那]?[早晚今明后][天天儿个早晚的]?(?:的)?(?:呢|怎么样)[？?。]?$/u.test(text) || /(?:再|重)(?:试|查|看|来|问)|重试|重新查|试一下|试试/u.test(text)));
+  const position = cached || (needsFix ? await locateIfAllowed() : null);
   if (position) {
-    const precision = weather.test(text) || previousWeather ? 100 : 10;
-    return { browser_location: Object.fromEntries(Object.entries(position).map(([axis, value]) => [axis, Math.round(value * precision) / precision])) };
+    const precision = needsFix ? 100 : 10;
+    return { browser_location: { latitude: Math.round(position.latitude * precision) / precision, longitude: Math.round(position.longitude * precision) / precision } };
   }
-  if (ipCityLocation) return ipCityLocation.backend_id ? { preferred_city_id: ipCityLocation.backend_id } : { browser_location: { latitude: ipCityLocation.latitude, longitude: ipCityLocation.longitude } };
   return {};
 }
 

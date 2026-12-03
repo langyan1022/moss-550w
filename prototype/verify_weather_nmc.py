@@ -306,6 +306,60 @@ async def test_failed_weather_retry_with_configured_city():
     assert not private_moss.row.get("weather")
 
 
+async def test_passive_configured_city_context():
+    configured = {"name": "郑州", "kind": "configured"}
+    row = {}
+    captured = []
+
+    async def model_fixture(**request):
+        captured.append(request["system"])
+        return "你在郑州。"
+
+    class MossStub:
+        model_id = "aliyun"
+        model_name = "fixture"
+        closing = False
+        rsi = SimpleNamespace(select_playbook=lambda *_args, **_kwargs: ("", []))
+
+        def _recent_turns(self, *_args, **_kwargs):
+            return iter(())
+
+        def chat_owner(self, *_args):
+            return "MOSS"
+
+        def _get(self, *_args):
+            return row
+
+        def _update(self, current, **changes):
+            current.update(changes)
+            return current
+
+        def model_client(self):
+            return object()
+
+        def failover_candidates(self):
+            return []
+
+    with (patch("assistant_brain.run_holo", model_fixture),
+          patch.object(engine, "collect_world_model_lines", return_value=[])):
+        for index, question in enumerate(("你猜我在哪个城市", "离北京多远", "周末适合去哪玩")):
+            turn = {"id": f"city-{index}", "chat_id": "city-guess-chat", "user": question,
+                    "status": "thinking", "created_at": datetime.now(timezone.utc).isoformat()}
+            row = turn.copy()
+            assert not engine.WEATHER_TOPIC.search(question), question
+            reply = await engine.answer(MossStub(), turn, SimpleNamespace(cancelled=False),
+                                        history=[], instructions="", configured_location=configured)
+            assert reply == "你在郑州。"
+            assert captured[-1].endswith("\n当前环境位置：用户所在城市为郑州。"), captured[-1]
+        turn = {"id": "city-private", "chat_id": "city-guess-chat", "user": "你猜我在哪个城市",
+                "status": "thinking", "created_at": datetime.now(timezone.utc).isoformat()}
+        row = turn.copy()
+        with patch.object(engine, "ignore_personal_memory", return_value=True):
+            await engine.answer(MossStub(), turn, SimpleNamespace(cancelled=False),
+                                history=[], instructions="", configured_location=configured)
+    assert len(captured) == 4 and "当前环境位置" not in captured[-1], captured[-1]
+
+
 async def test_route_blend():
     official = parse_nmc_weather(sample_nmc(), 39.9, 116.41)
 
@@ -452,11 +506,12 @@ async def run():
     test_city_retry_and_particle_layers()
     await test_http_ip_city()
     await test_failed_weather_retry_with_configured_city()
+    await test_passive_configured_city_context()
     await test_route_blend()
     await test_http_city_query()
     test_verified_readback()
     await test_spoken_weather_flow()
-    print("verify_weather_nmc: PASS (station, parser, city/IP route, retry, particle layers, fallback, readback, spoken flow)")
+    print("verify_weather_nmc: PASS (station, parser, city/IP route, retry, configured-city prompt, particle layers, fallback, readback, spoken flow)")
 
 
 if __name__ == "__main__":

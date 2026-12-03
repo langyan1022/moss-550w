@@ -62,8 +62,9 @@ async def run():
     async def model_fixture(**request):
         assert request["text"] == "请把蓝色和绿色描述成两种性格。"
         prompt = json.dumps({key: request[key] for key in ("text", "system", "history")}, ensure_ascii=False)
-        assert all(value not in prompt for value in (CITY_ID, selected["name"], str(selected["latitude"])))
-        report["unrelated_turn_omits_preference"] = True
+        assert f"当前环境位置：用户所在城市为{selected['name']}。" in prompt, prompt
+        assert CITY_ID not in prompt and str(selected["latitude"]) not in prompt, prompt
+        report["unrelated_turn_has_passive_city"] = True
         return "蓝色沉静，绿色明快。"
 
     try:
@@ -160,7 +161,7 @@ async def run():
 
                         await request("POST", "/api/new-chat", body={})
                         other = await ask("请把蓝色和绿色描述成两种性格。", browser=AUTO)
-                        assert other["reply"] == "蓝色沉静，绿色明快。" and report["unrelated_turn_omits_preference"]
+                        assert other["reply"] == "蓝色沉静，绿色明快。" and report["unrelated_turn_has_passive_city"]
                     assert not report["model_connections"], report
                     report["passed"] = True
                 finally:

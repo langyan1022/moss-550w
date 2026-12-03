@@ -651,8 +651,11 @@ async def answer(
             WEATHER_TOPIC.search(weather_text) or required is WEATHER or previous_weather and (day_follow or short_follow or follow_forecast)
             or earlier_weather and re.search(r"(?:再|重)(?:试|查|看|来|问)|重试|重新查|试一下|试试", text)
         )
-        if configured_location and not ignore_memory and weather_turn and configured_location.get("name"):
-            prompt += f"\n用户当前设定城市：{configured_location['name']}。"
+        if configured_location and not ignore_memory and configured_location.get("name"):
+            prompt += f"\n当前环境位置：用户所在城市为{configured_location['name']}。"
+        elif browser_location and not ignore_memory and weather_turn:
+            lat, lon = (round(browser_location[axis], 1) or 0.0 for axis in ("latitude", "longitude"))
+            prompt += f"\n当前环境位置：浏览器定位可用，约纬度{lat:.1f}°、经度{lon:.1f}°。"
         return prompt
 
     system = _assemble_prompt_for(moss.model_id, tools)

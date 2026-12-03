@@ -191,10 +191,11 @@ async def _h_get_weather(ctx: BrainTurnContext, args: dict) -> str:
     city = args.get("city", "")
     if not isinstance(city, str):
         city = ""
+    city = city.strip()
     if re.fullmatch(
         r"(?:今儿个?|今个|明儿个?|明个|后儿个?|后个|大后儿个?|大后儿|昨儿个?|昨个|前儿个?|前个|"
         r"今天|明天|后天|大后天|昨天|前天|这儿|这里|那儿|那里|哪儿|本地|当地|当前位置|我这儿?)",
-        city.strip(),
+        city,
     ):
         city = ""
     topic = WEATHER_TOPIC.search(ctx.weather_text)
@@ -206,7 +207,14 @@ async def _h_get_weather(ctx: BrainTurnContext, args: dict) -> str:
         or WEATHER_TOPIC.search((earlier.get("user") or "") + (earlier.get("reply") or ""))
     )
     retrying = earlier_weather and re.search(r"(?:再|重)(?:试|查|看|来)|重试|重新查|试一下|试试", ctx.text)
-    if NO_LOOKUP.search(ctx.text) or not (topic or referring or retrying):
+    if NO_LOOKUP.search(ctx.text):
+        return "本轮没有要求查询天气。"
+    grounded_city = city.removesuffix("市")
+    place_names = (str((ctx.location or {}).get("name") or ""), str((ctx.nearby_location or {}).get("name") or ""))
+    if not (topic or referring or retrying) and city and not (
+        grounded_city in ctx.text or any(grounded_city in name for name in place_names)
+    ):
+        # A model-supplied city with no basis in this turn or its location is a stray call.
         return "本轮没有要求查询天气。"
     if topic:
         city = mentioned_district(ctx.weather_text) or city

@@ -38,6 +38,16 @@ if($edge.Count -ne 1 -or $edge[0].CommandLine -notmatch '--mute-audio(?:\s|$)'){
     proc = await asyncio.create_subprocess_exec("powershell.exe","-NoProfile","-NonInteractive","-Command",command,
                                                 creationflags=subprocess.CREATE_NO_WINDOW)
     if await proc.wait() != 0:
+        if browser is not None:
+            try:
+                import psutil
+                edge = psutil.Process(edge_pid)
+                if edge.name().lower() == "msedge.exe" and "--mute-audio" in edge.cmdline():
+                    return
+            except ImportError:
+                pass
+            except (psutil.Error, OSError):
+                pass
         raise RuntimeError("未确认本轮 Edge 启用了 --mute-audio。")
 
 

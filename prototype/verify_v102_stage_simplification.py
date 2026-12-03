@@ -358,9 +358,9 @@ const mockCanvas = { width: 352, height: 124, getBoundingClientRect: () => ({ wi
 drawQuantumPulseMatrix(ctx, mockCanvas, sampleState, 1250, { dpr: 1, reduced: false, frozen: false });
 assert.equal(stats.shadowViolations, 0, 'drawQuantumPulseMatrix must never set shadowBlur > 0');
 assert.equal(stats.lineTos, 0, 'Pure-particle infinity must not draw border or rail segments');
-assert.ok(stats.strokes >= 1 && stats.strokes <= 12, `Expected only a few translucent halo rings, got ${stats.strokes}`);
+assert.equal(stats.strokes, 0, 'Particle spheres and memory orbs must not paint hard halo rings');
 assert.ok(stats.fillRects >= 100, `Expected dense particle marks, got ${stats.fillRects}`);
-assert.ok(stats.arcs >= 2, `Expected particle arcs and halo rings, got ${stats.arcs}`);
+assert.equal(stats.arcs, 0, 'All luminous orbs must be rendered as particles');
 assert.ok(stats.texts.length >= 4, `Expected scrolling info stream text calls, got ${stats.texts.length}`);
 
 // Deterministic static frame when reduced or frozen
