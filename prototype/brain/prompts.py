@@ -7,6 +7,7 @@ import unicodedata
 
 from media_chat import verified_media_answer
 from personality import personality_prompt
+from semantic_intent import is_semantic_emotion_vent, is_semantic_farewell
 
 
 _SYSTEM_VOICE_AND_DISCIPLINE = (
@@ -187,31 +188,8 @@ ONE_ACTION_GUIDANCE = (
     "绝不编造用户未提到的物品、容器、家具或具体位置（例如未提及的水杯、抽屉、书包等）。"
     "如果某件物品、工具或具体位置没有给出，选一个无需它也能做的动作。用一句自然口语把动作说完，不要附加解释或第二句。"
 )
-EMOTION_DIRECT_RE = re.compile(
-    r"(?:(?:^|[，,。！!\s])(?:我(?:今天|今儿个?|现在|最近|这会儿)?(?:真的|感觉|觉得)?)(?:不太好|不太行|不好(?:受)?)(?=$|[，,。！!\s啊呀啦呢了])|"
-    r"(?:不好受|不得劲儿?|没劲儿|闹心|闷得慌|堵得慌|熬(?:了个)?大?夜|眼睛.{0,4}睁不开|被.{1,12}折腾(?:得)?(?:够呛|惨了)|有点儿?崩|心态崩|啥都干不好|白忙活|又黄了|真?扫兴|挺扫兴|好扫兴|败兴|"
-    r"不开心|不舒服|心情(?:不(?:太)?好|差)|状态(?:不(?:太)?好|差)|"
-    r"累(?:坏|死|瘫|惨|垮)了?|心累|烦(?:死|透)了?|心烦|郁闷|憋屈|窝火|崩溃|忙得团团转|脑子.{0,3}(?:太|好|很|挺|有点儿?)?(?:乱|懵|糊涂|转不动)|头昏脑涨|"
-    r"压力(?:好|太|很|山)?大|睡不着|失眠|头疼|头痛|太难了|扛不住|撑不住|"
-    r"想哭|好丧|很丧|挺丧|\bemo\b|挨.{0,4}骂|被.{0,4}骂|被.{0,4}怼|被.{0,4}批评|受气|诸事不顺))",
-    re.I,
-)
-EMOTION_MILD_RE = re.compile(
-    r"(?:^|[，,。！!\s])(?:我(?:今天|今儿个?|现在|最近|这会儿)?(?:真的|感觉|觉得)?|今天|今儿个?|最近|现在|这会儿)?"
-    r"(?:有(?:一)?点(?:儿)?|好|太|很|挺|特别|真|快)?"
-    r"(?:累|疲惫|难受|难过|委屈|紧张|焦虑|害怕|失落|沮丧|泄气|烦|丧)(?:极了|了|啊|呀|得很|的)?(?=$|[，,。！!\s])"
-)
-EMOTION_NEGATED_RE = re.compile(
-    r"(?:不|没(?:有)?|不算|并不|一点(?:儿)?(?:也|都)?不|别|不要).{0,4}"
-    r"(?:累|疲惫|难受|难过|委屈|紧张|焦虑|害怕|失落|沮丧|泄气|烦|丧|压力大|崩溃|失眠|头疼|头痛|想哭|emo|郁闷|憋屈|窝火|闹心)",
-    re.I,
-)
-FAREWELL_RE = re.compile(
-    r"^(?:(?:那(?:好吧|我就|我先)?|行(?:了|吧|嘞|咧)?|好(?:了|啦|吧|嘞|咧)?|没事儿?了|没啥事儿?了|不聊了|哪哪里啊?|嗯|哦|哎呀|拜拜|再见)[，,\s]*)*"
-    r"(?:拜拜|再见|先撤[了啦]?|撤[了啦]?|先走了|走了|回头见|回见[啦了]?|明天见|明儿个?见|后儿见|下线了|先去忙了|先忙了|我去忙[了一]?会儿?|去忙[了一]?会儿?|先睡了|我睡了|先这样儿?(?:吧)?|溜了|88|886)"
-    r"(?:[，,\s]*(?:回头见|明天见|明儿个?见|后儿见))?"
-    r"[啊呀啦吧呢~～!！。.\s]*$"
-)
+# Import compatibility for callers that need a regex for literal sign-offs.
+FAREWELL_RE = re.compile(r"^(?:拜拜|再见|晚安|回头见|明天见|88|886)[~～!！。.\s]*$")
 NON_BANTER_RE = re.compile(
     r"为什么|为何|原理|区别|对比|比较|怎么|如何|教程|步骤|方案|规划|安排|计划|"
     r"写一|帮我写|起草|润色|改写|翻译|总结|概括|解释|介绍|科普|分析|推荐|建议|"
@@ -223,22 +201,18 @@ FIRST_SENTENCE_END = re.compile(r"^[^。！？!?\n]{12,58}[。！？!?][\"”’
 
 
 def is_emotion_vent(plain: str) -> bool:
-    if not plain or re.search(r"为什么|为何|什么是|啥是|怎么(?:办|解决|缓解|克服|消除|治疗)|给.{0,4}建议|帮我分析|原理|原因", plain):
-        return False
-    for clause in re.split(r"[，,。；;！？!?\n]", plain):
-        seg = clause.strip()
-        if not seg or EMOTION_NEGATED_RE.search(seg):
-            continue
-        if EMOTION_DIRECT_RE.search(seg) or EMOTION_MILD_RE.search(seg):
-            return True
-    return False
+    return is_semantic_emotion_vent(plain)
+
+
+def is_farewell(plain: str) -> bool:
+    return is_semantic_farewell(plain)
 
 
 def conversational_cadence_guidance(text: str, personality_id: str = "partner") -> str:
     plain = unicodedata.normalize("NFKC", str(text or "")).strip()
     if not plain or re.search(r"[“”‘’「」『』\"`]", plain):
         return ""
-    if FAREWELL_RE.fullmatch(plain):
+    if is_farewell(plain):
         if personality_id == "rational":
             return (
                 "本轮是简短道别或暂离：保持 550W 冷静干练的风格，用 1 句极简直给的收尾（8 至 20 字，不用 Emoji 和波浪号 ~，"

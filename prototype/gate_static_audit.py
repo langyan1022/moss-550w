@@ -32,6 +32,8 @@ LEAF_NO_BRAIN_MODULES = (
     "soul_distiller.py",
     "sag_knowledge.py",
     "sag_embedding.py",
+    "semantic_intent.py",
+    "tool_result.py",
     "sag_sources.py",
     "rsi_engine.py",
     "rsi_signals.py",

@@ -11,20 +11,21 @@ from media_chat import CALM_EXCLUDE_KEYWORDS, CALM_PREFER_KEYWORDS, MOOD_CATEGOR
 from media_chat import NEGATION
 from online_bilibili import extract_bvid
 from online_music import parse_online_music_request, resolve_song_with_chinese_fallback
+from tool_result import ToolResult, tool_result_ok
 
 if TYPE_CHECKING:
     from brain.handlers import BrainTurnContext
 
 
-async def _h_ha_list_devices(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_ha_list_devices(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
-        return "当前为非管理员授权身份，不能读取主机智能家居设备列表。"
+        return ToolResult.denied("当前为非管理员授权身份，不能读取主机智能家居设备列表。")
     res = await ctx.moss.iot.ha_list_entities(str(args.get("domain") or ""))
     if res["mode"] == "live_error":
-        return f"无法连接 Home Assistant：{res.get('error')}"
+        return ToolResult.failed(f"无法连接 Home Assistant：{res.get('error')}")
     items = res.get("entities") or []
     if not items:
-        return "当前没有查到匹配的 Home Assistant 设备。"
+        return ToolResult.soft_error("当前没有查到匹配的 Home Assistant 设备。")
     tag = "实时 HA" if res["mode"] == "live" else "HA 演练模式(dry_run)"
     lines = [f"Home Assistant 设备状态（{tag}，共 {len(items)} 项）："]
     for e in items[:15]:
@@ -36,12 +37,12 @@ async def _h_ha_list_devices(ctx: BrainTurnContext, args: dict) -> str:
         elif "temperature" in attrs:
             extra = f" 设定{attrs['temperature']}°C"
         lines.append(f"- {e['friendly_name']} ({e['entity_id']})：{e['state']}{unit}{extra}")
-    return "\n".join(lines)
+    return ToolResult.success("\n".join(lines))
 
 
-async def _h_ha_control_device(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_ha_control_device(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
-        return "当前为非管理员授权身份，不能控制智能家居设备。"
+        return ToolResult.denied("当前为非管理员授权身份，不能控制智能家居设备。")
     raw_data = args.get("data_json")
     data = {}
     if isinstance(raw_data, dict):
@@ -50,32 +51,38 @@ async def _h_ha_control_device(ctx: BrainTurnContext, args: dict) -> str:
         try:
             parsed = json.loads(raw_data)
             if not isinstance(parsed, dict):
-                return "Home Assistant 参数 data_json 必须是 JSON 对象（例如 {\"brightness_pct\": 60}）。"
+                return ToolResult.invalid("Home Assistant 参数 data_json 必须是 JSON 对象（例如 {\"brightness_pct\": 60}）。")
             data = parsed
         except json.JSONDecodeError as exc:
-            return f"Home Assistant 参数 data_json 格式无效（{exc}），请改为合法 JSON 对象后重试。"
-    res = await ctx.moss.iot.ha_call_service(str(args.get("entity_id") or ""), str(args.get("service") or ""), data)
+            return ToolResult.invalid(f"Home Assistant 参数 data_json 格式无效（{exc}），请改为合法 JSON 对象后重试。")
+    elif raw_data is not None and not isinstance(raw_data, str):
+        return ToolResult.invalid("Home Assistant 参数 data_json 必须是 JSON 对象（例如 {\"brightness_pct\": 60}）。")
+    entity_id = str(args.get("entity_id") or "")
+    res = await ctx.moss.iot.ha_call_service(entity_id, str(args.get("service") or ""), data)
+    if tool_result_ok(res) is False:
+        return ToolResult.failed(str(res.get("error") or "Home Assistant 调用失败。"), target=entity_id)
     note = f"（{res['note']}）" if res.get("note") else ""
-    return f"已执行 Home Assistant 指令 `{res['service']}` → `{res['entity_id']}`{note}。"
+    return ToolResult.success(f"已执行 Home Assistant 指令 `{res['service']}` → `{res['entity_id']}`{note}。", target=res["entity_id"])
 
 
-async def _h_control_physical_moss(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_control_physical_moss(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
-        return "当前为非管理员授权身份，不能控制实体硬件。"
+        return ToolResult.denied("当前为非管理员授权身份，不能控制实体硬件。")
     frame = ctx.moss.iot.push_hardware_frame(
         mode=args.get("mode"), yaw_deg=args.get("yaw_deg"),
         pitch_deg=args.get("pitch_deg"), gesture=args.get("gesture"),
         screen_line2=args.get("screen_text"),
     )
-    return (
+    return ToolResult.success(
         f"已向实体 550W 协议桥（{frame.get('protocol', 'moss-hw-v2')}）下发第 #{frame['seq']} 帧："
-        f"灯态={frame['mode']}，舵机=({frame['servo']['yaw_deg']}°, {frame['servo']['pitch_deg']}°)，动作={frame['servo']['gesture']}。"
+        f"灯态={frame['mode']}，舵机=({frame['servo']['yaw_deg']}°, {frame['servo']['pitch_deg']}°)，动作={frame['servo']['gesture']}。",
+        target="550W",
     )
 
 
-async def _h_ha_mcp_call(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_ha_mcp_call(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
-        return "当前为非管理员授权身份，不能调用智能家居原生 MCP。"
+        return ToolResult.denied("当前为非管理员授权身份，不能调用智能家居原生 MCP。")
     raw_args = args.get("args_json")
     parsed_args = {}
     if isinstance(raw_args, dict):
@@ -84,19 +91,26 @@ async def _h_ha_mcp_call(ctx: BrainTurnContext, args: dict) -> str:
         try:
             obj = json.loads(raw_args)
             if not isinstance(obj, dict):
-                return "args_json 必须是 JSON 对象。"
+                return ToolResult.invalid("args_json 必须是 JSON 对象。")
             parsed_args = obj
         except json.JSONDecodeError as exc:
-            return f"args_json 格式无效（{exc}）。"
-    res = await ctx.moss.iot.ha_mcp_call_tool(str(args.get("tool") or ""), parsed_args)
+            return ToolResult.invalid(f"args_json 格式无效（{exc}）。")
+    elif raw_args is not None and not isinstance(raw_args, str):
+        return ToolResult.invalid("args_json 必须是 JSON 对象。")
+    tool_name = str(args.get("tool") or "")
+    res = await ctx.moss.iot.ha_mcp_call_tool(tool_name, parsed_args)
+    text = res.get("text")
+    if tool_result_ok(res) is False or tool_result_ok(text) is False:
+        return ToolResult.failed(str(text or res.get("error") or "HA MCP 调用失败。"), target=tool_name)
     if res.get("entities"):
-        return json.dumps(res["entities"][:15], ensure_ascii=False)
-    return str(res.get("text") or "HA MCP 执行完成。")
+        return ToolResult.success(json.dumps(res["entities"][:15], ensure_ascii=False), target=tool_name)
+    make_result = ToolResult.soft_error if "entities" in res else ToolResult.success
+    return make_result(str(text or "HA MCP 执行完成。"), target=tool_name)
 
 
-async def _h_mcp_call_tool(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_mcp_call_tool(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
-        return "当前为非管理员授权身份，不能调用主机配置的外部 MCP 服务。"
+        return ToolResult.denied("当前为非管理员授权身份，不能调用主机配置的外部 MCP 服务。")
     from mcp_configured import MCP_DATA, cached_server_tools, public_servers, run_configured_mcp
 
     tok = MCP_DATA.set(ctx.moss.drafts.parent)
@@ -106,13 +120,15 @@ async def _h_mcp_call_tool(ctx: BrainTurnContext, args: dict) -> str:
         if mode == "servers":
             items = public_servers()
             if not items:
-                return "当前还没有配置外部 MCP 服务，可在控制台设置 -> MCP 中添加。"
-            return "已配置的外部 MCP 服务：\n" + "\n".join(
+                return ToolResult.soft_error("当前还没有配置外部 MCP 服务，可在控制台设置 -> MCP 中添加。")
+            return ToolResult.success("已配置的外部 MCP 服务：\n" + "\n".join(
                 f"- {s['name']} ({s.get('transport', 'stdio')})：工具 {', '.join((s.get('tools') or {}).keys())}"
                 for s in items
-            )
+            ))
         if not server:
-            return "调用或查看 MCP 工具时请提供 server 名称。"
+            return ToolResult.invalid("调用或查看 MCP 工具时请提供 server 名称。")
+        if mode not in {"tools", "call"}:
+            return ToolResult.invalid("MCP mode 必须为 servers、tools 或 call。", target=server)
         if mode == "tools":
             try:
                 srv_map = {s["name"]: s for s in public_servers()}
@@ -123,36 +139,35 @@ async def _h_mcp_call_tool(ctx: BrainTurnContext, args: dict) -> str:
                         t for t in tools
                         if t.get("name") in allowed_names and t.get("allowed", True) is True
                     ]
-                return f"「{server}」可用工具（已缓存）：\n" + "\n".join(
+                make_result = ToolResult.success if tools else ToolResult.soft_error
+                return make_result(f"「{server}」可用工具（已缓存）：\n" + "\n".join(
                     f"- {t['name']}（{t.get('label', t['name'])}，{'只读' if t.get('readOnlyHint') else '受控'}）"
                     for t in tools
-                )
+                ), target=server)
             except Exception:
                 return await run_configured_mcp({"mode": "tools", "server": server})
         tool_name = str(args.get("tool") or "").strip()
         if not tool_name:
-            return "mode=call 时必须指定 tool 工具名。"
+            return ToolResult.invalid("mode=call 时必须指定 tool 工具名。", target=server)
         raw_val = args.get("args_json")
         if isinstance(raw_val, dict):
             raw_args = json.dumps(raw_val, ensure_ascii=False)
         else:
             raw_args = str(raw_val or "").strip()
-        meta: dict = {}
-        res_txt = await run_configured_mcp({"mode": "call", "server": server, "tool": tool_name, "args": raw_args}, metadata=meta)
-        return res_txt
+        return await run_configured_mcp({"mode": "call", "server": server, "tool": tool_name, "args": raw_args})
     finally:
         MCP_DATA.reset(tok)
 
 
-async def _h_inspect_desktop_ui(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_inspect_desktop_ui(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
-        return "当前为非管理员授权身份，不能读取主机桌面窗口 UIA 结构。"
+        return ToolResult.denied("当前为非管理员授权身份，不能读取主机桌面窗口 UIA 结构。")
     from desktop_uia import build_visual_som_overlay, inspect_foreground_uia
 
     limit = max(5, min(50, _safe_int(args.get("max_elements"), 24)))
     res = await inspect_foreground_uia(max_elements=limit)
     if not res.get("ok"):
-        return str(res.get("error") or "无法读取前景窗口 UIA 控件树。")
+        return ToolResult.failed(str(res.get("error") or "无法读取前景窗口 UIA 控件树。"))
     summary = str(res.get("summary_text") or "")
     elements = list(res.get("elements") or ())
     extra = {
@@ -167,17 +182,18 @@ async def _h_inspect_desktop_ui(ctx: BrainTurnContext, args: dict) -> str:
                 extra["som_marks"] = som.get("marks", [])[:12]
         except Exception:
             pass
-    return summary + "\n\n【结构化控件 JSON（可供 perform_ui_action 精准引用）】\n" + json.dumps(extra, ensure_ascii=False)
+    return ToolResult.success(summary + "\n\n【结构化控件 JSON（可供 perform_ui_action 精准引用）】\n" + json.dumps(extra, ensure_ascii=False), target=str(res.get("title") or ""))
 
 
-async def _h_perform_ui_action(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_perform_ui_action(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
-        return "当前为非管理员授权身份，禁止操控主机桌面界面控件。"
+        return ToolResult.denied("当前为非管理员授权身份，禁止操控主机桌面界面控件。")
     from desktop_uia import perform_ui_action
 
+    target = str(args.get("target_name") or "")
     res = await perform_ui_action(
         action=str(args.get("action") or "invoke"),
-        target_name=str(args.get("target_name") or ""),
+        target_name=target,
         control_type=str(args.get("control_type") or ""),
         value=str(args.get("value") or ""),
         som_id=args.get("som_id"),
@@ -186,28 +202,33 @@ async def _h_perform_ui_action(ctx: BrainTurnContext, args: dict) -> str:
         confirmed=bool(args.get("confirmed")),
     )
     if not res.get("ok"):
-        return str(res.get("error") or "无法执行桌面 UI 动作。")
-    return f"已通过 {res.get('method')} 执行 `{res.get('action')}` → 「{res.get('target')}」 @ ({res['center'][0]}, {res['center'][1]})。"
+        make_result = ToolResult.denied if res.get("requires_confirmation") else ToolResult.failed
+        return make_result(str(res.get("error") or "无法执行桌面 UI 动作。"), target=target)
+    return ToolResult.success(f"已通过 {res.get('method')} 执行 `{res.get('action')}` → 「{res.get('target')}」 @ ({res['center'][0]}, {res['center'][1]})。", target=str(res.get("target") or target))
 
 
-async def _h_list_media_catalog(ctx: BrainTurnContext, args: dict) -> str:
-    catalog_text, _ = await ctx.moss.media.execute({"action": "catalog"}, ctx.moss._media_context(ctx.turn.get("chat_id")), ctx.turn)
-    return catalog_text
+async def _h_list_media_catalog(ctx: BrainTurnContext, args: dict) -> ToolResult:
+    catalog_text, view = await ctx.moss.media.execute({"action": "catalog"}, ctx.moss._media_context(ctx.turn.get("chat_id")), ctx.turn)
+    catalog = (view or {}).get("catalog") or {}
+    make_result = ToolResult.soft_error if catalog.get("total_audio") == 0 else ToolResult.success
+    return make_result(catalog_text)
 
 
-async def _h_manage_music_pref(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_manage_music_pref(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
-        return "当前为非管理员授权身份，不能查看或修改宿主音乐偏好。"
+        return ToolResult.denied("当前为非管理员授权身份，不能查看或修改宿主音乐偏好。")
     moss = ctx.moss
     action = str(args.get("action") or "list")
+    if action not in {"list", "favorite", "blocked", "clear", "none"}:
+        return ToolResult.invalid("状态仅支持 favorite、blocked 或 clear")
     if action == "list":
         favs = moss.music_prefs.list_by_status("favorite")
         if not favs:
-            return "目前还没有收藏任何歌曲。"
-        return f"已收藏 {len(favs)} 首歌曲：\n" + "\n".join(
+            return ToolResult.soft_error("目前还没有收藏任何歌曲。")
+        return ToolResult.success(f"已收藏 {len(favs)} 首歌曲：\n" + "\n".join(
             f"{i}. {f['title'] or f['media_id']}" + (f" · {f['artist']}" if f.get("artist") else "")
             for i, f in enumerate(favs[:20], 1)
-        )
+        ))
     mid = str(args.get("media_id") or "").strip()
     title = ""
     artist = ""
@@ -220,31 +241,31 @@ async def _h_manage_music_pref(ctx: BrainTurnContext, args: dict) -> str:
             title = str(latest_media.get("title") or "")
             artist = str(latest_media.get("artist") or "")
     if not mid:
-        return "当前没有正在播放或刚点播的歌曲，请先放一首歌或指定曲目。"
+        return ToolResult.soft_error("当前没有正在播放或刚点播的歌曲，请先放一首歌或指定曲目。")
     moss.music_prefs.set_status(mid, action, title=title, artist=artist)
     label = f"《{title}》" if title else mid
     if action == "favorite":
-        return f"已将 {label} 加入你的音乐收藏。"
+        return ToolResult.success(f"已将 {label} 加入你的音乐收藏。", target=mid)
     if action == "blocked":
-        return f"已将 {label} 加入跳过黑名单，后续推荐会避开这首。"
-    return f"已清除 {label} 的收藏/跳过标记。"
+        return ToolResult.success(f"已将 {label} 加入跳过黑名单，后续推荐会避开这首。", target=mid)
+    return ToolResult.success(f"已清除 {label} 的收藏/跳过标记。", target=mid)
 
 
-async def _h_set_music_sleep_timer(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_set_music_sleep_timer(ctx: BrainTurnContext, args: dict) -> ToolResult:
     raw = args.get("minutes", 0)
     if isinstance(raw, bool):
-        return "请提供 0 到 240 之间的整数分钟数。"
+        return ToolResult.invalid("请提供 0 到 240 之间的整数分钟数。")
     try:
         mins = int(raw)
     except (TypeError, ValueError):
-        return "请提供 0 到 240 之间的整数分钟数（0 表示取消）。"
-    if not (0 <= mins <= 240):
-        return "请提供 0 到 240 之间的整数分钟数（0 表示取消）。"
+        return ToolResult.invalid("请提供 0 到 240 之间的整数分钟数（0 表示取消）。")
+    if not (0 <= mins <= 240) or isinstance(raw, float) and raw != mins:
+        return ToolResult.invalid("请提供 0 到 240 之间的整数分钟数（0 表示取消）。")
     ctx.moss._update(ctx.current_row(), sleep_timer={"minutes": mins})
-    return "已取消音乐睡眠定时。" if mins == 0 else f"已开启音乐睡眠定时，{mins} 分钟后自动渐弱停播。"
+    return ToolResult.success("已取消音乐睡眠定时。" if mins == 0 else f"已开启音乐睡眠定时，{mins} 分钟后自动渐弱停播。", target="music_sleep_timer")
 
 
-async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_play_song(ctx: BrainTurnContext, args: dict) -> ToolResult:
     moss = ctx.moss
     media_ctx = moss._media_context(ctx.turn.get("chat_id")) or {}
     previous = ctx.earlier if isinstance(ctx.earlier, dict) else {}
@@ -287,7 +308,7 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
         or raw_source in {"online", "navidrome", "audius", "archive", "radiobrowser", "jamendo"}
     )
     if (is_emotion_vent(ctx.text) or NEGATION.search(ctx.text)) and not ctx.song_requested:
-        return "提示：用户本轮没有要求放歌，无需播放任何音乐，也不要在回复中提播放工具或这句提示，请直接自然回应用户刚才说的话。"
+        return ToolResult.soft_error("提示：用户本轮没有要求放歌，无需播放任何音乐，也不要在回复中提播放工具或这句提示，请直接自然回应用户刚才说的话。")
     if ctx.named and not explicit_online:
         intent = dict(ctx.named)
         if audio_followup:
@@ -301,12 +322,12 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
             ctx.colloquial_text, re.I,
         ))
         if not (ctx.song_requested or follow_play or explicit_online or audio_followup):
-            return "提示：用户本轮没有要求放歌，无需播放任何音乐，也不要在回复中提播放工具或这句提示，请直接自然回应用户刚才说的话。"
+            return ToolResult.soft_error("提示：用户本轮没有要求放歌，无需播放任何音乐，也不要在回复中提播放工具或这句提示，请直接自然回应用户刚才说的话。")
         title = str(args.get("title") or "").strip().strip("《》")
         artist = str(args.get("artist") or "").strip()
         category = str(args.get("category") or "").strip()
         if len(title) > 100 or len(artist) > 80:
-            raise ValueError("歌名或歌手名过长。")
+            return ToolResult.invalid("歌名或歌手名过长。")
         if re.fullmatch(r"(?:(?:随便|随机|任意|好听|流行|推荐)(?:的)?)?(?:一?首)?(?:歌(?:曲|单)?|音乐|曲(?:子|目)?|随便|随机|推荐)", title, re.IGNORECASE):
             title = ""
         if category and not any(pattern.search(ctx.colloquial_text) for pattern, _, _ in MOOD_CATEGORIES):
@@ -373,10 +394,10 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> str:
             moss._update(moss._get(ctx.turn["id"]), media_in_flight=False)
     action = "bilibili_search" if (view or {}).get("provider") == "bilibili" else intent["action"]
     moss._update(ctx.current_row(), source="media", media=view, media_actions=[action])
-    return reply
+    return _playback_result(reply, view)
 
 
-async def _h_play_bilibili_video(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_play_bilibili_video(ctx: BrainTurnContext, args: dict) -> ToolResult:
     moss = ctx.moss
     media_ctx = moss._media_context(ctx.turn.get("chat_id")) or {}
     prior_items = [it for it in (media_ctx.get("items") or ()) if isinstance(it, dict) and it.get("kind") == "video"]
@@ -431,4 +452,19 @@ async def _h_play_bilibili_video(ctx: BrainTurnContext, args: dict) -> str:
         if picked_from_queue and len(prior_items) > len(view["items"]):
             view = {**view, "items": list(prior_items)}
         moss._update(ctx.current_row(), source="media", media=view, media_actions=[intent["action"]])
-    return reply
+    return _playback_result(reply, view)
+
+
+def _playback_result(reply: str, view: dict | None) -> ToolResult:
+    if isinstance(reply, ToolResult) and not reply.ok:
+        return reply
+    view = view or {}
+    selected = view.get("selected") or {}
+    media_id = str(selected.get("media_id") or "")
+    if view.get("autoplay") is True and media_id:
+        return ToolResult.success(reply, target=media_id)
+    if view.get("items"):
+        return ToolResult.noop(reply, target=media_id)
+    if view.get("unavailable_sources"):
+        return ToolResult.failed(reply, target=media_id)
+    return ToolResult.soft_error(reply, target=media_id)

@@ -6,6 +6,8 @@ import re
 from time import perf_counter
 from uuid import uuid4
 
+from tool_result import ToolResult, tool_result_ok
+
 
 RUNTIME_TOOL_UNLOCK: ContextVar = ContextVar("moss_runtime_tool_unlock", default=None)
 
@@ -228,24 +230,14 @@ class Brain:
         return ", ".join(parts)[:80]
 
     @staticmethod
-    def _tool_result_failed(name: str, output: str) -> bool:
-        """Recognize ordinary tool errors that dispatch returns as text or JSON."""
-        result = str(output or "").strip()
-        if not result or result.startswith((
-            "提示：", "【防死循环熔断】",
-            f"工具「{name}」执行失败", "查询失败", "网络请求失败", "无法连接", "请求超时", "读取失败",
-            "抓取网页失败", "网页返回状态码", "当前无法连接", "当前为非管理员", "拒绝", "链接内容类型",
-            "无法解析", "无法计算", "未找到", "暂未", "不支持", "格式有误", "请提供", "需要",
-            "安全策略", "args_json ", "调用或查看 MCP", "mode=call ", "参数无效", "执行失败：",
-            "未知的", "请先", "没有找到", "设备不存在", "无效", "失败", "错误",
-        )) or "MCP 未能完成这次请求" in result:
+    def _tool_result_failed(name: str, output: object) -> bool:
+        if isinstance(output, ToolResult):
+            return not output.ok
+        if output is None or tool_result_ok(output) is False:
             return True
-        if result.startswith("{"):
-            try:
-                payload = json.loads(result)
-            except json.JSONDecodeError:
-                return False
-            return isinstance(payload, dict) and (payload.get("ok") is False or payload.get("success") is False or bool(payload.get("error")))
+        if isinstance(output, str):
+            result = output.strip()
+            return not result or result.startswith(("【防死循环熔断】", f"工具「{name}」执行失败："))
         return False
 
     async def _exec_one(self, tc_id, name, args, *, is_parallel=False):
@@ -256,9 +248,12 @@ class Brain:
         self._emit_trace({"id": tc_id, "name": name, "status": "running", "ms": 0, "parallel": is_parallel, "args": args_preview})
         try:
             result = await self._dispatch(name, args)
-            output = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+            if isinstance(result, ToolResult):
+                output, soft_failed = result, not result.ok
+            else:
+                output = result if isinstance(result, str) else "" if result is None else json.dumps(result, ensure_ascii=False)
+                soft_failed = self._tool_result_failed(name, output)
             ms = round((perf_counter() - started) * 1000)
-            soft_failed = self._tool_result_failed(name, output)
             entry = {"id": tc_id, "name": name, "status": "error" if soft_failed else "ok", "ms": ms,
                      "parallel": is_parallel, "args": args_preview}
             if soft_failed:
@@ -272,7 +267,7 @@ class Brain:
                 raise asyncio.CancelledError("turn cancelled") from exc
             ms = round((perf_counter() - started) * 1000)
             self._emit_trace({"id": tc_id, "name": name, "status": "error", "ms": ms, "parallel": is_parallel, "args": args_preview, "error": str(exc)[:120]})
-            return f"工具「{name}」执行失败：{exc}"
+            return ToolResult.failed(f"工具「{name}」执行失败：{exc}", name)
 
     async def _run_tools(self, tool_calls):
         prepared = []
@@ -280,11 +275,11 @@ class Brain:
         for tc in tool_calls:
             fn = tc["function"]
             if fn["name"] not in self._tool_names:
-                prepared.append((tc["id"], None, f"工具「{fn['name']}」不在本轮可用列表中，请改用已提供工具或直接回答。"))
+                prepared.append((tc["id"], None, ToolResult.denied(f"工具「{fn['name']}」不在本轮可用列表中，请改用已提供工具或直接回答。", fn["name"])))
                 continue
             args, repair_err = _repair_tool_args(fn["arguments"] or "{}", self._tool_schemas.get(fn["name"]))
             if repair_err or args is None:
-                prepared.append((tc["id"], None, f"工具参数错误（{repair_err}），请修正参数后重试。"))
+                prepared.append((tc["id"], None, ToolResult.invalid(f"工具参数错误（{repair_err}），请修正参数后重试。", fn["name"])))
                 continue
             signature = (fn["name"], json.dumps(args, sort_keys=True, ensure_ascii=False))
             prior = self._signature_counts.get(signature, 0)
@@ -294,7 +289,7 @@ class Brain:
                     f"【防死循环熔断】工具 {fn['name']} 已使用相同参数连续执行多次且未取得进展。"
                     "请更换参数、尝试其他工具，或直接如实向用户说明当前状况。"
                 )
-                prepared.append((tc["id"], None, message))
+                prepared.append((tc["id"], None, ToolResult.failed(message, fn["name"])))
                 self._emit_trace({
                     "id": tc["id"], "name": fn["name"], "status": "error", "ms": 0,
                     "parallel": False, "args": self._sanitize_args_preview(args), "error": "stuck_loop_guard",
@@ -308,7 +303,7 @@ class Brain:
                     prepared.append((
                         tc["id"],
                         None,
-                        f"本轮已使用相同参数调用过工具「{fn['name']}」，无需重复查询，请直接结合以下结果回答或改用其他工具：\n{prev[:600]}",
+                        ToolResult.noop(f"本轮已使用相同参数调用过工具「{fn['name']}」，无需重复查询，请直接结合以下结果回答或改用其他工具：\n{prev[:600]}", fn["name"]),
                     ))
                     continue
             call_signatures[len(prepared)] = signature
@@ -337,8 +332,7 @@ class Brain:
 
         for i in valid_indices:
             name, args = prepared[i][1]
-            out_s = str(outputs[i] or "").strip()
-            is_err = self._tool_result_failed(name, out_s)
+            is_err = self._tool_result_failed(name, outputs[i])
             signature = call_signatures[i]
             self._signature_failures[signature] = self._signature_failures.get(signature, 0) + 1 if is_err else 0
             if name in self._idempotent_tools and not is_err:
@@ -527,7 +521,7 @@ class Brain:
                     finish_after_tool and len(tcs) == 1 and finish_after_tool(tcs[0]["function"]["name"])
                 )
                 if instant_receipt:
-                    tool_result = str(self._messages[-1].get("content") or "")
+                    tool_result = self._messages[-1].get("content", "")
                     if not self._tool_result_failed(names[0], tool_result):
                         return tool_result
                     soft_terminal_results.add(tool_result.strip())
@@ -542,9 +536,9 @@ class Brain:
             if not content.strip():
                 if force_synthesis:
                     # Fallback to latest non-empty tool result if model produced empty synthesis
-                    last_tool = next((m.get("content", "").strip() for m in reversed(self._messages) if m.get("role") == "tool" and (m.get("content") or "").strip()), "")
+                    last_tool = next((m["content"] for m in reversed(self._messages) if m.get("role") == "tool" and (m.get("content") or "").strip()), "")
                     if last_tool and not self._tool_result_failed("", last_tool):
-                        return last_tool
+                        return last_tool.strip()
                     if soft_terminal_results:
                         return "我刚才没接准你的意思，请再说一遍。"
                 if iteration < max_iterations - 1 and not retried_empty:
@@ -552,10 +546,7 @@ class Brain:
                     self._messages.append({"role": "user", "content": "请直接用简洁中文回复刚才的问题。"})
                     continue
                 raise ValueError("模型没有返回文字")
-            if soft_terminal_results and (
-                content.strip() in soft_terminal_results
-                or "提示：" in content or "【防死循环熔断】" in content
-            ):
+            if any(hint and hint in content for hint in soft_terminal_results):
                 if iteration < max_iterations - 1:
                     self._messages.append({"role": "user", "content": "不要复述内部工具提示，请自然回应用户刚才的话。"})
                     continue

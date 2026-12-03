@@ -43,14 +43,14 @@ class ToolSpec:
 
 SONG = schema(
     "play_song",
-    "优先播本机/NAS 曲库，也支持 Navidrome、Audius、Internet Archive 和 Radio Browser 电台。仅在用户明确点歌、开电台、在线搜歌、追问没放出来，或音乐的换歌/语言/风格追问时调用；闲聊或情绪倾诉勿主动放歌。可按歌名、歌手、分类或来源检索；只列候选时 play=false。",
+    "按歌名、歌手、分类或来源检索或播放歌曲、歌单和电台。优先使用本机/NAS，也支持 Navidrome、Audius、Internet Archive 和 Radio Browser。仅在用户请求音乐时调用；只列候选时 play=false。",
     {
         "title": {"type": "string", "description": "歌曲名或电台关键词，可留空（仅按歌手、分类或随机点歌时）。"},
         "artist": {"type": "string", "description": "歌手名，可留空。"},
         "category": {
             "type": "string",
             "enum": ["", "助眠", "纯音乐", "流行", "国风", "儿歌"],
-            "description": "心情或分类歌单，例如助眠/舒缓选助眠或纯音乐。",
+            "description": "歌单类别，例如助眠、纯音乐、流行或国风。",
         },
         "source": {
             "type": "string",
@@ -63,7 +63,7 @@ SONG = schema(
 )
 BILIBILI_VIDEO_TOOL = schema(
     "play_bilibili_video",
-    "在 B 站检索并内嵌播放电影解说、纪录片、科普、动漫、Vlog 或指定 BV 视频，推送到 VID-02 或移动端。用户说「来个电影看看」「随便放个片子」「找点视频看」、点名视频或发 BV 链接时必须立即选合适高分关键词调用；不能没调工具就声称已播放。只列候选时 play=false。",
+    "在 B 站检索并播放电影解说、纪录片、科普、动漫、Vlog 或指定 BV 视频，推送到 VID-02 或移动端。用户请求视频时用其偏好生成检索关键词；只列候选时 play=false。",
     {
         "query": {"type": "string", "description": "B站视频检索关键词，如电影名、视频主题、纪录片、解说、动漫或 Vlog 标题（传 bvid 时可留空）。"},
         "bvid": {"type": "string", "description": "可选：B站视频 BV 号（如 BV18j411T7Dp）或包含 BV 号的链接，传入后直接打开该视频。"},
@@ -105,13 +105,13 @@ FETCH_WEB_TOOL = schema(
 )
 CALC_MATH_TOOL = schema(
     "calculate_math",
-    "精确计算数学表达式、折扣、利息、汇率、分摊和复利，彻底避免心算误差。凡涉及多位数字乘除、百分比或财务金额计算时必须先调用。",
+    "精确算术和百分比计算，可计算打折后的价格、均摊账单或按比例分摊费用，也支持利息、汇率和复利。",
     {"expression": {"type": "string", "description": "标准算术表达式，例如 18650 * 0.128 * 47 / 365 或 round(1280 * 0.85, 2)。"}},
     ["expression"],
 )
 CALC_DATE_TOOL = schema(
     "calculate_date",
-    "精确计算日期间隔天数、往后/往前推算 N 天是几月几号星期几，或查询某天是星期几，彻底避免日期和星期心算偏差。",
+    "计算两个日期相隔几天、向前或向后推算若干天后的日期，或者查询某天是星期几。",
     {
         "operation": {
             "type": "string",
@@ -132,13 +132,13 @@ READ_FILE_TOOL = schema(
 )
 LIST_DIR_TOOL = schema(
     "list_local_directory",
-    "只读列出本地某个目录下的文件与子目录（按最新修改时间降序，附大小与修改时间）。用户想看某文件夹里有什么或要求读最新文件时先调用。",
+    "列出本地文件夹中的文件与子目录，按修改时间从新到旧显示大小及时间。",
     {"path": {"type": "string", "description": "本地目录的绝对路径。"}},
     ["path"],
 )
 SAVE_NOTE = schema(
     "save_note",
-    "把用户要求记录的信息、摘要、待办或上一轮内容写入本机便签库。",
+    "把临时信息和待办记下来，保存到本机便签。适合快递取件码、门禁信息、摘要和上一轮对话内容。",
     {"text": {"type": "string", "description": "要保存的便签正文（1-1200 字）。"}},
     ["text"],
 )
@@ -181,7 +181,7 @@ FORGET_MEMORY_TOOL = schema(
 )
 CREATE_TIMER = schema(
     "create_timer",
-    "创建一个相对倒计时本地提醒（例如 15 分钟后喝水、30 分钟后开会）。",
+    "设置本机倒计时或闹钟，在几分钟后提醒用户处理某件事，或在指定的时间间隔后响铃。",
     {
         "minutes": {"type": "number", "description": "多少分钟后提醒（0.5 到 1440）。"},
         "label": {"type": "string", "description": "提醒事项内容。"},
@@ -190,12 +190,12 @@ CREATE_TIMER = schema(
 )
 RESCHEDULE_TIMER = schema(
     "reschedule_timer",
-    "改期、推迟或提前一条待触发的本地提醒（可按 timer_id 或 keyword 匹配；支持相对偏移 delay_minutes 或指定新时间 new_time）。",
+    "将已设定的闹钟向前或往后移动，延后或提前已有的提醒时间。",
     {
         "timer_id": {"type": "integer", "description": "提醒编号，不确定时留 0 改用 keyword。"},
         "keyword": {"type": "string", "description": "提醒事项关键词（如「收衣服」「带工牌」）。"},
-        "delay_minutes": {"type": "number", "description": "相对原定时间的偏移分钟数（正数推迟/延后，负数提前；如延后25分钟填 25，提前10分钟填 -10）。"},
-        "new_time": {"type": "string", "description": "直接改到的新时间，例如「明天 08:30」「2026-11-24 09:00」「18:30」或「30分钟后」（与 delay_minutes 二选一）。"},
+        "delay_minutes": {"type": "number", "description": "相对原定时间的偏移量，单位为分钟。推迟传正数，提前传负数。"},
+        "new_time": {"type": "string", "description": "新的触发时刻，支持本地日期和时间、仅时间或相对间隔。与 delay_minutes 二选一。"},
     },
     [],
 )
@@ -208,7 +208,7 @@ CANCEL_TIMER = schema(
     },
     [],
 )
-DEVICE_STATUS = schema("get_device_status", "读取这台电脑当前的真实 CPU、GPU 负载与温度、内存余量、电池电量和磁盘余量。")
+DEVICE_STATUS = schema("get_device_status", "查询本机 CPU、GPU 负载与温度、内存与磁盘余量、笔记本电池电量及供电状态，可辅助判断电脑发热、风扇噪声和电池续航。")
 QUERY_CALENDAR = schema(
     "query_calendar",
     "只读查询本机日历中的日程安排，支持今天、明天、后天、本周、未来 7 天或下周。",
@@ -217,7 +217,7 @@ QUERY_CALENDAR = schema(
 )
 CREATE_CALENDAR_TOOL = schema(
     "create_calendar_event",
-    "在本机日历中新增一条未来的日程/会议，并自动检测是否与已有日程时间冲突。",
+    "在本机日历新建会议、约见或预约等日程，为活动排期并检查冲突。",
     {
         "title": {"type": "string", "description": "日程或会议名称（1-80字）。"},
         "start_time": {"type": "string", "description": "开始时间，例如「2026-11-24 15:00」或「明天 15:00」「明天下午3点」。"},
@@ -247,13 +247,13 @@ CANCEL_CALENDAR_TOOL = schema(
 )
 CLOCK = schema(
     "get_time",
-    "读取本机当前日期、星期与时间，或查询全球主要城市/时区的实时当地时间及与北京时间的时差（查询本机时间时 location 留空）。",
+    "查询当前是几点钟、今天是几号或星期几。支持本机时间、世界各地的当地时间及与北京时间的时差。查本机时间时 location 留空。",
     {"location": {"type": "string", "description": "可选：城市或时区名（如 纽约、伦敦、东京、悉尼、洛杉矶、巴黎、新加坡、UTC），查本机时间留空。"}},
     [],
 )
 WEATHER = schema(
     "get_weather",
-    "按城市、区县或用户提供的经纬度查询当前天气或当地今天、明天、后天的逐日预报。包括天气状况、最低和最高气温、降水概率。",
+    "按城市、区县或经纬度查询今天、明天和后天的预报。查看天气、升温和降温趋势、降雨和降水概率，判断出门是否要带伞。",
     {
         "city": {"type": "string", "description": "保留用户提供的城市和区县全名，或原样传入经纬度。"},
         "period": {
@@ -265,7 +265,7 @@ WEATHER = schema(
     ["city", "period"],
 )
 JEV = schema("draft_chat_reply", "起草当前用户要回复的原话，选一条候选给用户复制。")
-VOLUME = schema("get_volume", "读取此 Windows 电脑的当前系统音量。")
+VOLUME = schema("get_volume", "查询这台 Windows 电脑的系统音量百分比和静音状态，确认当前声音有多大。")
 REMINDERS = schema("list_timers", "读取用户已有的本地待办提醒。")
 RECORD_LESSON = schema(
     "record_self_lesson",
@@ -291,7 +291,7 @@ REVIEW_LESSONS = schema(
 )
 SEARCH_KNOWLEDGE = schema(
     "search_knowledge",
-    "在 MOSS 本机 SQLite-SAG（混合向量 + FTS5 + 事件实体动态超边多跳）知识库中检索相关资料、项目笔记与关联线索。",
+    "在本机 SAG 知识库中检索资料、项目笔记、设计规范及以前讨论过的决定，并查找关联线索。",
     {"query": {"type": "string", "description": "要查询的问题、实体、项目名或主题。"}},
     ["query"],
 )
@@ -335,7 +335,7 @@ BG_JOB_TOOL = schema(
 )
 FUI_WIDGET_TOOL = schema(
     "render_fui_widget",
-    "在控制台对话区即时生成一块流浪地球风可交互 FUI 活组件（支持实时滑块计算器、对比表格、指标卡片或可勾选清单）。",
+    "在控制台对话区生成交互面板，支持调整参数的滑块计算器、对比表格、指标卡片和可勾选清单。",
     {
         "kind": {"type": "string", "enum": ["calculator", "comparison", "checklist", "metrics"],
                  "description": "calculator=交互滑块计算器；comparison=多方案对比表；checklist=可勾选执行清单；metrics=核心指标看板。"},
@@ -414,12 +414,12 @@ SLEEP_TIMER_TOOL = schema(
 )
 HA_LIST_TOOL = schema(
     "ha_list_devices",
-    "查询 Home Assistant 智能家居设备列表与传感器状态（灯光、空调、开关、温湿度、场景等；未填令牌时返回 dry_run 演练设备）。",
+    "查询 Home Assistant 智能家居设备和屋内传感器状态。温湿度读数可用于判断房间是否闷热，也可查看灯光、空调和开关状态。未配置令牌时返回演练设备。",
     {"domain": {"type": "string", "description": "可选过滤域：light/switch/climate/sensor/scene/fan/cover，留空列全部。"}},
 )
 HA_CONTROL_TOOL = schema(
     "ha_control_device",
-    "通过 Home Assistant 控制智能家居设备（如开关灯、调亮度、调空调温度、触发场景）。调用前建议先确认 entity_id。",
+    "通过 Home Assistant 开关灯、调亮或调暗室内光线、给空调降温或升温，也可触发场景。调用前建议先确认 entity_id。",
     {
         "entity_id": {"type": "string", "description": "设备 ID，例如 light.living_room、climate.study_ac、scene.night_focus。"},
         "service": {"type": "string", "description": "服务名，例如 turn_on、turn_off、toggle、set_temperature。"},
@@ -429,10 +429,10 @@ HA_CONTROL_TOOL = schema(
 )
 HA_MCP_CALL_TOOL = schema(
     "ha_mcp_call",
-    "调用 Home Assistant 原生 MCP 服务中发现的工具（如 HassTurnOn / HassTurnOff / GetLiveContext），优先用自然区域/实体名称执行意图。",
+    "按名称调用 Home Assistant 原生 MCP 服务中已发现的工具，如 HassTurnOn、HassTurnOff 或 GetLiveContext。",
     {
         "tool": {"type": "string", "description": "HA MCP 工具名（如 HassTurnOn、HassTurnOff、GetLiveContext）。"},
-        "args_json": {"type": "string", "description": "JSON 对象参数（如 {\"area\":\"客厅\",\"name\":\"主灯\"}）。"},
+        "args_json": {"type": "string", "description": "以 JSON 对象传入目标工具需要的参数，如区域名或设备名。"},
     },
     ["tool"],
 )
@@ -449,14 +449,14 @@ MCP_CALL_TOOL = schema(
 )
 HW_MOSS_TOOL = schema(
     "control_physical_moss",
-    "向实体 550W 硬件协议桥（moss-hw-v2）下发灯光模式、舵机云台姿态/动作或小屏幕显示文本。",
+    "控制实体 550W 的灯光、镜头云台和小屏幕。通过硬件协议桥（moss-hw-v2）发送舵机动作、角度或显示文本。",
     {
         "mode": {"type": "string", "enum": ["standby", "listening", "thinking", "speaking", "alert", "dnd"],
                  "description": "红眼/氛围灯光模式（选填）。"},
         "yaw_deg": {"type": "number", "description": "水平舵机角度 -60 到 60（选填）。"},
         "pitch_deg": {"type": "number", "description": "俯仰舵机角度 -30 到 30（选填）。"},
         "gesture": {"type": "string", "enum": ["idle", "nod", "shake", "look_user", "patrol", "reset"],
-                    "description": "舵机动作预设（选填）。"},
+                    "description": "舵机动作预设，可点头、摇头、面向用户、巡航或复位。"},
         "screen_text": {"type": "string", "description": "同步到实体机箱小屏的短文本（选填）。"},
     },
 )

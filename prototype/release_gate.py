@@ -415,6 +415,9 @@ def run_stage_unit():
     results["v1023_resources_and_ui"] = run_cmd([sys.executable, "verify_v1023_resources_and_ui.py"], label="verify_v1023_resources_and_ui.py")
     print(f"  [PASS] verify_v1023_resources_and_ui ({results['v1023_resources_and_ui']['seconds']}s, {results['v1023_resources_and_ui']['tail']})")
 
+    results["v1025_anti_hardcoding"] = run_cmd([sys.executable, "verify_v1025_anti_hardcoding.py"], label="verify_v1025_anti_hardcoding.py")
+    print(f"  [PASS] verify_v1025_anti_hardcoding ({results['v1025_anti_hardcoding']['seconds']}s, {results['v1025_anti_hardcoding']['tail']})")
+
     results["asr_comprehensive"] = run_cmd([sys.executable, "verify_asr_comprehensive_200.py"], label="verify_asr_comprehensive_200.py (>=400 samples)")
     print(f"  [PASS] verify_asr_comprehensive_200 ({results['asr_comprehensive']['seconds']}s, {results['asr_comprehensive']['tail']})")
 

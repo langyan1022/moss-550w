@@ -12,13 +12,14 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from brain.action_verifier import TurnActionReceipt, detect_unverified_action_claim  # noqa: E402
+from brain.action_verifier import detect_unverified_action_claim, evaluate_tool_receipt  # noqa: E402
 from brain.handlers import _h_discover_tools  # noqa: E402
 from brain.registry import (  # noqa: E402
     ALL_TOOL_SPECS, DISCOVER_TOOLS, HOST_ONLY_TOOL_NAMES, TOOL_BY_NAME,
 )
 from brain.router import select_tools_for_turn  # noqa: E402
 from brain.tool_discovery import search_tool_specs  # noqa: E402
+from tool_result import ToolResult  # noqa: E402
 from brain.working_state import build_working_state  # noqa: E402
 from holojarvis_runtime.brain import Brain, RUNTIME_TOOL_UNLOCK  # noqa: E402
 
@@ -164,7 +165,7 @@ async def test_discovery_handler_and_brain_loop() -> None:
             return await _h_discover_tools(ctx, args)
         _check(name == "ha_list_devices" and args.get("domain") == "sensor",
                "unlocked tool call", (name, args))
-        return "客厅湿度传感器：48%"
+        return ToolResult.success("客厅湿度传感器：48%")
 
     brain = Brain("sys", [], [DISCOVER_TOOLS], stream_once, dispatch)
     initial_prefix = list(brain._tools)
@@ -330,23 +331,24 @@ async def test_stuck_detector() -> None:
 
 
 def test_action_receipts() -> None:
-    failed = [TurnActionReceipt("ha_control_device", False, "设备未找到", "light.living_room")]
+    tool, target = "ha_control_device", "light.living_room"
+    _, failed = evaluate_tool_receipt(tool, {}, ToolResult.failed("设备未找到", target))
+    _, passed = evaluate_tool_receipt(tool, {}, ToolResult.success("已执行指令", target))
     claim = dict(user_text="打开客厅灯", reply_text="已帮你打开客厅灯。",
                  available_tools={"ha_control_device"}, executed_tools={"ha_control_device"})
-    violation = detect_unverified_action_claim(**claim, receipts=failed)
+    violation = detect_unverified_action_claim(**claim, receipts=[failed])
     _check(violation is not None and violation.tool_name == "ha_control_device",
            "failed receipt cannot verify action", violation)
     _check(detect_unverified_action_claim(
-        **claim, receipts=[TurnActionReceipt("ha_control_device", True, "已执行指令", "light.living_room")]
+        **claim, receipts=[passed]
     ) is None, "successful receipt verifies action")
     _check(detect_unverified_action_claim(**claim) is None, "legacy executed_tools compatibility")
 
     media_claim = dict(user_text="放个电影", reply_text="给你放上了《流浪地球》。",
                        available_tools={"play_bilibili_video"}, executed_tools={"play_bilibili_video"},
                        media={"selected": {"title": "流浪地球"}, "items": [{"title": "流浪地球"}]})
-    media_violation = detect_unverified_action_claim(
-        **media_claim, receipts=[TurnActionReceipt("play_bilibili_video", False, "没有播放项")],
-    )
+    _, missing_media = evaluate_tool_receipt("play_bilibili_video", {}, ToolResult.soft_error("没有播放项"))
+    media_violation = detect_unverified_action_claim(**media_claim, receipts=[missing_media])
     _check(media_violation is not None and media_violation.tool_name == "play_bilibili_video",
            "failed media receipt cannot verify playback", media_violation)
     print("  [OK] action_receipts_and_legacy_compatibility")

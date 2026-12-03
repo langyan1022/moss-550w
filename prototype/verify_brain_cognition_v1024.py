@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 from assistant_brain import answer
 from brain.handlers import _h_discover_tools
+from tool_result import ToolResult
 from brain.registry import ALL_TOOL_SPECS, CLOUD_CORE_TOOLS, HOST_ONLY_TOOL_NAMES, TOOL_BY_NAME
 from brain.trace_builder import assemble_system_prompt
 from core import Moss
@@ -161,7 +162,7 @@ async def _unlock(query, tool, args, result, prefix):
         dispatched.append((name, call_args))
         if name == "discover_tools":
             return await _h_discover_tools(ctx, call_args)
-        return result
+        return ToolResult.success(result)
 
     traces = []
     before = RUNTIME_TOOL_UNLOCK.get()
@@ -294,7 +295,7 @@ async def _action_retry(moss, case, outcome):
 
 
 async def _terminal_recovery(user, tool, args, soft_result, recovery):
-    script = ModelScript([Call(tool, args), soft_result, recovery])
+    script = ModelScript([Call(tool, args), str(soft_result), recovery])
     trace = []
     previews = []
     dispatch = AsyncMock(return_value=soft_result)
@@ -473,19 +474,22 @@ async def run_group13_v1020_v1023_cognition() -> list[tuple[str, bool, str]]:
 
     for key, user, tool, args, error, recovery in (
         ("music_hint", "今天刚下班，累得不想说话", "play_song", {},
-         "提示：用户没有要求放歌，请自然回应。", "忙完这一天已经很不容易了。"),
-        ("music_catalog", "换首国语歌", "play_song", {"title": "南方"}, "未找到名为《南方》的曲目。", "这首暂时没找到。"),
-        ("music_codec", "上一首能换个能播的版本吗", "play_song", {"title": "Blue"}, "不支持这个音频格式。", "这个版本播不了。"),
+         ToolResult.soft_error("提示：用户没有要求放歌，请自然回应。"), "忙完这一天已经很不容易了。"),
+        ("music_catalog", "换首国语歌", "play_song", {"title": "南方"},
+         ToolResult.soft_error("未找到名为《南方》的曲目。"), "这首暂时没找到。"),
+        ("music_codec", "上一首能换个能播的版本吗", "play_song", {"title": "Blue"},
+         ToolResult.invalid("不支持这个音频格式。"), "这个版本播不了。"),
         ("music_json", "试试那首爵士", "play_song", {}, '{"ok":false,"error":"播放缓存不可用"}', "这首现在无法播放。"),
         ("video_hint", "先别播放，我要开会", "play_bilibili_video", {"query": "纪录片"},
-         "提示：用户本轮取消播放。", "好，先不播放。"),
-        ("video_network", "再试试高清的", "play_bilibili_video", {"query": "高清纪录片"}, "网络请求失败：暂时离线。",
-         "网络这会儿没通。"),
-        ("video_unavailable", "上个视频还有吗", "play_bilibili_video", {"index": 2}, "暂未找到可播放视频。",
-         "这个视频目前找不到了。"),
+         ToolResult.soft_error("提示：用户本轮取消播放。"), "好，先不播放。"),
+        ("video_network", "再试试高清的", "play_bilibili_video", {"query": "高清纪录片"},
+         ToolResult.failed("网络请求失败：暂时离线。"), "网络这会儿没通。"),
+        ("video_unavailable", "上个视频还有吗", "play_bilibili_video", {"index": 2},
+         ToolResult.soft_error("暂未找到可播放视频。"), "这个视频目前找不到了。"),
         ("video_policy", "打开那个需要额外权限的片子", "play_bilibili_video", {"index": 3},
-         "安全策略拒绝访问。", "这个视频现在无法访问。"),
-        ("draft_hint", "先让我自己试着回", "draft_chat_reply", None, "提示：拟回复不应直接发送。", "好，你先来。"),
+         ToolResult.denied("安全策略拒绝访问。"), "这个视频现在无法访问。"),
+        ("draft_hint", "先让我自己试着回", "draft_chat_reply", None,
+         ToolResult.soft_error("提示：拟回复不应直接发送。"), "好，你先来。"),
     ):
         if args is None:
             # Supply the actual required argument from the registry without touching a chat backend.
@@ -496,21 +500,22 @@ async def run_group13_v1020_v1023_cognition() -> list[tuple[str, bool, str]]:
         ("iot_error", "把工作间风扇关了", "ha_control_device", {"entity_id": "fan.workshop", "service": "turn_off"}, [],
          [{"ok": False, "error": "设备离线"}] * 2, "工作间风扇离线，暂时关不了。"),
         ("weather_timeout", "这两天山里有没有暴雨", "get_weather", {"city": "黄山", "period": "three_days"}, [],
-         ["请求超时，天气服务没应答。"] * 2, "天气服务超时，没查到结果。"),
+         [ToolResult.failed("请求超时，天气服务没应答。")] * 2, "天气服务超时，没查到结果。"),
         ("web_failure", "刚才的公告再读一遍", "fetch_web_page", {"url": "https://example.com/notice"}, [],
          [RuntimeError("离线"), RuntimeError("离线")], "现在读不到公告原文。"),
         ("file_denied", "把归档清单原文念一下", "read_local_file", {"path": r"C:\closed\archive.txt"}, [],
-         ["拒绝读取该文件。"] * 2, "这份归档清单当前无法读取。"),
+         [ToolResult.denied("拒绝读取该文件。")] * 2, "这份归档清单当前无法读取。"),
         ("timer_spin", "提醒一条就好", "create_timer", {"minutes": 20, "label": "关火"}, [],
-         ["已设置 5 号提醒"] * 2, "关火的提醒已经记下。"),
+         [ToolResult.success("已设置 5 号提醒")] * 2, "关火的提醒已经记下。"),
         ("iot_spin", "台灯亮度设成三成", "ha_control_device",
          {"entity_id": "light.desk", "service": "turn_on", "data_json": '{"brightness_pct":30}'}, [],
-         ["已执行 Home Assistant 指令。"] * 2, "台灯调到三成了。"),
+         [ToolResult.success("已执行 Home Assistant 指令。")] * 2, "台灯调到三成了。"),
         ("note_spin", "记这一条，不要再重复了", "save_note", {"text": "停车位记作 A17"}, [],
-         ["已记入本机便签。"] * 2, "停车位已经记下。"),
+         [ToolResult.success("已记入本机便签。")] * 2, "停车位已经记下。"),
         ("signature_isolation", "书房灯不行再试客厅灯", "ha_control_device",
          {"entity_id": "light.living_room", "service": "turn_off"}, [{"entity_id": "light.study", "service": "turn_off"}],
-         ["设备不存在。", "已执行 Home Assistant 指令。", "已执行 Home Assistant 指令。"], "书房灯找不到，客厅灯已处理。"),
+         [ToolResult.soft_error("设备不存在。"), ToolResult.success("已执行 Home Assistant 指令。"),
+          ToolResult.success("已执行 Home Assistant 指令。")], "书房灯找不到，客厅灯已处理。"),
     ):
         await rows.run(f"stuck_{key}", _stuck, user, tool, args, variants, outcomes, expected)
 

@@ -15,6 +15,7 @@ from brain.router import SONG_TOOL_REQUEST, has_any_tool_topic, select_tools_for
 from brain.tool_discovery import search_tool_specs
 from colloquial_zh import normalize_colloquial_erhua, normalize_weather_erhua
 from holojarvis_runtime.brain import Brain
+from tool_result import ToolResult
 from weather_location import NO_LOOKUP
 
 
@@ -88,8 +89,8 @@ def _receipt_rejected(user, reply, tool, bad_result, success_result, *, playback
     target = {"title": "课堂资料"}
     good_media = {"autoplay": True, "selected": {"media_id": "golden-g-audio"}}
     bad_media = {**good_media, "autoplay": stale_autoplay} if playback else None
-    bad_ok, bad = evaluate_tool_receipt(tool, target, bad_result, media_state=bad_media)
-    good_ok, good = evaluate_tool_receipt(tool, target, success_result, media_state=good_media if playback else None)
+    bad_ok, bad = evaluate_tool_receipt(tool, target, ToolResult.soft_error(bad_result), media_state=bad_media)
+    good_ok, good = evaluate_tool_receipt(tool, target, ToolResult.success(success_result), media_state=good_media if playback else None)
     failed = _claim(user, reply, receipts=[bad], media=bad_media)
     return (not bad_ok and not bad.ok and bad.target == target["title"] and good_ok and good.ok
             and bool(failed and failed.tool_name == tool) and _claim(user, reply, receipts=[bad, good]) is None)
@@ -118,7 +119,7 @@ async def _terminal_recovers(tool: str, args: dict, soft_result: str, final: str
 
     async def dispatch(name, args):
         dispatched.append((name, args))
-        return soft_result
+        return ToolResult.soft_error(soft_result)
 
     brain = Brain("你是 MOSS。", [], [TOOL_BY_NAME[tool].schema], stream, dispatch)
     reply = await brain.ask_stream("刚才那条再试一下", terminal_tools=(tool,), on_text=previews.append)

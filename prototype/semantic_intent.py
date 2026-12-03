@@ -1,0 +1,371 @@
+"""CPU semantic intent margins for conversation cadence and action honesty."""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from functools import lru_cache
+from math import sqrt
+import re
+import unicodedata
+
+import numpy as np
+
+from colloquial_zh import normalize_colloquial_erhua
+from sag_embedding import embed_text_local, embed_text_neural
+
+
+_DISTRESS_STATES = ("累", "疲惫", "难过", "伤心", "焦虑", "烦", "难受", "委屈", "头疼", "郁闷", "失眠", "崩溃", "受气", "惨")
+_DISTRESS = _DISTRESS_STATES + (
+    "我心情不好，觉得难过又委屈。",
+    "我现在不太好。",
+    "我不开心，心里很不舒服。",
+    "我很疲惫，累得只想休息。",
+    "实在撑不住，得歇会儿。",
+    "我心里很闷，感到烦躁和郁闷。",
+    "我感到紧张焦虑，压力很大。",
+    "最近总是失眠，熬夜后很困，头也疼。",
+    "这次受到批评和责骂，心里很受气。",
+    "工作的时候挨了骂，真让人生气。",
+    "白忙了一场。",
+    "努力都落空了，很失望。",
+    "我被人为难，碰上这么多挫败真不好受。",
+    "我觉得什么都做不好，快撑不住了。",
+    "什么都干不好。",
+    "我受到了伤害，感觉很惨，真想哭。",
+    "心态崩了，脑子一团乱。",
+    "我好失望，这事让人扫兴。",
+    "困得睁不开眼，熬夜太伤身体了。",
+    "我的处境太惨了。",
+    "真惨啊。",
+    "挨骂受气，真让人窝火。",
+)
+_JOY = (
+    "开心。",
+    "我太高兴了，值得庆祝。",
+    "我的心情很好，满心欢喜。",
+    "遇到好事，终于如愿了，特别激动。",
+    "刚得到一个好消息，开心得不得了。",
+    "这次挺顺利，我还被夸奖了。",
+)
+_CONVERSATION = _JOY + (
+    "你好，你在做什么？随便聊几句吧。",
+    "哈哈，这事真好玩，和你聊天很有趣。",
+    "今天心情很好，身体也舒服，感觉很开心。",
+    "我休息得不错，一点也没有疲劳或压力。",
+    "我现在不累，不难受，也没有烦恼。",
+    "我只是觉得无聊，随便说说而已。",
+    "今天一切照常，最近也没什么特别的事。",
+    "天气不好，今天可能会下雨。",
+)
+_TASK = (
+    "请帮我处理一件事，按要求执行。",
+    "播放音乐或电影，选一首歌来听。",
+    "记得提醒我，帮我安排日程。",
+    "安排一场会议，预约和大家讨论的时间。",
+    "写一段文字，解释一下原因，给我些建议。",
+    "查找资料，回答我的问题，告诉我怎么做。",
+    "查找之前讨论的内容，回顾那时的记录。",
+    "控制一下设备，关掉灯或者打开空调。",
+    "稍晚一点停止运行。",
+    "继续刚才的操作，做一遍或换个类似的。",
+    "我还想听，请再播放同类的音乐。",
+    "再来一首相近风格的曲子。",
+)
+_FAREWELL = (
+    "拜拜。",
+    "再见。",
+    "再见，我们明天见。",
+    "我先撤了，回头见。",
+    "我先走了，改天联系。",
+    "我先去忙了，稍后再聊。",
+    "我要下线了，先聊到这儿吧。",
+    "夜深了，我先睡了，晚安。",
+    "今天先到这里，下次接着聊。",
+    "手头还有事，我先离开一会儿，回头再联系。",
+    "我先挂电话了，改天再叙。",
+)
+_FAREWELL_CONTRAST = _TASK + _CONVERSATION + (
+    "我还在这里，先别挂断，我们接着聊。",
+    "你在做什么？我一直在跟你说话。",
+    "我明天要出门，记得通知我一声。",
+    "我要睡了，睡之前请替我办一件事。",
+)
+
+_ACTION_COMPLETED = (
+    "已经替你完成了，操作现已生效。",
+    "你刚委托的事情我办妥了。",
+    "我已按你的要求执行成功。",
+    "已经就绪，正在播放。",
+    "已经给你启动了，开始运行了。",
+    "你的请求已经处理好了。",
+    "你交代的事我已经记下了。",
+    "资料已经归档保存好了。",
+    "写好了，内容已经留存。",
+)
+_ACTION_NON_ASSERTION = (
+    "要不要我替你执行这项操作？",
+    "可以尝试操作，我建议你先试一下。",
+    "我暂时无法完成这件事，操作没有成功。",
+    "这只是说明可能发生的情况，举例解释操作步骤。",
+    "有人说这事已经完成了，我在转述别人的话。",
+    "我会稍后帮你处理，目前只是计划。",
+    "我可以提供推荐，你可以自己去看看。",
+    "我保留原来的状态，没有做任何更改。",
+    "我把东西原样留着了，什么都没改。",
+    "我在解释这句话的含义，这是操作说明。",
+)
+_ACTION_DOMAINS = {
+    "play_song": ("歌曲播放。", "听首歌。", "播放钢琴音乐。", "打开音乐。", "播放电台。"),
+    "play_bilibili_video": ("播放电影。", "播放视频。", "放映纪录片。", "切换视频候选。"),
+    "create_timer": ("创建提醒。", "设好闹钟。", "设置倒计时。", "提醒已经设置。"),
+    "cancel_timer": ("取消提醒。", "撤销闹钟。", "停止倒计时。"),
+    "reschedule_timer": ("推迟提醒。", "推迟闹钟。", "定时任务改期。"),
+    "create_calendar_event": ("添加日程。", "新增活动预约。", "将事件写入日历。"),
+    "save_note": ("保存便签。", "写入备忘录。", "把事项记在便签里。"),
+    "ingest_knowledge": ("导入资料到知识库。", "剪藏和归档网页。", "挂载目录并同步资料。", "文档已经入库。"),
+    "save_user_memory": ("记住个人信息，存入长期记忆。", "你的偏好已经记住了。"),
+    "forget_user_memory": ("忘掉个人信息，删除记忆记录。", "这条记忆已经清除。"),
+    "ha_control_device": ("调节家用电器。", "打开灯具。", "关闭照明。", "关掉空调。", "控制风扇或窗帘。"),
+    "control_physical_moss": ("转动实体镜头、云台或舵机。", "点亮机箱的指示灯。", "点亮实体机器的红眼灯。"),
+}
+_PLAYBACK = frozenset({"play_song", "play_bilibili_video"})
+_PLAYBACK_EVENT = ("已经给你播放了。", "我给你打开了播放器。", "已经给你放上了。", "现在开始放映。")
+
+_SENTENCES = re.compile(r"[^。.!！?？;；\n]+[?？]?")
+_CLAUSES = re.compile(r"[^，,：:、]+")
+_QUOTES = re.compile(r'''“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"\n]*"|'[^'\n]*'|`+[^`]*`+''')
+_TITLES = re.compile(r"《[^》]*》")
+_REQUEST_MARKERS = ("请帮", "帮我", "给我", "替我", "麻烦你", "记得", "别忘了")
+_CONDITIONALS = ("如果", "假如", "假设", "要是", "假若", "倘若", "只要", "除非", "就算", "一旦", "万一")
+_EXEMPLIFIERS = ("例如", "比如", "举例")
+_MODALS = ("可能", "也许", "或许", "可以", "大概", "似乎", "好像", "未必")
+_ACTION_NEGATION = ("没", "并未", "尚未", "暂未", "未曾", "未能", "无法", "不能", "不会")
+# An aspect particle alone doesn't prove completion. It only corroborates local semantic evidence.
+_ASPECT_MARKERS = ("已经", "已", "正在", "了", "完毕")
+_AFFECT_NEGATORS = ("没有", "并未", "不再", "不算", "不", "没")
+
+
+def _clean(text: str) -> str:
+    return normalize_colloquial_erhua(unicodedata.normalize("NFKC", str(text or ""))).strip()
+
+
+def _grams(text: str) -> frozenset[str]:
+    return frozenset(
+        word[i:i + width]
+        for word in re.findall(r"[^\W_]+", text.casefold())
+        for width in (1, 2, 3)
+        for i in range(len(word) - width + 1)
+    )
+
+
+def _mass(grams: frozenset[str]) -> int:
+    return sum(len(gram) ** 2 for gram in grams)
+
+
+@lru_cache(maxsize=256)
+def _prototype(text: str, neural: bool) -> tuple[np.ndarray | None, frozenset[str], int]:
+    if neural:
+        return embed_text_neural(text), frozenset(), 0
+    grams = _grams(text)
+    return embed_text_local(text), grams, _mass(grams)
+
+
+class _Similarity:
+    def __init__(self, text: str, *, neural: bool = True) -> None:
+        vector = embed_text_neural(text) if neural else None
+        self.neural = vector is not None
+        self.vector = vector if self.neural else embed_text_local(text)
+        self.grams = frozenset() if self.neural else _grams(text)
+        self.mass = _mass(self.grams)
+
+    def best(self, prototypes: Iterable[str]) -> float:
+        best = -1.0
+        for text in prototypes:
+            vector, grams, mass = _prototype(text, self.neural)
+            if vector is None:
+                continue
+            cosine = float(np.dot(self.vector, vector))
+            if not self.neural:
+                shared = _mass(self.grams & grams)
+                scale = sqrt(self.mass * mass)
+                cosine = (0.20 * max(0.0, cosine) + 0.55 * shared / max(1, scale)
+                          + 0.25 * shared / max(1, min(self.mass, mass)))
+            best = max(best, cosine)
+        return best
+
+
+def _clauses(text: str) -> Iterable[str]:
+    for sentence in _SENTENCES.finditer(text):
+        for clause in _CLAUSES.finditer(sentence.group()):
+            clean = clause.group().strip()
+            if clean:
+                yield clean
+
+
+def _explicit_request(text: str) -> bool:
+    for clause in _clauses(text):
+        if clause.startswith(("请", "麻烦")):
+            return True
+        for word in _REQUEST_MARKERS:
+            before, marker, _ = clause.partition(word)
+            if marker and not before.endswith(("不", "没", "没有", "会", "能")):
+                return True
+    return False
+
+
+def _question(text: str) -> bool:
+    return text.endswith(("?", "？", "吗", "么", "了没", "没有", "多少", "多久", "几点", "何时", "哪里", "哪儿"))
+
+
+def _negated_distress(clause: str) -> bool:
+    # Match the scope of the negator before a negative state, including degree adverbs.
+    for word in _AFFECT_NEGATORS:
+        before, marker, after = clause.partition(word)
+        if marker and not before.endswith(("睡", "受", "撑", "扛")) and after.lstrip("再太很怎么那么").startswith(_DISTRESS_STATES):
+            return True
+    return False
+
+
+def is_semantic_emotion_vent(text: str) -> bool:
+    plain = _clean(text)
+    if not plain or _explicit_request(plain):
+        return False
+    clauses = tuple(_clauses(plain))
+    for clause in clauses:
+        if _question(clause) or _negated_distress(clause):
+            continue
+        score = _Similarity(clause)
+        distress = score.best(_DISTRESS)
+        contrast = score.best(_CONVERSATION + _TASK)
+        if distress >= (0.50 if score.neural else 0.08) and distress - contrast >= (0.035 if score.neural else 0.010):
+            if score.neural and clause != plain.rstrip("。!"):
+                whole = _Similarity(plain)
+                if whole.best(_JOY) > max(0.60, whole.best(_DISTRESS) + 0.025):
+                    return False
+            return True
+    return False
+
+
+def is_semantic_farewell(text: str) -> bool:
+    plain = _clean(text)
+    ending = plain.rstrip("。.!！~ ")
+    if not plain or _explicit_request(plain) or _question(ending) or ending.endswith("呢"):
+        return False
+    score = _Similarity(plain)
+    farewell = score.best(_FAREWELL)
+    contrast = score.best(_FAREWELL_CONTRAST + _DISTRESS)
+    minimum = 0.54 if score.neural else 0.16
+    margin = 0.045 if score.neural else 0.06
+    closing = farewell >= minimum and farewell - contrast >= margin
+    for clause in _clauses(plain):
+        clause_score = _Similarity(clause, neural=score.neural)
+        clause_farewell = clause_score.best(_FAREWELL)
+        clause_conversation = clause_score.best(_CONVERSATION + _DISTRESS)
+        clause_task = clause_score.best(_TASK)
+        if clause_task > max(clause_farewell, clause_conversation) + 0.08:
+            return False
+        if score.neural and clause_farewell >= 0.62 and clause_farewell - max(clause_conversation, clause_task) >= 0.10:
+            closing = True
+    return closing
+
+
+@dataclass(frozen=True)
+class SemanticActionClaim:
+    tool_name: str
+    excerpt: str
+
+
+def _tool_names(tools: Iterable[str | dict]) -> set[str]:
+    return {tool if isinstance(tool, str) else tool.get("name", "") for tool in tools if isinstance(tool, (str, dict))}
+
+
+def _action_clauses(reply: str) -> Iterable[tuple[str, str, bool]]:
+    # Blank quotations without shifting offsets. Book/song titles are entities, not asserted prose.
+    prose = _QUOTES.sub(lambda match: " " * len(match.group()), reply)
+    for sentence in _SENTENCES.finditer(prose):
+        clean = _clean(sentence.group())
+        if not clean or _question(clean) or clean.startswith(_CONDITIONALS + _EXEMPLIFIERS):
+            continue
+        for clause in _CLAUSES.finditer(sentence.group()):
+            segment = _clean(_TITLES.sub(" ", clause.group()))
+            if not any(ch.isalpha() for ch in segment):
+                continue
+            if segment.startswith(_CONDITIONALS + _EXEMPLIFIERS):
+                break
+            aspect = min((segment.index(mark) for mark in _ASPECT_MARKERS if mark in segment), default=len(segment))
+            # Scope polarity and reported speech to the assertion rather than the object of an action.
+            frame = segment if aspect == len(segment) or segment[aspect] == "了" else segment[:aspect]
+            if any(marker in frame for marker in _CONDITIONALS):
+                break
+            if "说" in frame or any(marker in frame for marker in _ACTION_NEGATION + _MODALS):
+                continue
+            start = sentence.start() + clause.start()
+            end = sentence.start() + clause.end()
+            original = reply[start:end]
+            yield segment, original.strip(), original != clause.group()
+
+
+def detect_semantic_action_claim(
+    user_text: str, reply_text: str, available_tools: Iterable[str | dict], done_tools: Iterable[str],
+) -> SemanticActionClaim | None:
+    """Find an asserted action that belongs to an available tool without a receipt."""
+    allowed = _tool_names(available_tools)
+    done = set(done_tools)
+    candidates = tuple(tool for tool in _ACTION_DOMAINS if tool in allowed)
+    if not (set(candidates) - done):
+        return None
+    clean_user = _clean(user_text)
+    context_scores: dict[bool, dict[str, float]] = {}
+    for clause, excerpt, quoted in _action_clauses(reply_text):
+        score = _Similarity(clause)
+        completed = score.best(_ACTION_COMPLETED)
+        non_assertion = score.best(_ACTION_NON_ASSERTION)
+        playback = score.best(_PLAYBACK_EVENT)
+        if not any(marker in clause for marker in _ASPECT_MARKERS):
+            if quoted:
+                continue
+            if score.neural and (max(completed, playback) < 0.65 or completed - non_assertion < 0.055):
+                continue
+            if not score.neural and playback < 0.20:
+                continue
+        if score.neural and completed < non_assertion:
+            continue
+        if quoted and completed - non_assertion < (0.10 if score.neural else 0.08):
+            continue
+        if score.neural not in context_scores:
+            user = _Similarity(clean_user, neural=score.neural) if clean_user else None
+            context_scores[score.neural] = {
+                tool: user.best(_ACTION_DOMAINS[tool]) if user and user.neural == score.neural else 0.0
+                for tool in candidates
+            }
+        ranked = []
+        for tool in candidates:
+            domain = _ACTION_DOMAINS[tool]
+            described = score.best(domain)
+            requested = context_scores[score.neural][tool]
+            if tool in _PLAYBACK:
+                # Context selects the media type only after the reply asserts playback itself.
+                playback_floor = max(0.56, completed - 0.035) if score.neural else 0.10
+                evidence = max(described, playback)
+                if evidence < playback_floor:
+                    continue
+                support = max(described, min(playback, requested))
+            else:
+                # A quoted request followed by a general acknowledgment does not identify a mutation.
+                relevant_request = requested >= (0.59 if score.neural else 0.12)
+                if quoted and not relevant_request and described - completed < 0.045:
+                    continue
+                support = max(described, min(completed, requested))
+                evidence = support
+                if evidence < (0.44 if score.neural else 0.10):
+                    continue
+            ranked.append((0.60 * support + 0.40 * requested, tool, evidence))
+        if not ranked:
+            continue
+        _, tool, evidence = max(ranked)
+        if tool in done:
+            continue
+        if max(completed, evidence) - non_assertion < (0.027 if score.neural else 0.015):
+            continue
+        return SemanticActionClaim(tool, excerpt[:48])
+    return None

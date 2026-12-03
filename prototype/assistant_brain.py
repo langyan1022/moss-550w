@@ -52,6 +52,7 @@ from brain import (  # noqa: F401
     get_weather,
     has_any_tool_topic,
     is_emotion_vent,
+    is_farewell,
     run_calculate_date,
     run_calculate_math,
     run_fetch_web_page,

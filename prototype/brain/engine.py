@@ -12,13 +12,13 @@ from brain.handlers import BrainTurnContext, TOOL_HANDLERS, _SAFE_SKILL_UNLOCK_A
 from brain.action_verifier import TurnActionReceipt, detect_unverified_action_claim, evaluate_tool_receipt, verify_or_retry_action_claim
 from brain.prompts import (
     DAY_FOLLOWUP,
-    FAREWELL_RE,
     FIRST_SENTENCE_END,
     OFFER_ACCEPT,
     PARAGRAPH_END,
     SHORT_FOLLOWUP,
     conversational_cadence_guidance,
     filter_unverified_media_reply,
+    is_farewell,
     strip_echoed_user_prefix,
     wants_one_action,
 )
@@ -66,6 +66,7 @@ from media_chat import NEGATION
 from memory_store import ignore_personal_memory, other_person_query
 from personality import personality_prompt
 from reply_length import reply_length
+from tool_result import ToolResult
 from weather_forecast import WEATHER_DAYS, forecast_focus
 from weather_location import (
     BROWSER_REFERENCE,
@@ -294,7 +295,8 @@ async def answer(
     client = moss.model_client()
 
     has_topic = has_any_tool_topic(colloquial_text, weather_text, text, earlier if isinstance(earlier, dict) else None)
-    continuation, keepalive = resolve_working_keepalive(plain, working_state, is_farewell=bool(FAREWELL_RE.fullmatch(plain)))
+    farewell = not (required or has_topic) and is_farewell(plain)
+    continuation, keepalive = resolve_working_keepalive(plain, working_state, is_farewell=farewell)
     plain_prose = not (required or has_topic or day_follow or (previous_weather and short_follow) or continuation)
     one_action = plain_prose and wants_one_action(text)
     length = reply_length(text) if not required else None
@@ -329,42 +331,49 @@ async def answer(
         row = current()
         if row.get("conversation_replaceable"):
             moss._update(row, conversation_replaceable=False)
-        if allowed_tools is not None and name not in allowed_tools:
-            raise ValueError(f"当前受限会话禁止调用工具「{name}」。")
         handler = TOOL_HANDLERS.get(name)
-        if handler is None:
-            raise ValueError("本轮没有对应的工具。")
-        try:
-            res_text = await handler(ctx, args or {})
-        except Exception as exc:
-            receipts.append(TurnActionReceipt(name, False, redact_secrets(str(exc))[:120]))
-            raise
+        if allowed_tools is not None and name not in allowed_tools:
+            res_text = ToolResult.denied(f"工具「{name}」执行失败：当前受限会话禁止调用工具「{name}」。", name)
+        elif handler is None:
+            res_text = ToolResult.invalid(f"工具「{name}」执行失败：本轮没有对应的工具。", name)
+        else:
+            try:
+                res_text = await handler(ctx, args or {})
+            except Exception as exc:
+                current()
+                res_text = ToolResult.failed(f"工具「{name}」执行失败：{exc}", name)
         receipt_ok, receipt = evaluate_tool_receipt(name, args, res_text, media_state=current().get("media"), redact=redact_secrets)
         receipts.append(receipt)
+        if isinstance(res_text, ToolResult) and res_text.ok and not receipt_ok:
+            res_text = ToolResult.soft_error(res_text, res_text.target)
         if name != "get_weather" and receipt_ok:
             used.append(name)
             moss._update(current(), holo_tools=list(used))
         if moss.model_id == "local" and isinstance(res_text, str) and len(res_text) > 1800:
-            res_text = res_text[:1800] + "\n…(内容较长，已截断以适配本机上下文)"
+            clipped = res_text[:1800] + "\n…(内容较长，已截断以适配本机上下文)"
+            res_text = ToolResult(clipped, res_text.status, res_text.target) if isinstance(res_text, ToolResult) else clipped
         return res_text
 
     def on_text(content):
         nonlocal last_write, published_preview, sent_paragraph_end, sent_first_sentence
-        if content and (filter_unverified_media_reply(content) != content or not literal_repeat and
-            detect_unverified_action_claim(user_text=text, reply_text=content, available_tools=ctx.available_tools, executed_tools=used, media=moss._get(turn["id"]).get("media"), receipts=receipts)):
-            content = ""
         if content == published_preview:
             return
         stamp = monotonic()
         stripped = content.strip()
         paragraph_end = not sent_paragraph_end and bool(stripped) and PARAGRAPH_END.search(content) is not None
         sentence_end = not sent_first_sentence and bool(stripped) and FIRST_SENTENCE_END.match(stripped) is not None
-        if not content or paragraph_end or sentence_end or stamp - last_write >= 0.15:
-            moss._update(current(), partial_reply=content)
-            published_preview = content
-            last_write = stamp
-            sent_paragraph_end |= paragraph_end
-            sent_first_sentence |= sentence_end
+        if content and not (paragraph_end or sentence_end or stamp - last_write >= 0.15):
+            return
+        if content and (filter_unverified_media_reply(content) != content or not literal_repeat and
+            detect_unverified_action_claim(user_text=text, reply_text=content, available_tools=ctx.available_tools, executed_tools=used, media=moss._get(turn["id"]).get("media"), receipts=receipts)):
+            content, paragraph_end, sentence_end = "", False, False
+        if content == published_preview:
+            return
+        moss._update(current(), partial_reply=content)
+        published_preview = content
+        last_write = stamp
+        sent_paragraph_end |= paragraph_end
+        sent_first_sentence |= sentence_end
 
     def finish_after_tool(name):
         if name != "get_weather" or compound_request:
@@ -442,7 +451,7 @@ async def answer(
 
     sag_auto_block = ""
     sag_hit_items: list[dict] = []
-    if not literal_repeat and not required and not one_action and not FAREWELL_RE.fullmatch(plain) and len(plain) >= 6:
+    if not literal_repeat and not required and not one_action and not farewell and len(plain) >= 6:
         try:
             if getattr(moss, "sag", None) is not None:
                 sag_res = moss.sag.auto_recall(
@@ -609,10 +618,12 @@ async def answer(
     answer_text = await holo_fn(**run_kwargs)
     if ctx.unlocked_tools:
         run_kwargs["tools"] = [*tools, *(spec.schema for spec in ALL_TOOL_SPECS if spec.name in ctx.unlocked_tools)]
+    verified_terminal = isinstance(answer_text, ToolResult) and answer_text.ok
     answer_text, self_corrected_tool = await verify_or_retry_action_claim(
         user_text=text, reply_text=answer_text, available_tools=ctx.available_tools, executed_tools=used, receipts=receipts,
         history=history, holo_fn=holo_fn, run_kwargs=run_kwargs, media_getter=lambda: moss._get(turn["id"]).get("media"),
-        clear_preview=lambda: on_text(""), enabled=not (literal_repeat or token.cancelled or moss.closing or required))
+        clear_preview=lambda: on_text(""),
+        enabled=not (literal_repeat or token.cancelled or moss.closing or required or verified_terminal))
     if not literal_repeat and answer_text:
         answer_text = strip_echoed_user_prefix(text, answer_text)
     used_personal = bool(

@@ -1,4 +1,4 @@
-"""Domain-grouped Brain tool dispatchers — re-export facade & 53-tool registry."""
+"""Domain-grouped Brain tool dispatchers and registry facade."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 from device_status import DEFAULT_DEVICE_CACHE  # noqa: F401
 from holojarvis_runtime.brain import RUNTIME_TOOL_UNLOCK
+from tool_result import ToolResult
 from brain.tool_discovery import search_tool_specs
 from brain.handler_core import (
     _device_cache,
@@ -116,7 +117,7 @@ class BrainTurnContext:
     _extra: dict = field(default_factory=dict)
 
 
-async def _h_discover_tools(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_discover_tools(ctx: BrainTurnContext, args: dict) -> ToolResult:
     """Reveal and attach permitted tool schemas without changing the existing prefix."""
     try:
         limit = max(1, min(8, int(args.get("limit", 5))))
@@ -145,7 +146,10 @@ async def _h_discover_tools(ctx: BrainTurnContext, args: dict) -> str:
             "parameters": list(schema["properties"])[:6],
             "required": schema["required"],
         })
-    return json.dumps({"unlocked_tools": items, "next": "可在本轮下一步立即调用以上工具。"}, ensure_ascii=False)
+    text = json.dumps({"unlocked_tools": items, "next": "可在本轮下一步立即调用以上工具。"}, ensure_ascii=False)
+    if not unlocked:
+        return ToolResult.noop(text)
+    return ToolResult.success(text, target=", ".join(unlocked))
 
 
 TOOL_HANDLERS: dict[str, Callable[[BrainTurnContext, dict], Any]] = {

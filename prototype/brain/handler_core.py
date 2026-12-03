@@ -27,6 +27,7 @@ from device_status import (
 )
 from jev_reply import draft_reply
 from local_overview import local_clock_reply
+from tool_result import ToolResult
 from weather_forecast import WEATHER_DAYS
 from weather_location import (
     FORECAST_RANGE_REPLY,
@@ -46,20 +47,22 @@ def _device_cache() -> DeviceStatusCache:
     return _ab("_DEVICE_CACHE", DEFAULT_DEVICE_CACHE)
 
 
-async def _h_get_time(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_get_time(ctx: BrainTurnContext, args: dict) -> ToolResult:
     loc = str(args.get("location") or "").strip()
-    return world_clock_reply(loc) if loc else _ab("local_clock_reply", local_clock_reply)()
+    if loc:
+        return world_clock_reply(loc)
+    return ToolResult.success(_ab("local_clock_reply", local_clock_reply)(), target="local")
 
 
-async def _h_get_volume(ctx: BrainTurnContext, args: dict) -> str:
-    return await run_desktop({"action": "get_volume"})
+async def _h_get_volume(ctx: BrainTurnContext, args: dict) -> ToolResult:
+    return ToolResult.success(await run_desktop({"action": "get_volume"}), target="system_volume")
 
 
-async def _h_calculate_math(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_calculate_math(ctx: BrainTurnContext, args: dict) -> ToolResult:
     return run_calculate_math(str(args.get("expression") or ""))
 
 
-async def _h_calculate_date(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_calculate_date(ctx: BrainTurnContext, args: dict) -> ToolResult:
     return run_calculate_date(
         operation=str(args.get("operation") or "offset"),
         base_date=str(args.get("base_date") or ""),
@@ -68,37 +71,37 @@ async def _h_calculate_date(ctx: BrainTurnContext, args: dict) -> str:
     )
 
 
-async def _h_read_local_file(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_read_local_file(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
-        return "当前为非管理员授权身份，不能读取主机本地文件。"
+        return ToolResult.denied("当前为非管理员授权身份，不能读取主机本地文件。")
     return await asyncio.to_thread(run_read_local_file, str(args.get("path") or ""))
 
 
-async def _h_list_local_directory(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_list_local_directory(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
-        return "当前为非管理员授权身份，不能读取主机本地目录。"
+        return ToolResult.denied("当前为非管理员授权身份，不能读取主机本地目录。")
     return await asyncio.to_thread(run_list_local_directory, str(args.get("path") or ""))
 
 
-async def _h_web_search(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_web_search(ctx: BrainTurnContext, args: dict) -> ToolResult:
     ctx.web_search_calls += 1
     if ctx.web_search_calls > 2:
-        return "本轮已执行两次联网检索，请基于已有结果直接整理回复或说明信息不足，不要继续重复搜索。"
+        return ToolResult.noop("本轮已执行两次联网检索，请基于已有结果直接整理回复或说明信息不足，不要继续重复搜索。")
     return await run_web_search(str(args.get("query") or ""))
 
 
-async def _h_fetch_web_page(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_fetch_web_page(ctx: BrainTurnContext, args: dict) -> ToolResult:
     return await run_fetch_web_page(str(args.get("url") or ""))
 
 
-async def _h_get_news_headlines(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_get_news_headlines(ctx: BrainTurnContext, args: dict) -> ToolResult:
     return await run_news_headlines(
         category=str(args.get("category") or "china"),
         count=_safe_int(args.get("count"), 5),
     )
 
 
-async def _h_get_device_status(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_get_device_status(ctx: BrainTurnContext, args: dict) -> ToolResult:
     sample = await _device_cache().read()
     cpu_pct = sample.get("cpu_percent")
     if cpu_pct is None:
@@ -131,10 +134,12 @@ async def _h_get_device_status(ctx: BrainTurnContext, args: dict) -> str:
     disk = sample.get("disk") or {}
     if disk.get("free") is not None and disk.get("total"):
         parts.append(f"磁盘 {disk.get('drive', '')} 剩余 {disk['free']/GIB:.1f} / {disk['total']/GIB:.1f} GiB")
-    return "；".join(parts) + "。" if parts else "暂时无法读取硬件状态。"
+    if not parts:
+        return ToolResult.failed("暂时无法读取硬件状态。")
+    return ToolResult.success("；".join(parts) + "。")
 
 
-async def _h_list_capabilities(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_list_capabilities(ctx: BrainTurnContext, args: dict) -> ToolResult:
     moss = ctx.moss
     if not ctx.is_host_owner:
         base_caps = (
@@ -181,12 +186,12 @@ async def _h_list_capabilities(ctx: BrainTurnContext, args: dict) -> str:
             f"健康热备 {backups}，记忆后端 {br.get('memory_backend')}，{cog_s}；"
             f"在线曲库：{om_srcs}；在线视频源：{bili_s}；Home Assistant：{sub.get('home_assistant_mode')}；本机状态：{hw_s}。"
         )
-        return base_caps + self_line
+        return ToolResult.success(base_caps + self_line)
     except Exception:
-        return base_caps
+        return ToolResult.success(base_caps)
 
 
-async def _h_get_weather(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_get_weather(ctx: BrainTurnContext, args: dict) -> ToolResult:
     row = ctx.current_row()
     city = args.get("city", "")
     if not isinstance(city, str):
@@ -208,19 +213,19 @@ async def _h_get_weather(ctx: BrainTurnContext, args: dict) -> str:
     )
     retrying = earlier_weather and re.search(r"(?:再|重)(?:试|查|看|来)|重试|重新查|试一下|试试", ctx.text)
     if NO_LOOKUP.search(ctx.text):
-        return "本轮没有要求查询天气。"
+        return ToolResult.noop("本轮没有要求查询天气。")
     grounded_city = city.removesuffix("市")
     place_names = (str((ctx.location or {}).get("name") or ""), str((ctx.nearby_location or {}).get("name") or ""))
     if not (topic or referring or retrying) and city and not (
         grounded_city in ctx.text or any(grounded_city in name for name in place_names)
     ):
         # A model-supplied city with no basis in this turn or its location is a stray call.
-        return "本轮没有要求查询天气。"
+        return ToolResult.noop("本轮没有要求查询天气。")
     if topic:
         city = mentioned_district(ctx.weather_text) or city
     period = args.get("period", "current")
     if OUTSIDE_FORECAST_DAY.search(ctx.weather_text):
-        return FORECAST_RANGE_REPLY
+        return ToolResult.soft_error(FORECAST_RANGE_REPLY, target=city)
     explicit_days = [value for label, value in WEATHER_DAYS.items() if label in ctx.weather_text]
     if len(explicit_days) == 1:
         period = explicit_days[0]
@@ -235,12 +240,12 @@ async def _h_get_weather(ctx: BrainTurnContext, args: dict) -> str:
             if ctx.previous_weather["city"]:
                 city = ctx.previous_weather["city"]
             elif not city or city.removesuffix("市") not in ctx.previous_weather["previous_reply"]:
-                return "要查哪个城市的天气？"
+                return ToolResult.soft_error("要查哪个城市的天气？")
             if ctx.day_follow[1] == "现在":
                 period = "current"
         elif not topic and not explicit_days:
             if not city or city.removesuffix("市") not in ctx.text:
-                return "请提供要查询的城市名。"
+                return ToolResult.soft_error("请提供要查询的城市名。")
             period = ctx.previous_weather["period"]
     selected_place = ctx.location or (ctx.nearby_location if not city and (retrying or not referring) else None)
     if ctx.day_follow and ctx.previous_weather and "latitude" in ctx.previous_weather:
@@ -266,12 +271,18 @@ async def _h_get_weather(ctx: BrainTurnContext, args: dict) -> str:
         changes["holo_tools"] = list(ctx.used)
     if city or selected_place:
         ctx.retain_weather_memory(versions, _weather_memory_versions=versions, **changes)
-    return reply
+    if "weather" in changes:
+        return ToolResult.success(reply, target=city)
+    if "_weather_retry" in changes:
+        return ToolResult.failed(reply, target=city)
+    return ToolResult.soft_error(reply, target=city)
 
 
-async def _h_draft_chat_reply(ctx: BrainTurnContext, args: dict) -> str:
+async def _h_draft_chat_reply(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if ctx.jev is None:
-        raise ValueError("本轮没有对应的拟回复上下文。")
+        return ToolResult.invalid("本轮没有对应的拟回复上下文。")
     reply, meta = await _ab("draft_reply", draft_reply)(ctx.jev, ctx.client, ctx.moss.model_name, provider_id=ctx.moss.model_id)
     ctx.moss._update(ctx.current_row(), jev=meta)
-    return reply
+    if meta.get("selector") == "awaiting_message":
+        return ToolResult.soft_error(reply)
+    return ToolResult.success(reply, target="chat_reply")

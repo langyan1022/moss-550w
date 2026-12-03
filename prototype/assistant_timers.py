@@ -11,6 +11,8 @@ import unicodedata
 
 from colloquial_zh import normalize_colloquial_erhua
 
+from tool_result import ToolResult
+
 
 DIGITS = "零一二三四五六七八九"
 NUMBER = r"(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千]+)"
@@ -447,24 +449,24 @@ class TimerStore:
         key = intent["id"]
         if key is not None:
             if not 1 <= key < 2**63 or key != int(key):
-                return "请提供有效的提醒编号。"
+                return ToolResult.invalid("请提供有效的提醒编号。")
             row = self.db.execute(
                 "SELECT id,label,due_at,status FROM assistant_timers WHERE id=?", (int(key),)
             ).fetchone()
             if not row:
-                return f"找不到 {int(key)} 号提醒。"
+                return ToolResult.soft_error(f"找不到 {int(key)} 号提醒。", target=str(key))
             key, label, due_at, status = row
             if status != "open":
-                return f"{key} 号提醒已{'取消' if status == 'cancelled' else '处理'}。"
+                return ToolResult.success(f"{key} 号提醒已{'取消' if status == 'cancelled' else '处理'}。", target=str(key))
         else:
             if not items:
-                return "目前没有待处理的提醒。"
+                return ToolResult.soft_error("目前没有待处理的提醒。")
             item = next((row for row in items if row["due_at"] > stamp), items[-1])
             key, label, due_at = item["id"], item["label"], item["due_at"]
         when = display_time(due_at)
         if due_at <= stamp:
-            return f"{key} 号提醒「{label}」已到时间，原定 {when}。"
-        return f"{key} 号提醒「{label}」还有 {remaining_text(due_at - stamp)}，定于 {when}。"
+            return ToolResult.success(f"{key} 号提醒「{label}」已到时间，原定 {when}。", target=str(key))
+        return ToolResult.success(f"{key} 号提醒「{label}」还有 {remaining_text(due_at - stamp)}，定于 {when}。", target=str(key))
 
     def _list_reply(self, intent, items):
         current = datetime.now()
@@ -475,19 +477,19 @@ class TimerStore:
                 first, last, label = query_window(window, current)
                 lower, upper = first.timestamp(), last.timestamp()
             except ValueError as error:
-                return str(error), []
+                return ToolResult.invalid(str(error)), []
             except (OSError, OverflowError):
-                return "这个日期超出本机支持的查询范围。", []
+                return ToolResult.invalid("这个日期超出本机支持的查询范围。"), []
             items = [item for item in items if lower <= item["due_at"] < upper]
         if not items:
-            return f"{label}没有待处理的提醒。", []
+            return ToolResult.soft_error(f"{label}没有待处理的提醒。"), []
         prefix = "共有" if label == "目前" else f"{label}有"
         lines = [f"{prefix} {len(items)} 个待处理的提醒。"]
         for item in items:
             when = display_time(item["due_at"])
             state = "（已到时间）" if item["due_at"] <= stamp else ""
             lines.append(f"{item['id']} 号 · {when}{state} · {item['label']}")
-        return "\n".join(lines), items
+        return ToolResult.success("\n".join(lines)), items
 
     def listing(self, intent):
         reply, items = self._list_reply(intent, self.snapshot(include_generation=True))
@@ -510,27 +512,27 @@ class TimerStore:
     def execute(self, intent, *, chat_id=None, turn_id=None, media=None, listing=None):
         action = intent["action"]
         if action == "invalid":
-            return intent["reply"]
+            return ToolResult.invalid(intent["reply"])
         expected_generation = None
         if "ordinal" in intent:
             try:
                 key, _, expected_generation = self._ordinal_target(intent["ordinal"], listing)
             except ValueError as error:
-                return str(error)
+                return ToolResult.soft_error(str(error))
             intent = {**intent, "id": key}
         if action == "create":
             try:
                 epoch = scheduled_epoch(intent, datetime.now())
             except ValueError as error:
-                return str(error)
+                return ToolResult.invalid(str(error))
             label = intent["label"]
             key = self.db.execute("INSERT INTO assistant_timers(label,due_at,chat_id,turn_id,media) VALUES(?,?,?,?,?)",
                                   (label, epoch, chat_id, turn_id, json.dumps(media, ensure_ascii=False) if media else None)).lastrowid
-            return f"已设置 {key} 号提醒，{display_time(epoch)} 提醒你：{label}。"
+            return ToolResult.success(f"已设置 {key} 号提醒，{display_time(epoch)} 提醒你：{label}。", target=str(key))
         operation = "改期" if action == "reschedule" else "取消"
         if intent.get("latest"):
             if intent.get("all"):
-                return f"请指定想{operation}的提醒编号。"
+                return ToolResult.invalid(f"请指定想{operation}的提醒编号。")
             sql = "SELECT id,status FROM assistant_timers WHERE chat_id=?"
             args = [chat_id]
             if label := intent.get("label"):
@@ -538,10 +540,10 @@ class TimerStore:
                 args.append(label)
             row = self.db.execute(sql + " ORDER BY id DESC LIMIT 1", args).fetchone()
             if not row:
-                return "这段对话没有找到同名提醒。" if label else "这段对话还没有设置过提醒。"
+                return ToolResult.soft_error("这段对话没有找到同名提醒。" if label else "这段对话还没有设置过提醒。", target=str(label or ""))
             key, status = row
             if status != "open":
-                return f"{key} 号提醒已{'取消' if status == 'cancelled' else '处理'}。"
+                return ToolResult.noop(f"{key} 号提醒已{'取消' if status == 'cancelled' else '处理'}。", target=str(key))
             intent = {**intent, "id": key}
         items = self.snapshot()
         if action == "list":
@@ -550,9 +552,11 @@ class TimerStore:
             raise ValueError("未知的提醒操作")
         if intent["all"]:
             if action == "reschedule":
-                return "请指定想改期的提醒编号。"
+                return ToolResult.invalid("请指定想改期的提醒编号。")
             self.db.execute("UPDATE assistant_timers SET status='cancelled' WHERE status='open'")
-            return f"已取消全部 {len(items)} 个提醒。" if items else "目前没有可以取消的提醒。"
+            if items:
+                return ToolResult.success(f"已取消全部 {len(items)} 个提醒。", target="all")
+            return ToolResult.noop("目前没有可以取消的提醒。", target="all")
         if intent["id"] is not None:
             items = [item for item in items if item["id"] == intent["id"]]
         elif label := intent["label"]:
@@ -563,38 +567,38 @@ class TimerStore:
                 items = local
             elif len(items) > 1:
                 numbers = "、".join(f"{key} 号" for key in sorted(item["id"] for item in items))
-                return f"「{label}」有多个待处理的提醒（{numbers}），请指定编号。"
+                return ToolResult.soft_error(f"「{label}」有多个待处理的提醒（{numbers}），请指定编号。", target=label)
         else:
             items = [item for item in items if item["chat_id"] == chat_id]
             if intent.get("next"):
                 stamp = time()
                 items = [item for item in items if item["due_at"] > stamp]
                 if not items:
-                    return "这段对话没有尚未到时间的提醒。"
+                    return ToolResult.soft_error("这段对话没有尚未到时间的提醒。")
             elif not items:
-                return f"这段对话没有可以{operation}的提醒。"
+                return ToolResult.soft_error(f"这段对话没有可以{operation}的提醒。")
         if not items:
-            return f"没有找到可以{operation}的对应提醒。"
+            return ToolResult.soft_error(f"没有找到可以{operation}的对应提醒。")
         item = items[0] if intent.get("next") else max(items, key=lambda row: row["id"])
         if action == "reschedule":
             previous = item["due_at"]
             try:
                 epoch = scheduled_epoch(intent, datetime.now(), previous=previous)
             except ValueError as error:
-                return str(error)
+                return ToolResult.invalid(str(error), target=str(item["id"]))
             if epoch == previous:
-                return f"{item['id']} 号提醒已经定在 {display_time(epoch)}。"
+                return ToolResult.noop(f"{item['id']} 号提醒已经定在 {display_time(epoch)}。", target=str(item["id"]))
             if not self.db.execute(
                     "UPDATE assistant_timers SET due_at=?,notified_at=NULL,generation=generation+1 "
                     "WHERE id=? AND status='open' AND due_at=? AND (generation=? OR ? IS NULL)",
                     (epoch, item["id"], previous, expected_generation, expected_generation)).rowcount:
-                return f"{item['id']} 号提醒已变化，请查看当前提醒。"
-            return f"已改期 {item['id']} 号提醒，{display_time(epoch)} 提醒你：{item['label']}。"
+                return ToolResult.noop(f"{item['id']} 号提醒已变化，请查看当前提醒。", target=str(item["id"]))
+            return ToolResult.success(f"已改期 {item['id']} 号提醒，{display_time(epoch)} 提醒你：{item['label']}。", target=str(item["id"]))
         if not self.db.execute(
                 "UPDATE assistant_timers SET status='cancelled' WHERE id=? AND status='open' AND (generation=? OR ? IS NULL)",
                 (item["id"], expected_generation, expected_generation)).rowcount:
-            return f"{item['id']} 号提醒已结束。"
-        return f"已取消 {item['id']} 号提醒：{item['label']}。"
+            return ToolResult.noop(f"{item['id']} 号提醒已结束。", target=str(item["id"]))
+        return ToolResult.success(f"已取消 {item['id']} 号提醒：{item['label']}。", target=str(item["id"]))
 
     def dismiss(self, key):
         if type(key) is not int or not 0 < key < 2**63:

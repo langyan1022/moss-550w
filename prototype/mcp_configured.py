@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from mcp_media import run_media_mcp
 from mcp_modern import ACTIVE_MCP_PROGRESS, make_elicitation_callback, mask_headers
 from mcp_stdio import ROOT, connect_stdio, connect_streamable_http, validate_mcp_http_url
+from tool_result import ToolResult, tool_result_ok
 
 
 MCP_DATA = ContextVar("mcp_data", default=None)
@@ -470,7 +471,7 @@ async def probe_server(name: str) -> dict:
 
 def result_text(response, natural=False):
     if response.isError:
-        return "MCP 工具报告本次调用失败。"
+        return ToolResult.failed("MCP 工具报告本次调用失败。")
     if isinstance(response.structuredContent, dict):
         reply = response.structuredContent.get("答复")
         text = (reply.strip() if natural and isinstance(reply, str) and reply.strip()
@@ -478,10 +479,12 @@ def result_text(response, natural=False):
     else:
         text = "\n".join(part.text for part in response.content if part.type == "text").strip()
     if not text:
-        return "MCP 工具没有返回可显示的文字。"
+        return ToolResult.soft_error("MCP 工具没有返回可显示的文字。")
+    make_result = (ToolResult.failed if tool_result_ok(response.structuredContent) is False
+                   or tool_result_ok(text) is False else ToolResult.success)
     if len(text) > RESULT_LIMIT:
-        return text[:RESULT_LIMIT] + "\n结果较长，只显示前 4000 字。"
-    return text
+        text = text[:RESULT_LIMIT] + "\n结果较长，只显示前 4000 字。"
+    return make_result(text)
 
 
 async def run_configured_mcp(intent, metadata=None, *, select=None):
@@ -503,7 +506,7 @@ async def run_configured_mcp(intent, metadata=None, *, select=None):
         error = "无法读取本机 MCP 服务配置。请核对 mcp-servers.json。"
         if mode == "all_tools":
             return await run_media_mcp({"mode":"tools"}) + "\n\n" + error
-        return error
+        return ToolResult.failed(error)
     if mode == "all_tools":
         # 同时最多打开两个 stdio 子进程；每一组都保留自己的权限核对和超时结果。
         slots = asyncio.Semaphore(2)
@@ -528,7 +531,7 @@ async def run_configured_mcp(intent, metadata=None, *, select=None):
         if aliases:
             name = aliases[0]
     if name not in servers:
-        return f"本机没有配置名为「{name}」的 MCP 服务。可以说“列出 MCP 服务”。"
+        return ToolResult.soft_error(f"本机没有配置名为「{name}」的 MCP 服务。可以说“列出 MCP 服务”。", target=name)
     if mode == "model_match":
         raw = servers[name]
         try:
@@ -571,19 +574,19 @@ async def run_server(name, raw, intent, metadata=None):
             if command.suffix.lower() != ".exe" or not command.is_file() or not cwd.is_dir():
                 raise ValueError("MCP 命令或工作目录不存在")
     except (OSError, ValueError):
-        return f"「{name}」的本机 MCP 配置无效。请核对命令和工具清单。"
+        return ToolResult.failed(f"「{name}」的本机 MCP 配置无效。请核对命令和工具清单。", target=name)
 
     if mode == "call":
         matching = [key for key, alias in settings.tools.items() if intent["tool"] in {key, alias}]
         if len(matching) != 1:
-            return f"「{name}」中没有唯一可调用的该只读工具。可以查看它的工具列表。"
+            return ToolResult.soft_error(f"「{name}」中没有唯一可调用的该只读工具。可以查看它的工具列表。", target=name)
         tool, = matching
         try:
             args = json.loads(intent["args"]) if intent["args"] else {}
             if not isinstance(args, dict):
                 raise ValueError()
         except ValueError:
-            return "MCP 工具参数需要使用 JSON 对象，例如 {\"zone\": \"UTC\"}。"
+            return ToolResult.invalid("MCP 工具参数需要使用 JSON 对象，例如 {\"zone\": \"UTC\"}。", target=f"{name}/{tool}")
 
     registry = ACTIVE_MCP_PROGRESS.get()
     task_id = None
@@ -593,9 +596,10 @@ async def run_server(name, raw, intent, metadata=None):
             tool_kind = "只读工具" if settings.read_only_only else "已授权工具"
             if mode == "tools":
                 labels = [f"{alias}（{key}）" for key, alias in settings.tools.items() if key in allowed]
-                return "\n".join([f"「{name}」已连接 · {len(labels)} 个{tool_kind}", *labels])
+                make_result = ToolResult.success if labels else ToolResult.soft_error
+                return make_result("\n".join([f"「{name}」已连接 · {len(labels)} 个{tool_kind}", *labels]), target=name)
             if tool not in allowed:
-                return f"「{name}」没有提供这个{tool_kind}。"
+                return ToolResult.denied(f"「{name}」没有提供这个{tool_kind}。", target=f"{name}/{tool}")
             progress_cb = None
             if registry is not None:
                 task_id = registry.start(name, tool)
@@ -605,12 +609,13 @@ async def run_server(name, raw, intent, metadata=None):
 
                 progress_cb = _on_progress
             result = await session.call_tool(tool, args, progress_callback=progress_cb)
-            if registry is not None and task_id is not None:
-                registry.finish(task_id, status="error" if result.isError else "completed")
             content = result_text(result, natural=intent.get("natural", False))
-        if not result.isError and metadata is not None:
+            if registry is not None and task_id is not None:
+                registry.finish(task_id, status="completed" if content.ok else "error")
+        if content.ok and metadata is not None:
             metadata["mcp_receipt"] = receipt_key(name, tool, args)
-        return content if intent.get("natural") else f"MCP {name} · {settings.tools[tool]}\n{content}"
+        text = content if intent.get("natural") else f"MCP {name} · {settings.tools[tool]}\n{content}"
+        return ToolResult(text, status=content.status, target=f"{name}/{tool}")
     except asyncio.CancelledError:
         if registry is not None and task_id is not None:
             registry.finish(task_id, status="cancelled", message="任务已取消")
@@ -618,8 +623,8 @@ async def run_server(name, raw, intent, metadata=None):
     except TimeoutError:
         if registry is not None and task_id is not None:
             registry.finish(task_id, status="timeout", message="到达调用时限")
-        return f"「{name}」未在 {settings.timeout_seconds:g} 秒内返回。可以稍后重试。"
+        return ToolResult.failed(f"「{name}」未在 {settings.timeout_seconds:g} 秒内返回。可以稍后重试。", target=name)
     except (OSError, ValueError, RuntimeError, ExceptionGroup) as exc:
         if registry is not None and task_id is not None:
             registry.finish(task_id, status="error", message=str(exc)[:180])
-        return f"「{name}」MCP 未能完成这次请求。"
+        return ToolResult.failed(f"「{name}」MCP 未能完成这次请求。", target=name)

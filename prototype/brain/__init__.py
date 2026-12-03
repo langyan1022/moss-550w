@@ -21,6 +21,7 @@ from brain.prompts import (
     conversational_cadence_guidance,
     filter_unverified_media_reply,
     is_emotion_vent,
+    is_farewell,
     strip_echoed_user_prefix,
     wants_one_action,
 )
@@ -114,6 +115,7 @@ __all__ = [
     "get_weather",
     "has_any_tool_topic",
     "is_emotion_vent",
+    "is_farewell",
     "run_calculate_date",
     "run_calculate_math",
     "run_fetch_web_page",

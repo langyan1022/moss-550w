@@ -22,6 +22,7 @@ from brain.action_verifier import (  # noqa: E402
 from brain.engine import answer  # noqa: E402
 from brain.handler_iot_media import _h_play_bilibili_video  # noqa: E402
 from media_intent_parser import PLAY_CLAIM, verified_media_answer  # noqa: E402
+from tool_result import ToolResult  # noqa: E402
 
 
 def _check(condition: bool, message: str) -> None:
@@ -268,7 +269,8 @@ async def test_invalid_mutation_receipt_is_honest() -> None:
             return lie
         _check(kwargs.get("required_tool") == "create_timer", "Retry must force timer tool")
         validation = await kwargs["dispatch"]("create_timer", {})
-        _check("需要有效的分钟数" in validation, f"Expected failed validation: {validation}")
+        _check(isinstance(validation, ToolResult) and validation.status == "invalid_args"
+               and "需要有效的分钟数" in validation, f"Expected failed validation: {validation}")
         return lie
 
     with patch.object(assistant_brain, "run_holo", side_effect=fake_holo):

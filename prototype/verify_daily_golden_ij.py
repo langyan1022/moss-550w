@@ -21,10 +21,10 @@ import numpy as np
 from brain.handler_iot_media import _h_play_song
 from brain.math_date_tools import run_read_local_file
 from brain.prompts import (
-    FAREWELL_RE,
     build_system_prompt,
     conversational_cadence_guidance,
     is_emotion_vent,
+    is_farewell,
     strip_echoed_user_prefix,
 )
 from brain.registry import CLOUD_CORE_TOOLS
@@ -181,7 +181,7 @@ def _vent_cadence(request: str, personality: str) -> bool:
 
 def _farewell_cadence(request: str, personality: str) -> bool:
     state = build_working_state(None, _CHAT, recent_turns=[{**_CHAT, "media": _VIDEO}])
-    farewell = bool(FAREWELL_RE.fullmatch(request))
+    farewell = is_farewell(request)
     guidance = conversational_cadence_guidance(request, personality)
     return (farewell and "道别或暂离" in guidance and "1 句" in guidance
             and resolve_working_keepalive(request, state, is_farewell=farewell) == (False, frozenset())

@@ -2,13 +2,9 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
-import numpy as np
-
-from brain.prompts import FAREWELL_RE, is_emotion_vent
-from brain.tool_discovery import has_discovery_alias
-from sag_knowledge import embed_text_local
+from brain.prompts import is_emotion_vent, is_farewell
+from brain.tool_discovery import has_discovery_alias, search_tool_specs
 from brain.registry import (
     ALL_TOOL_SPECS,
     BG_JOB_TOOL,
@@ -320,31 +316,6 @@ def _add_shared_packs(
         bag.extend([REVIEW_LESSONS, RECORD_LESSON])
 
 
-_SEMANTIC_PROTOTYPES: tuple[tuple[str, tuple[dict, ...]], ...] = (
-    ("开关灯光 调节室内亮度 屋里太暗了 客厅台灯照明 空调温度太热风扇 回家离开睡眠场景", (HA_LIST_TOOL, HA_CONTROL_TOOL)),
-    ("长期记住我的个人偏好 工作城市 过敏禁忌 工号职位 习惯", (SAVE_MEMORY_TOOL, SEARCH_MEMORY_TOOL)),
-    ("查询或创建日程 会议排期 出差安排 改期取消", (QUERY_CALENDAR, CREATE_CALENDAR_TOOL)),
-    ("检查项目资料 历史记录 团队分工 架构红线 笔记文档", (SEARCH_KNOWLEDGE, SEARCH_NOTES)),
-    ("联网搜索 最新消息 实时新闻 网页百科资料", (WEB_SEARCH, GET_NEWS_TOOL)),
-)
-_SEMANTIC_VECS: list[tuple[np.ndarray, tuple[dict, ...]]] | None = None
-
-
-def _semantic_tool_candidates(text: str, *, threshold: float = 0.44) -> list[dict]:
-    global _SEMANTIC_VECS
-    clean = str(text or "").strip()
-    if len(clean) < 4 or _CONCEPTUAL_MUSIC_COMPARE.search(clean) or is_emotion_vent(clean):
-        return []
-    if _SEMANTIC_VECS is None:
-        _SEMANTIC_VECS = [(embed_text_local(proto), schemas) for proto, schemas in _SEMANTIC_PROTOTYPES]
-    q_vec = embed_text_local(clean)
-    added: list[dict] = []
-    for p_vec, schemas in _SEMANTIC_VECS:
-        if float(np.dot(q_vec, p_vec)) >= threshold:
-            added.extend(schemas)
-    return added
-
-
 def select_tools_for_turn(
     model_id: str,
     text: str,
@@ -374,14 +345,21 @@ def select_tools_for_turn(
         return selected
     sag_ingest_intent = is_host_owner and not ignore_memory and SAG_INGEST_TOPIC.search(text) is not None
     plain_prose = plain_prose and not sag_ingest_intent
-    semantic_candidates = _semantic_tool_candidates(text)
-    discovery_hint = has_discovery_alias(text) and not is_emotion_vent(text)
-    if literal_repeat or one_action or (length and plain_prose and not required and not semantic_candidates and not keepalive_tool_names and not discovery_hint):
+    if literal_repeat or one_action:
         return []
-    plain = unicodedata.normalize("NFKC", str(text or "")).strip()
-    if plain_prose and not compound_request and not required and FAREWELL_RE.fullmatch(plain):
+    free_prose = plain_prose and not (compound_request or required or keepalive_tool_names)
+    if free_prose and (is_farewell(text) or is_emotion_vent(text)):
         return []
-    if model_id == "local" and plain_prose and not compound_request and not required and not semantic_candidates and not keepalive_tool_names and not discovery_hint:
+    conceptual_music = _CONCEPTUAL_MUSIC_COMPARE.search(text) and not song_requested
+    excluded = {SONG["name"], MUSIC_PREF_TOOL["name"], SLEEP_TIMER_TOOL["name"]} if conceptual_music else frozenset()
+    discovery_hint = free_prose and has_discovery_alias(text)
+    # Restricted sessions can reveal additional permitted tools through discovery.
+    semantic_candidates = [spec.schema for spec in search_tool_specs(
+        text, is_host_owner=is_host_owner, ignore_memory=ignore_memory,
+        exclude_names=excluded, no_weather_lookup=bool(NO_LOOKUP.search(text)), limit=3,
+    )] if discovery_hint and allowed_tools is None else []
+    prose_without_tools = free_prose and not discovery_hint
+    if prose_without_tools and (length or model_id == "local"):
         return []
 
     earlier_tools = set((earlier or {}).get("holo_tools") or ())
@@ -398,7 +376,8 @@ def select_tools_for_turn(
     }
     if model_id != "local":
         tools = [required] if required else []
-        tools.extend(CLOUD_CORE_TOOLS)
+        tools.extend(schema for schema in CLOUD_CORE_TOOLS
+                     if schema is not DISCOVER_TOOLS or not prose_without_tools or allowed_tools is not None)
         _add_shared_packs(tools, text, wide=compound_request, **shared_kw)
         tools.extend(semantic_candidates)
         tools.extend(TOOL_BY_NAME[name].schema for name in keepalive_tool_names if name in TOOL_BY_NAME)

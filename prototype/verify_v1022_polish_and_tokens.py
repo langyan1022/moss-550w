@@ -18,6 +18,7 @@ from brain.registry import CLOUD_CORE_TOOLS, DISCOVER_TOOLS, TOOL_BY_NAME  # noq
 from brain.router import select_tools_for_turn  # noqa: E402
 from brain.trace_builder import assemble_system_prompt  # noqa: E402
 from holojarvis_runtime.brain import Brain, RUNTIME_TOOL_UNLOCK  # noqa: E402
+from tool_result import ToolResult  # noqa: E402
 
 
 def _check(ok: bool, label: str, detail: object = "") -> None:
@@ -44,17 +45,17 @@ async def test_terminal_soft_results_continue() -> None:
         "type": "object", "properties": {}, "required": [],
     }}
     soft_results = (
-        "提示：用户本轮没有要求放歌，请自然回应。",
-        "当前为非管理员，不能播放这首歌。",
+        ToolResult.soft_error("提示：用户本轮没有要求放歌，请自然回应。"),
+        ToolResult.denied("当前为非管理员，不能播放这首歌。"),
         "【防死循环熔断】请换一种方式回答。",
-        "安全策略拒绝访问。",
-        "参数无效，请检查输入。",
-        "需要指定歌曲名称。",
-        "执行失败：音乐服务不可用。",
-        "未找到名为这首歌的结果。",
-        "未知的媒体来源。",
-        "不支持这个音频格式。",
-        "暂未找到可播放曲目。",
+        ToolResult.denied("安全策略拒绝访问。"),
+        ToolResult.invalid("参数无效，请检查输入。"),
+        ToolResult.invalid("需要指定歌曲名称。"),
+        ToolResult.failed("执行失败：音乐服务不可用。"),
+        ToolResult.soft_error("未找到名为这首歌的结果。"),
+        ToolResult.invalid("未知的媒体来源。"),
+        ToolResult.invalid("不支持这个音频格式。"),
+        ToolResult.soft_error("暂未找到可播放曲目。"),
         '{"ok":false,"error":"没有可播放曲目"}',
     )
     for soft in soft_results:
@@ -91,7 +92,7 @@ async def test_terminal_soft_results_continue() -> None:
             yield _choice(content="你是想换成中文歌，我再找找。")
 
     async def internal_hint(_name, _args):
-        return "提示：用户本轮没有要求放歌。"
+        return ToolResult.soft_error("提示：用户本轮没有要求放歌。")
 
     guarded = Brain("sys", [], [tool], echo_then_recover, internal_hint)
     recovered = await guarded.ask_stream("有没有中文的", terminal_tools=("play_song",), on_text=leaked.append)
