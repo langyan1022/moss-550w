@@ -95,10 +95,13 @@ vec3 bezier(vec3 a, vec3 b, float t, float side) {
 }
 vec3 beamTint(float fiber, float u) {
   float f = mod(fiber,5.);
-  vec3 cyan=vec3(.10,.87,1.), blue=vec3(.16,.45,1.), violet=vec3(.57,.27,1.);
-  vec3 magenta=vec3(1.,.25,.71), gold=vec3(1.,.70,.25);
-  vec3 color = f<1. ? cyan : f<2. ? blue : f<3. ? violet : f<4. ? magenta : gold;
-  return mix(color, u < 3.14159 ? cyan : magenta, .16);
+  vec3 tint=f<1. ? vec3(.18,.92,1.) : f<2. ? vec3(.14,.56,.98)
+    : f<3. ? vec3(1.,.24,.20) : f<4. ? vec3(1.,.68,.22) : vec3(.84,.96,1.);
+  vec3 cyan=mix(vec3(.14,.58,.98),vec3(.10,.82,1.),.5+.5*sin(u*2.));
+  vec3 crimson=mix(vec3(.96,.18,.18),vec3(1.,.42,.22),.5+.5*sin(u*2.));
+  float right=smoothstep(-.15,.15,cos(u));
+  float tintWeight=f<2. ? right : f<4. ? 1.-right : 1.;
+  return mix(mix(crimson,cyan,right),tint,.22*tintWeight);
 }
 void main() {
   int id = gl_VertexID;
@@ -106,32 +109,62 @@ void main() {
   bool aura = uStyle == 1;
   if (uMode == 0) { // 20k gyri surface + 4k inner volume
     p=brainPoint(id);
-    float side = clamp(.5+.5*p.x/1.4,0.,1.);
-    color = aura ? mix(vec3(.04,.45,.36),vec3(1.,.68,.28),side)
-      : mix(vec3(.30,.16,.80),vec3(.98,.32,.62),side);
+    float ridge=pow(.5+.5*sin(p.y*31.+2.2*sin(p.x*8.)+1.4*sin(p.z*9.)),5.);
+    color = aura ? mix(vec3(.05,.36,.52),vec3(1.,.70,.26),ridge*.84)
+      : mix(vec3(.06,.30,.48),vec3(.98,.22,.18),ridge*.84);
     float wave = .5+.5*sin(p.y*13. + p.z*8. - uT*(uCoh> .6 ? 4.5 : 2.0));
-    color += (aura ? vec3(.08,.70,.52) : vec3(.12,.23,.90))*wave*.32;
+    color += (aura ? vec3(.28,.92,1.) : vec3(.22,.88,1.))
+      *wave*.32*(1.-ridge*.78);
     for(int k=0;k<6;k++) {
       float a=float(k)*2.39996;
       vec3 hot=vec3(sin(a)*.70, cos(a*1.7)*.38+.12, cos(a)*.52);
       float h=exp(-dot(p-hot,p-hot)*17.)*uHot[k];
-      color += (aura ? vec3(1.,.9,.6) : vec3(1.,.58,.2))*h*2.8;
+      color += (aura ? vec3(1.,.38,.22) : vec3(1.,.72,.24))*h*2.8
+        + vec3(1.,.94,.76)*h*h*1.2;
     }
-    float ridge=pow(.5+.5*sin(p.y*31.+2.2*sin(p.x*8.)+1.4*sin(p.z*9.)),5.);
     float fissureShade=mix(.16,1.,smoothstep(.04,.15,abs(p.x)));
     if (id >= 20000) { color*=.65; alpha=.07; point=1.0; }
     else { alpha=(.045+.40*ridge)*(.72+.28*wave)*fissureShade;
       point=1.0+.7*hash(float(id)*.17); }
     color *= 1. + uFlash*.85;
-  } else if (uMode == 1) { // intertwined fibers and rising spirit fireflies
-    int total = aura ? 28000 : 56000;
-    int fiberCount = aura ? 11200 : 48160;
-    if (id < fiberCount) {
-      float strands = aura ? 12. : 22.;
-      float fiber = mod(float(id),strands);
-      float along = floor(float(id)/strands)/ceil(float(fiberCount)/strands);
+  } else if (uMode == 1) { // aura orbs, or 22 comet fibers with rising sparks
+    if (aura) {
+      float f=float(id), h0=hash(f*1.43+7.), s1=hash(f*2.31+19.);
+      float s2=hash(f*4.11+31.), s3=hash(f*7.33+43.);
+      float speed=.04+.08*s1, u=fract(h0+uT*speed)*TAU;
+      vec3 t=tangent(u), n=normalize(cross(vec3(0.,0.,1.),t)+vec3(0.,.001,0.));
+      vec3 wd=normalize(cross(t,n));
+      float rad; vec2 off; float lf=1.;
+      if(id<9800) { // 35% randomly scattered spirit-orb cloud
+        rad=pow(s2,.72)*.95;
+        off=vec2(cos(s1*TAU),sin(s1*TAU))*rad
+          + .14*vec2(sin(u*2.+uT*.38+h0*TAU),cos(u*3.-uT*.27+s3*TAU));
+      } else { // 65% rise from every part of the infinity curve
+        rad=pow(s2,.7)*.85+pow(s3,6.)*1.8;
+        float angle=hash(f*5.17+11.)*TAU;
+        off=vec2(cos(angle),sin(angle))*rad;
+        if(s1>.92) off*=2.8;
+        float life=fract(uT*(.055+.085*s1)+s2*7.);
+        lf=smoothstep(0.,.12,life)*(1.-smoothstep(.62,1.,life));
+        p+=vec3(sin(life*5.+s1*20.)*.34*life,
+          pow(life,1.45)*(1.0+2.1*s3),cos(life*4.+s2*20.)*.34*life);
+      }
+      p+=curve(u)+wd*off.x*W+n*off.y*W*.65;
+      float tw=.18+1.25*pow(.5+.5*sin(uT*(.6+1.6*s1)+h0*40.),2.);
+      float big=hash(f*9.13)<.10 ? (2.0+2.2*hash(f*4.77))
+        : (.35+.65*hash(f*4.77));
+      float bright=big/(1.+big*big*big*.28);
+      float lobe=smoothstep(-.25,.25,cos(u));
+      color=id<9800 ? mix(vec3(1.,.66,.20),vec3(.08,.80,.96),lobe)
+        : mix(vec3(1.,.72,.26),vec3(.22,.90,1.),s1);
+      if(id>=9800 && hash(f*13.71)<.12) color=vec3(1.,.28,.22);
+      alpha=(id<9800 ? .26+.26*s3 : .28+.32*s3)*tw*bright*lf*brainFade(p);
+      point=.7+1.7*big; soft=big>1.5?.88:.52;
+    } else if (id < 48160) {
+      float fiber = mod(float(id),22.);
+      float along = floor(float(id)/22.)/ceil(48160./22.);
       float u = along*TAU + .013*fiber;
-      float across = (fiber/max(1.,strands-1.)) * 2.-1.;
+      float across = fiber/21. * 2.-1.;
       across += .025*sin(u*13. + fiber*2. + uT*6.)*uCoh;
       p = ribbon(u,across,fiber);
       p += .010*uCoh*sin(u*21.+fiber*1.7+uT*8.)*normalize(vec3(0.,1.,.5));
@@ -139,51 +172,50 @@ void main() {
       int heads=int(mod(fiber,3.))+1;
       for(int j=0;j<3;j++) {
         if(j>=heads) continue;
-        float hu=fract(uT*(aura?.11:.26) + fiber*.071 + float(j)*.333)*TAU;
+        float hu=fract(uT*.26 + fiber*.071 + float(j)*.333)*TAU;
         float dist=mod(hu-u+TAU,TAU);
         head=max(head, exp(-dist*220.) + .45*exp(-dist*23.));
       }
-      float bead = aura ? pow(.5+.5*sin(along*470. + fiber*4. - uT*2.),8.) : 1.;
-      color = aura ? mix(vec3(.04,.92,.52),vec3(1.,.52,.10),.5+.5*sin(u*.7+fiber))
-        : beamTint(fiber,u);
+      color=beamTint(fiber,u);
       color=mix(color,vec3(1.),clamp(head*.88,0.,1.));
-      alpha=(aura?.23:.40)*(aura?.45+bead:.95) + min(1.,head)*.68;
-      alpha *= brainFade(p);
-      point = aura ? (1.15+bead*1.6+head*2.5) : (1.05+head*4.0);
-      soft=aura?.22:.38;
+      alpha=(.40*.95 + min(1.,head)*.68)*brainFade(p);
+      point=1.05+head*4.0; soft=.38;
     } else {
-      float f=float(id-fiberCount), seed=hash(f*1.43+7.);
-      float rise=fract(seed + uT*(aura?.055:.11)*( .5 + hash(f*2.31)));
-      float theta=hash(f*5.17)*TAU + uT*.15;
-      float rad=(aura?1.55:1.35)*sqrt(hash(f*4.11));
-      p=vec3(cos(theta)*rad + .18*sin(uT*.7+f), (rise-.5)*(aura?4.8:4.2),
-        sin(theta)*rad*.70 + .20*cos(uT*.6+f));
-      if (aura) {
-        color=seed<.10 ? vec3(1.,.50,.70) : mix(vec3(.04,.92,.52),vec3(1.,.52,.10),rise);
-        point=1.4+3.4*pow(hash(f*3.71),5.);
-      } else { color=seed<.27 ? vec3(.72,.94,1.) : vec3(1.,.85,.62); point=1.1+1.6*hash(f*3.71); }
-      alpha=(aura?.045+.14*hash(f*7.33):.08+.22*hash(f*7.33))
-        *smoothstep(0.,.16,rise)*(1.-smoothstep(.82,1.,rise));
-      soft=.45;
+      float f=float(id-48160), h0=hash(f*1.43+7.), s1=hash(f*2.31+19.);
+      float s2=hash(f*4.11+31.), s3=hash(f*7.33+43.);
+      float u=fract(h0+uT*(.06+.11*s1))*TAU;
+      vec3 t=tangent(u), n=normalize(cross(vec3(0.,0.,1.),t)+vec3(0.,.001,0.));
+      vec3 wd=normalize(cross(t,n));
+      float angle=hash(f*5.17+11.)*TAU, rad=.25+.75*sqrt(s3);
+      float life=fract(uT*(.075+.055*s1)+s2*7.);
+      p=curve(u)+wd*cos(angle)*rad*W+n*sin(angle)*rad*W*.65;
+      p+=vec3(.20*sin(life*5.+s1*20.)*life,pow(life,1.3)*(.4+.9*s3),
+        .20*cos(life*4.+s2*20.)*life);
+      color=h0<.5 ? vec3(.22,.90,1.) : vec3(1.,.72,.24);
+      alpha=(.08+.22*hash(f*9.73))*smoothstep(0.,.16,life)
+        *(1.-smoothstep(.82,1.,life))*brainFade(p);
+      point=1.1+1.6*hash(f*3.71); soft=.45;
     }
   } else if (uMode == 2) { // deep-space stars, opaque Brain Deck only
     float f=float(id); p=vec3((hash(f*4.27)-.5)*17.,(hash(f*7.13)-.5)*8.,-4.-hash(f*2.37)*4.);
-    color=aura ? vec3(.31,.67,.54) : vec3(.35,.45,.77);
+    color=aura ? vec3(.24,.67,.80) : vec3(.32,.59,.76);
     alpha=.13+.28*hash(f*1.91); point=.8+1.4*hash(f*8.3); soft=.1;
   } else if (uMode == 3) { // 120 3D neurons
     p=aPos;
     float pulse=pow(.5+.5*sin(uT*(uCoh>.6?13.:5.)+float(id)*2.7),13.);
-    color=mix(aura?vec3(.08,.55,.38):vec3(.43,.24,.90),
-      aura?vec3(1.,.91,.62):vec3(1.,.68,.24),pulse);
+    vec3 firing=aura && hash(float(id)*4.13)<.12 ? vec3(1.,.28,.22)
+      : vec3(1.,.72,.26);
+    color=mix(aura?vec3(.06,.36,.52):vec3(.08,.49,.68),firing,pulse);
     alpha=.48+.52*pulse; point=2.2+2.5*pulse; soft=.45;
   } else if (uMode == 4) { // three-nearest-neighbor synapses
-    p=aPos; color=aura?vec3(.14,.57,.39):vec3(.42,.25,.75);
+    p=aPos; color=aura ? mix(vec3(.06,.34,.49),vec3(1.,.70,.26),hash(float(id)*1.61)*.22)
+      : mix(vec3(.08,.46,.62),vec3(.72,.20,.20),hash(float(id)*1.61)*.36);
     alpha=(.09+.13*uCoh); point=1.; soft=0.;
   } else if (uMode == 5) { // cascading gold traveling synaptic signals
     float speed=uCoh>.6?2.7:1.2;
     float t=fract(uT*speed + hash(float(id)*3.73));
     p=mix(aPos,aEnd,t);
-    color=aura?vec3(1.,.91,.62):vec3(1.,.65,.19);
+    color=aura && hash(float(id)*4.13)<.12 ? vec3(1.,.28,.22) : vec3(1.,.72,.24);
     alpha=(.22+.7*pow(.5+.5*sin(uT*5.+float(id)),6.))*uCoh;
     point=1.5+1.7*uCoh; soft=.55;
   } else if (uMode == 6) { // 6 cognitive nodes, halo/core/satellites
@@ -194,8 +226,9 @@ void main() {
       p+=vec3(cos(a),sin(a),.5*sin(a*1.5))*.17;
     }
     float inB=brainFade(p);
-    color=aura ? vec3(.65,1.,.77) : vec3(.75,.48,1.);
-    if (q==uActive) color=aura?vec3(1.,.88,.49):vec3(1.,.64,.34);
+    color=aura ? mix(vec3(1.,.72,.26),vec3(.22,.90,1.),step(0.,p.x))
+      : mix(vec3(1.,.32,.22),vec3(.18,.92,1.),step(0.,p.x));
+    if (q==uActive) color=vec3(1.,.72,.24);
     alpha=(layer==0?.20:layer==1?.94:.7)*inB;
     point=layer==0?22.:layer==1?5.5:2.8;
     soft=layer==0?.85:.35;
@@ -203,7 +236,8 @@ void main() {
     int arc=id/48, segment=(id%48)/2, endpoint=id%2;
     float t=(float(segment+endpoint))/24.;
     p=bezier(nodePos(float(arc)),nodePos(float((arc+3)%6)),t,arc%2==0?1.:-1.);
-    color=aura?vec3(.75,1.,.8):vec3(.9,.45,1.);
+    color=aura ? (arc%2==0 ? vec3(.22,.90,1.) : vec3(1.,.72,.26))
+      : (arc%2==0 ? vec3(.18,.92,1.) : vec3(1.,.46,.22));
     alpha=(.035+.24*uCoh)*(1.-.3*abs(t-.5))*brainFade(p); point=1.; soft=0.;
   }
   float cy=cos(uCamera.x), sy=sin(uCamera.x), cp=cos(uCamera.y), sp=sin(uCamera.y);
@@ -277,10 +311,10 @@ void main() {
   c=pow(c,vec3(.94));
   if(uTransparent>.5) {
     float a=clamp(max(c.r,max(c.g,c.b))*1.55,0.,1.);
-    o=vec4(c*a,a);
+    o=vec4(c,a); // radiance is already premultiplied; keep empty pixels at zero
   } else {
     float d=length((uv-.5)*vec2(1.5,1.));
-    vec3 glow=uStyle==1 ? vec3(.006,.026,.017) : vec3(.012,.008,.028);
+    vec3 glow=uStyle==1 ? vec3(.006,.018,.024) : vec3(.018,.012,.014);
     vec3 base=vec3(1.,3.,5.)/255. + glow*exp(-d*d*7.);
     c+=base;
     c*=1.-.20*smoothstep(.40,.88,d);
@@ -563,12 +597,12 @@ class InfinityRenderer {
     ctx.save();
     ctx.font='9px "JetBrains Mono", ui-monospace, monospace';
     ctx.textAlign='center'; ctx.textBaseline='middle';
-    ctx.fillStyle=o.style==='aura'?'rgba(98,242,156,.82)':'rgba(107,242,255,.84)';
+    ctx.fillStyle='#7be8ff';
     ctx.fillText('550W BRAIN',w*.5,h*.5+Math.min(40,h*.17));
     const highlighted=hitTargets.find(target=>target.id===o.hoveredId)
       || (o.ambient===false?hitTargets[clamp(Math.round(finite(o.activeStageIdx,0))+1,1,6)]:null);
     if(highlighted&&highlighted.id!=='brain') {
-      ctx.fillStyle='rgba(255,192,92,.9)';
+      ctx.fillStyle='#ffb84d';
       ctx.fillText(highlighted.label,clamp(highlighted.sx,40,w-40),clamp(highlighted.sy-18,12,h-12));
     }
     ctx.restore();
