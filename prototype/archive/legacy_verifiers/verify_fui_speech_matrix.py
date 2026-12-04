@@ -27,7 +27,7 @@ from serve import application
 from verify_context_reply import free_port
 from verify_fui_speech_latency import FUI_PUBLIC, FUI_SPEECH_PROBE, LONG_SAMPLE, make_tone_wav, resources_snapshot, summarize_trace
 from verify_speech_prepare import gpu_processes
-from verify_speech_prepare_ab import free_gpu, other_speaker
+from testkit.speech_checks.prepare_ab import free_gpu, other_speaker
 from voice_output import MossSpeech
 
 

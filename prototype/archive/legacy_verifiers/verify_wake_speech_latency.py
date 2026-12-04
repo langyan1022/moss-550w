@@ -25,11 +25,11 @@ from serve import application
 from verify_context_reply import free_port
 from verify_context_voice_e2e import make_voice
 from verify_duplex_voice_browser import PROBE as INPUT_PROBE
-from verify_speech_chat_prepare import first_audible
+from testkit.speech_checks.chat_prepare import first_audible
 from verify_speech_cold_stages import standby_resources
-from verify_speech_long_reading import PROBE as OUTPUT_PROBE
+from testkit.speech_checks.long_reading import PROBE as OUTPUT_PROBE
 from verify_speech_prepare import workers
-from verify_speech_prepare_ab import free_gpu, other_speaker
+from testkit.speech_checks.prepare_ab import free_gpu, other_speaker
 from verify_spoken_speech_prepare_ab import ACTIVITY_PROBE, ACTIVITY_QUESTION, server_timings
 from verify_voice_wake import make_inputs
 from voice_output import MossSpeech

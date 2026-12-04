@@ -17,7 +17,7 @@ from browser_lab import BrowserServer, ROOT, confirm_muted_edge, open_browser
 from model_catalog import CloudHTTPClient, Profile
 from verify_chat_providers import OBSERVE, limited_server
 from verify_memory import send
-from verify_speech_continuity import MEASURE
+from testkit.speech_checks.continuity import MEASURE
 
 
 QUESTION = "请朗诵辛弃疾《破阵子·为陈同甫赋壮词以寄之》的前两句，只读这两句。"

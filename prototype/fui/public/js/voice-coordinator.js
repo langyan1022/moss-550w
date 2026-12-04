@@ -4,13 +4,13 @@
  * mic ducking, microphone/speaker UI sync, and the global meeting mute kill-switch.
  * Pure factory injection — all DOM nodes supplied via els.
  */
-import { buildGreetingSpeech } from './badge.js';
 import { isExplicitPlaybackControl } from './dialogue.js';
 import { createDeferredSpeakQueue } from './duplex-policy.js';
 import { createDuplexVoice } from './duplex-voice.js';
 import { t } from './i18n.js';
 import { createRealtimeLiveClient } from './realtime-live-client.js';
 import { createVoiceEngine } from './voice.js';
+import { createVoiceSettingsAudio } from './voice-settings-audio.js';
 
 export function createVoiceCoordinator({
   els = {},
@@ -29,14 +29,6 @@ export function createVoiceCoordinator({
   reportFailure,
 }) {
   const {
-    badgeGreetingLineEl,
-    badgeSpeakBtnEl,
-    roomSlider,
-    roomValue,
-    roomPreview,
-    roomStatus,
-    roomResetBtn,
-    settingsDialog,
     muteStripBtn,
     stageZenMicBtn,
     voiceLiveBtn,
@@ -65,86 +57,12 @@ export function createVoiceCoordinator({
   let activeEmotion = null;
   let meetingMuted = false;
   let preMuteTts = true;
-  let badgeVoiceAttempt = 0;
-  let greetingPlan = null;
-  let greetingTimer = 0;
   let micDuckedEls = [];
-  let roomAudition = null;
 
-  /* ── Opening Greeting Pre-Warm & Badge Voice Feedback ── */
-  const badgeVoiceFeedback = [
-    badgeGreetingLineEl,
-    badgeSpeakBtnEl?.closest('.moss-row'),
-  ].filter(Boolean).map((anchor) => {
-    const status = document.createElement('p');
-    status.className = 'moss-card__meta';
-    status.setAttribute('role', 'status');
-    status.dataset.badgeVoiceFeedback = '';
-    status.hidden = true;
-    anchor.after(status);
-    return status;
+  const settingsAudio = createVoiceSettingsAudio({
+    doc: document, api, badge, opening, hudPopups, isWorking, els,
+    getVoice: () => voice,
   });
-
-  function setBadgeVoiceFeedback(key) {
-    for (const status of badgeVoiceFeedback) {
-      status.textContent = key ? t(key) : '';
-      status.hidden = !key;
-    }
-  }
-
-  function pauseGreetingPreparation({ retry = false } = {}) {
-    clearTimeout(greetingTimer);
-    if (!greetingPlan) return;
-    greetingPlan.controller?.abort();
-    greetingPlan.controller = null;
-    if (retry) greetingTimer = setTimeout(prepareOpeningGreeting, 500);
-    else greetingPlan = null;
-  }
-
-  async function prepareOpeningGreeting() {
-    const plan = greetingPlan;
-    if (!plan || plan.controller) return;
-    if (performance.now() > plan.deadline || !voice.getTtsEnabled()) {
-      greetingPlan = null;
-      setBadgeVoiceFeedback('badge.greeting_deferred');
-      return;
-    }
-    if (api.getMode() !== 'live' || document.hidden || !document.hasFocus() || opening.isActive()
-        || document.querySelector('dialog[open]') || isWorking?.() || voice.isSpeaking() || voice.isMicActive()
-        || hudPopups.hasPlayingMedia()) {
-      greetingTimer = setTimeout(prepareOpeningGreeting, 500);
-      return;
-    }
-    const controller = plan.controller = new AbortController();
-    setBadgeVoiceFeedback('badge.greeting_preparing');
-    const result = await voice.prepareGreeting(plan.text, { space: plan.space, signal: controller.signal });
-    if (greetingPlan !== plan || plan.controller !== controller) return;
-    greetingPlan = null;
-    setBadgeVoiceFeedback('badge.greeting_' + result);
-  }
-
-  function prepareGreetingAfterSettings() {
-    pauseGreetingPreparation();
-    const config = badge.getConfig();
-    if (!config.showAfterOpening || !config.speakGreeting || !voice.getTtsEnabled()) return;
-    greetingPlan = {
-      text: buildGreetingSpeech(config),
-      space: voice.getSpeechRoomAmount(),
-      deadline: performance.now() + 30000,
-      controller: null,
-    };
-    greetingTimer = setTimeout(prepareOpeningGreeting, 250);
-  }
-
-  async function speakBadgeGreeting(speech) {
-    const attempt = ++badgeVoiceAttempt;
-    pauseGreetingPreparation({ retry: true });
-    setBadgeVoiceFeedback('voice.preparing');
-    const result = await voice.speakText(speech, { category: 'reply', optional: true, useGreetingCache: true });
-    if (attempt === badgeVoiceAttempt) {
-      setBadgeVoiceFeedback(result === true || result === 'stopped' ? null : 'voice.' + result);
-    }
-  }
 
   function normalizeEmotionMeta(raw) {
     if (!raw) return null;
@@ -231,7 +149,7 @@ export function createVoiceCoordinator({
   }
 
   function onMicState({ active }) {
-    if (active && greetingPlan?.controller) pauseGreetingPreparation({ retry: true });
+    if (active) settingsAudio.pauseActiveGreeting();
     voiceMicActive = active;
     for (const el of micDuckedEls) {
       if (el && typeof el.dataset?.mossPreDuckVol === 'string') {
@@ -628,76 +546,14 @@ export function createVoiceCoordinator({
     }
   });
 
-  /* ── Speech Room Acoustics Controls & Audition ── */
-  function syncSpeechRoom() {
-    if (!roomSlider || !roomValue) return;
-    const percent = voice.getSpeechRoomAmount();
-    roomSlider.value = String(percent);
-    roomSlider.setAttribute('aria-valuetext', percent + '%');
-    roomValue.value = percent + '%';
-  }
-
-  function stopRoomAudition() {
-    if (!roomAudition) return;
-    roomAudition.abort();
-    roomAudition = null;
-    if (roomPreview) {
-      roomPreview.dataset.i18n = 'set.voice_room_preview';
-      roomPreview.textContent = t(roomPreview.dataset.i18n);
-    }
-    if (roomStatus) roomStatus.value = '';
-  }
-
-  function changeSpeechRoom(value) {
-    stopRoomAudition();
-    voice.setSpeechRoomAmount(value);
-    syncSpeechRoom();
-  }
-
-  roomSlider?.addEventListener('input', () => changeSpeechRoom(roomSlider.valueAsNumber));
-  roomResetBtn?.addEventListener('click', () => changeSpeechRoom(100));
-  if (settingsDialog) {
-    settingsDialog.addEventListener('close', () => {
-      stopRoomAudition();
-      prepareGreetingAfterSettings();
-    });
-    new MutationObserver(() => {
-      if (settingsDialog.open) pauseGreetingPreparation();
-    }).observe(settingsDialog, { attributes: true, attributeFilter: ['open'] });
-  }
-  window.addEventListener('moss-speech-pending', () => {
-    if (greetingPlan?.controller) pauseGreetingPreparation({ retry: true });
-  });
+  settingsAudio.bindRoomControls(window);
   window.addEventListener('pagehide', () => {
     clearTimeout(voiceprintHintTimer);
     voiceprintHintTimer = 0;
-    pauseGreetingPreparation();
+    settingsAudio.pauseGreetingPreparation();
     stopDeferredPoll();
     realtimeClient.stop({ reason: 'pagehide' });
   });
-
-  roomPreview?.addEventListener('click', async () => {
-    if (roomAudition) { stopRoomAudition(); return; }
-    voice.prepareOutput();
-    const audition = new AbortController();
-    roomAudition = audition;
-    roomPreview.dataset.i18n = 'set.voice_room_stop';
-    roomPreview.textContent = t(roomPreview.dataset.i18n);
-    if (roomStatus) roomStatus.value = t('voice.preparing');
-    let result;
-    try {
-      result = await voice.speakText('这里是 MOSS。语音通道已就绪。', {
-        optional: true,
-        space: voice.getSpeechRoomAmount(),
-        signal: audition.signal,
-      });
-    } catch { result = 'unavailable'; }
-    if (roomAudition !== audition) return;
-    stopRoomAudition();
-    const key = result === true ? 'set.voice_room_done' : 'voice.' + (result || 'unavailable');
-    if (roomStatus) roomStatus.value = t(key);
-  });
-  syncSpeechRoom();
 
   /* ── Global Meeting Mute Kill-Switch & Turn Speech Coordination ── */
   function syncMuteBtn() {
@@ -733,7 +589,7 @@ export function createVoiceCoordinator({
   stageZenMicBtn?.addEventListener('click', () => voice.toggleMic());
 
   function observeState(state, meta = {}) {
-    if (isWorking?.() && greetingPlan?.controller) pauseGreetingPreparation({ retry: true });
+    if (isWorking?.()) settingsAudio.pauseActiveGreeting();
     const turns = state.turns || [];
     const latestTurn = turns.at(-1) || null;
     if (latestTurn?.emotion?.id) activeEmotion = normalizeEmotionMeta(latestTurn.emotion);
@@ -869,9 +725,9 @@ export function createVoiceCoordinator({
       return voice.silenceWeather(turnId);
     },
     acceptWake: (ticket) => voice.acceptWake(ticket),
-    speakBadgeGreeting,
-    pauseGreetingPreparation,
-    prepareGreetingAfterSettings,
+    speakBadgeGreeting: settingsAudio.speakBadgeGreeting,
+    pauseGreetingPreparation: settingsAudio.pauseGreetingPreparation,
+    prepareGreetingAfterSettings: settingsAudio.prepareGreetingAfterSettings,
     observeState,
     onLinkChange,
     stopSpeech,

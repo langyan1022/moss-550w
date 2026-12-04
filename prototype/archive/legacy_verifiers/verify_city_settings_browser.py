@@ -21,7 +21,7 @@ from local_media.library import MediaLibrary
 from model_catalog import Profile, SPECS
 from serve import application
 from verify_context_reply import free_port
-from verify_weather_browser_location import sample_forecast
+from testkit.weather_checks.browser_location import sample_forecast
 from weather_forecast import format_weather
 
 

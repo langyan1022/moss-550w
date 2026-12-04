@@ -17,7 +17,7 @@ from core import Moss
 from everyday import readback_source
 from local_media.library import MediaLibrary
 from local_overview import device_status, run_desktop
-from verify_weather_browser_location import sample_forecast
+from testkit.weather_checks.browser_location import sample_forecast
 from weather_forecast import format_weather
 
 

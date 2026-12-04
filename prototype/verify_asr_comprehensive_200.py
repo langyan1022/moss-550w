@@ -36,7 +36,7 @@ from voice import asr_engine
 from voice.smart_turn import predict_turn_completion, suggest_silence_ms
 from voice_asr_correct import correct_asr_transcript
 from voice_input import LocalVoice
-from verify_asr_acoustic_stress import run_acoustic_stress
+from testkit.asr_checks.acoustic_stress import run_acoustic_stress
 
 
 ARTISTS = [

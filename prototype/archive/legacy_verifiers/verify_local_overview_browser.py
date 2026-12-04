@@ -16,7 +16,7 @@ from model_catalog import SPECS
 from verify_configured_mcp import isolated
 from verify_local_overview import QUESTION
 from verify_memory import new_chat, send
-from verify_speech_long_reading import PROBE
+from testkit.speech_checks.long_reading import PROBE
 
 
 UI_PROBE = """

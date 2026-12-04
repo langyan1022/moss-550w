@@ -31,6 +31,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gate_static_audit  # noqa: E402
+from testkit.domain_verifiers import BILIBILI_SUITES, dispatch_domain_suite  # noqa: E402
 from local_media.library import MediaLibrary  # noqa: E402
 import media_intent_parser as mip  # noqa: E402
 import online_bilibili as ob  # noqa: E402
@@ -486,4 +487,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    dispatch_domain_suite(BILIBILI_SUITES)
     asyncio.run(main())

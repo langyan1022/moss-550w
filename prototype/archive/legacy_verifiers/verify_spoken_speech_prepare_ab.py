@@ -27,10 +27,10 @@ from verify_context_reply import free_port
 from verify_context_voice_e2e import make_voice
 from verify_local_overview import QUESTION
 from verify_local_overview_browser import UI_PROBE
-from verify_speech_chat_prepare import first_audible
+from testkit.speech_checks.chat_prepare import first_audible
 from verify_speech_cold_stages import IDLE_SECONDS, IMPORT_SETTLE_SECONDS, STANDBY_SECONDS, standby_resources, wait_for_workers
-from verify_speech_long_reading import PROBE as READING_PROBE
-from verify_speech_prepare_ab import free_gpu, other_speaker
+from testkit.speech_checks.long_reading import PROBE as READING_PROBE
+from testkit.speech_checks.prepare_ab import free_gpu, other_speaker
 from verify_speech_prepare import workers
 from verify_spoken_speech_prepare_browser import PROBE as INPUT_PROBE
 from voice_output import MossSpeech

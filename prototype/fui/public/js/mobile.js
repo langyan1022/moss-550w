@@ -8,6 +8,7 @@ import { createMobileMediaBar } from './mobile/media-bar.js';
 import { buildExtrasHtml, createMobilePwaPushMcp } from './mobile/pwa-push-mcp.js';
 import { renderMobileBilibiliTurn } from './mobile/bilibili-turn-view.js';
 import { createMobileAuth } from './mobile/auth-session.js';
+import { createMobileEventStream } from './mobile/event-stream.js';
 
 const feed = document.getElementById('m-feed');
 const form = document.getElementById('m-form');
@@ -45,7 +46,6 @@ function mkBtn(text, onClick, cls = 'fui-btn') {
 let chatId = '';
 let latestMobileState = null;
 let latestRevision = -1;
-let sseDisconnected = false;
 const delegatedSubmissions = createWeatherSubmissions();
 let visibleLimit = 20;
 let firstRenderDone = false;
@@ -53,7 +53,6 @@ let lastSpokenTurn = '';
 let isAdminRole = true;
 let activeOwnerCode = 'MOSS';
 let ownerGen = 0;
-let es = null;
 let voiceStatusTimer = 0;
 
 const authSession = createMobileAuth({
@@ -63,10 +62,18 @@ const authSession = createMobileAuth({
   authInput: document.getElementById('m-auth-input'),
   authErr: document.getElementById('m-auth-err'),
   authChip, shellEl, applyRole, connectLive,
-  closeLive() { if (es) { es.close(); es = null; } },
+  closeLive: () => mobileEvents.close(),
   markOffline() { if (linkEl) { linkEl.textContent = 'OFFLINE'; linkEl.dataset.state = 'warn'; } },
 });
 const { openAuthPrompt } = authSession;
+const mobileEvents = createMobileEventStream({
+  linkEl,
+  getOwnerGeneration: () => ownerGen,
+  onState: acceptMobileState,
+  onAlert: (alert) => pwaPushMcp.showMobileAlert(alert),
+  onDismissedAlerts: (ids) => pwaPushMcp.syncDismissedAlerts(ids),
+  onAuthRequired: openAuthPrompt,
+});
 
 function flashLinkError(msg) {
   linkEl.dataset.state = 'warn';
@@ -641,7 +648,7 @@ window.addEventListener('pagehide', () => {
   voiceBridge.teardown();
   tacticalUi.teardown();
   mediaBarCtrl.teardown();
-  if (es) { es.close(); es = null; }
+  mobileEvents.close();
 });
 
 form.addEventListener('submit', async (e) => {
@@ -658,58 +665,7 @@ function connectLive() {
   void loadModels();
   void voiceBridge.refreshVoiceBackend();
   void loadPresets();
-  if (es) es.close();
-  const source = es = new EventSource('/api/events');
-  const generation = ownerGen;
-  const current = () => es === source && generation === ownerGen;
-  let authChecking = false;
-  source.addEventListener('open', () => {
-    if (!current()) return;
-    if (sseDisconnected) {
-      sseDisconnected = false;
-      void fetch('/api/state', { cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((s) => { if (current()) acceptMobileState(s); })
-        .catch(() => {});
-    }
-  });
-  source.addEventListener('state', (ev) => {
-    if (!current()) return;
-    linkEl.dataset.state = 'ok';
-    linkEl.textContent = 'ONLINE';
-    try { acceptMobileState(JSON.parse(ev.data)); } catch { /* ignore */ }
-  });
-  source.addEventListener('brain-alert', (ev) => {
-    if (!current()) return;
-    try { pwaPushMcp.showMobileAlert(JSON.parse(ev.data)); } catch { /* ignore */ }
-  });
-  source.addEventListener('brain-alert-sync', (ev) => {
-    if (!current()) return;
-    try {
-      const data = JSON.parse(ev.data);
-      pwaPushMcp.syncDismissedAlerts(data?.dismissed_ids);
-    } catch { /* ignore */ }
-  });
-  source.addEventListener('auth-required', () => {
-    if (current()) openAuthPrompt('授权已变更，请重新验证 4 位授权码');
-  });
-  source.onerror = async () => {
-    if (!current()) return;
-    sseDisconnected = true;
-    linkEl.dataset.state = 'warn';
-    linkEl.textContent = 'RETRY';
-    if (authChecking) return;
-    authChecking = true;
-    try {
-      const r = await fetch('/api/auth/status', { cache: 'no-store' });
-      if (r.ok) {
-        const info = await r.json();
-        if (current() && info.enabled && !info.authorized) openAuthPrompt('需要验证 4 位授权码');
-      }
-    } catch { /* ignore */ } finally {
-      authChecking = false;
-    }
-  };
+  mobileEvents.connect();
 }
 
 function applyRole(info) {

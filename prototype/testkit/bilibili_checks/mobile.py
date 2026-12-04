@@ -21,12 +21,13 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gate_static_audit  # noqa: E402
 import release_gate  # noqa: E402
+from testkit.domain_verifiers import bilibili_suite_registered  # noqa: E402
 
 
 def _check(cond: bool, msg: str) -> None:
@@ -67,8 +68,8 @@ def test_subtraction_and_arch_gates() -> None:
 
     rg_src = (ROOT / "release_gate.py").read_text(encoding="utf-8")
     _check(
-        "verify_v104_subtraction_and_mobile_bili.py" in rg_src,
-        "release_gate.py Stage 2 missing verify_v104_subtraction_and_mobile_bili.py",
+        bilibili_suite_registered("v104_subtraction_and_mobile_bili", "testkit.bilibili_checks.mobile", rg_src),
+        "release_gate.py Stage 2 missing the mobile Bilibili suite",
     )
 
     gate_static_audit.audit_python_architecture()

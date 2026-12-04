@@ -14,6 +14,8 @@ import tempfile
 from unittest.mock import patch
 from uuid import uuid4
 
+from testkit.domain_verifiers import WEATHER_SUITES, dispatch_domain_suite
+
 
 async def run(result):
     result.parent.mkdir(parents=True, exist_ok=True)
@@ -24,7 +26,7 @@ async def run(result):
     from core import Moss
     from desktop_weather_jobs import WeatherJobLimit, identify_forecast
     from brain.weather_flow import WEATHER_TEMPORARILY_UNAVAILABLE
-    from verify_weather_browser_location import sample_forecast
+    from testkit.weather_checks.browser_location import sample_forecast
     from weather_forecast import format_weather
 
     report = {"fixture":str(fixture),"input_checks":{},"lifecycle":{},"contacts":[]}
@@ -197,7 +199,8 @@ async def run(result):
     print(result, len(report["input_checks"]), list(report["lifecycle"]))
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    dispatch_domain_suite(WEATHER_SUITES)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=f"Other checks: --suite {{{', '.join(WEATHER_SUITES)}}}")
     parser.add_argument("--output", type=Path, help="Output JSON file and parent directory for an isolated fixture")
     default_folder = Path(__file__).resolve().parent / "runs" / datetime.now().strftime("weather-lifecycle-%Y%m%d-%H%M%S-%f")
     args = parser.parse_args()

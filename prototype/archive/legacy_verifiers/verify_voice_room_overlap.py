@@ -23,10 +23,10 @@ from device_status import memory_sample
 from model_catalog import Profile, profiles
 from serve import application
 from verify_context_reply import free_port
-from verify_speech_chat_prepare import first_audible
+from testkit.speech_checks.chat_prepare import first_audible
 from verify_speech_cold_stages import MIB, STATUS_PROMPT, check_local_status, monitor, open_speech_page
 from verify_speech_prepare import workers
-from verify_speech_prepare_ab import free_gpu, other_speaker
+from testkit.speech_checks.prepare_ab import free_gpu, other_speaker
 from verify_voice_receipts import listen
 from voice_output import MIC_ACTIVITY_MIN_AVAILABLE, MossSpeech
 

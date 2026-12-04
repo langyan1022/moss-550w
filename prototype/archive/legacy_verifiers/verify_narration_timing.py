@@ -7,7 +7,7 @@ import os
 from playwright.async_api import async_playwright
 
 from browser_lab import BrowserServer, ROOT, confirm_muted_edge, open_browser
-from verify_speech_continuity import MEASURE
+from testkit.speech_checks.continuity import MEASURE
 
 
 FIRST = "不客气。"

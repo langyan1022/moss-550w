@@ -23,9 +23,10 @@ from core import Moss
 from device_status import GIB, memory_sample
 from local_media.library import MediaLibrary
 from serve import application
+from testkit.domain_verifiers import SPEECH_SUITES, dispatch_domain_suite
 from verify_context_reply import free_port
-from verify_speech_chat_prepare import first_audible
-from verify_speech_prepare_ab import free_gpu
+from testkit.speech_checks.chat_prepare import first_audible
+from testkit.speech_checks.prepare_ab import free_gpu
 from voice_output import MossSpeech
 
 
@@ -812,7 +813,7 @@ async def run_parity_suite(out_dir: Path, tag: str):
 
 
 async def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(epilog=f"Other checks: --suite {{{', '.join(SPEECH_SUITES)}}}")
     parser.add_argument("--mode", choices=("cuda", "parity"), required=True)
     parser.add_argument("--tag", default="run")
     args = parser.parse_args()
@@ -828,4 +829,5 @@ async def main():
 
 
 if __name__ == "__main__":
+    dispatch_domain_suite(SPEECH_SUITES)
     asyncio.run(main())

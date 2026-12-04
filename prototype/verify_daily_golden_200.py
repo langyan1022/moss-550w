@@ -849,8 +849,8 @@ def main():
     print(f"  [{'F_multiturn':<14}] {f_pass}/{len(f_rows)}", flush=True)
 
     if args.tier == "full":
-        from verify_daily_golden_gh import build_cat_g, build_cat_h
-        from verify_daily_golden_ij import build_cat_i, build_cat_j
+        from testkit.cognition_checks.daily_golden_gh import build_cat_g, build_cat_h
+        from testkit.cognition_checks.daily_golden_ij import build_cat_i, build_cat_j
 
         expanded = [
             ("G_action_honesty_and_media", build_cat_g(), 45),

@@ -30,7 +30,7 @@ import tempfile
 import aiohttp
 from aiohttp import web
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -42,6 +42,7 @@ import online_music_routes  # noqa: E402
 import release_gate  # noqa: E402
 import serve as moss_serve  # noqa: E402
 from core import Moss  # noqa: E402
+from testkit.domain_verifiers import bilibili_suite_registered  # noqa: E402
 
 
 def _check(cond: bool, msg: str) -> None:
@@ -110,8 +111,8 @@ def test_arch_and_static_gates() -> None:
 
     rg_src = (ROOT / "release_gate.py").read_text(encoding="utf-8")
     _check(
-        "verify_v105_bili_multip_and_vision.py" in rg_src,
-        "release_gate.py Stage 2 missing verify_v105_bili_multip_and_vision.py",
+        bilibili_suite_registered("v105_bili_multip_and_vision", "testkit.bilibili_checks.multi_page", rg_src),
+        "release_gate.py Stage 2 missing the Bilibili multi-page and vision suite",
     )
     print("  [OK] arch_and_static_gates")
 

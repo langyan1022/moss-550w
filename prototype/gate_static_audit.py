@@ -17,6 +17,7 @@ import sys
 from time import perf_counter
 
 ROOT = Path(__file__).resolve().parent
+MAX_ACTIVE_VERIFIERS = 58
 FUI_PUBLIC = ROOT / "fui" / "public"
 FUI_LINT = Path(
     os.environ.get("MOSS_FUI_LINT")
@@ -802,9 +803,20 @@ def check_i18n_parity():
 audit_i18n = check_i18n_parity
 
 
+def audit_active_verifier_count(root: Path = ROOT) -> int:
+    count = sum(path.is_file() for path in root.glob("verify_*.py"))
+    if count > MAX_ACTIVE_VERIFIERS:
+        raise RuntimeError(f"Active verification scripts: {count} > {MAX_ACTIVE_VERIFIERS}")
+    return count
+
+
 def run_stage_static():
     print("\n=== STAGE 1: STATIC & CROSS-MODULE CONTRACT AUDIT ===")
     results = {}
+
+    count = audit_active_verifier_count()
+    results["active_verifiers"] = count
+    print(f"  [PASS] Active verification scripts ({count}/{MAX_ACTIVE_VERIFIERS})")
 
     py_files = collect_core_py_files()
     for pf in py_files:

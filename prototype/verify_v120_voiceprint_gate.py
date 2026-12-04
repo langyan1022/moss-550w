@@ -24,7 +24,7 @@ import numpy as np
 from aiohttp import DummyCookieJar
 from aiohttp.test_utils import TestClient, TestServer
 
-from gate_static_audit import FILE_LINE_LIMITS, LEAF_NO_BRAIN_MODULES
+from gate_static_audit import FILE_LINE_LIMITS, LEAF_NO_BRAIN_MODULES, MAX_ACTIVE_VERIFIERS
 from voiceprint_gate import STRICTNESS_THRESHOLDS, VoiceprintGate, _discover_model, extract_fbank80
 
 ROOT = Path(__file__).resolve().parent
@@ -65,7 +65,7 @@ def verify_arch_and_features():
             assert all(alias.name.partition(".")[0] != "brain" for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             assert (node.module or "").partition(".")[0] != "brain"
-    assert len(list(ROOT.glob("verify_*.py"))) <= 75
+    assert len(list(ROOT.glob("verify_*.py"))) <= MAX_ACTIVE_VERIFIERS
     release = ast.parse((ROOT / "release_gate.py").read_text(encoding="utf-8"))
     stage, = (node for node in release.body if isinstance(node, ast.FunctionDef) and node.name == "run_stage_unit")
     suite = Path(__file__).stem.removeprefix("verify_")

@@ -109,6 +109,7 @@ def test_intent_identification() -> None:
 
 def test_architecture_and_gate_wiring() -> None:
     import release_gate
+    from testkit.domain_verifiers import WEATHER_SUITES
 
     serve_lines = len((ROOT / "serve.py").read_text(encoding="utf-8").splitlines())
     assert serve_lines <= 850, f"serve.py exceeds 850 lines: {serve_lines}"
@@ -121,12 +122,13 @@ def test_architecture_and_gate_wiring() -> None:
     for required_script in (
         "verify_v81_arch_gates.py",
         "verify_mandarin_pronunciation.py",
-        "verify_weather_delegation_access.py",
+        '"verify_weather_delegation_lifecycle.py", "--suite", "access"',
         "verify_weather_delegation_lifecycle.py",
         "fui/scripts/verify-weather-view-races.cjs",
         "verify_v82a_delegation_and_arch.py",
     ):
         assert required_script in gate_src, f"Missing Stage 2 gate script: {required_script}"
+    assert WEATHER_SUITES["access"] == "testkit.weather_checks.delegation_access"
 
     # Verify chat_action_routes.py literal route registration matches release_gate regex
     route_src = (ROOT / "chat_action_routes.py").read_text(encoding="utf-8")
@@ -172,7 +174,7 @@ async def test_http_delegation_lifecycle_and_rbac() -> None:
         from core import Moss
         from serve import application
         from testkit import safe_free_port
-        from verify_weather_browser_location import sample_forecast
+        from testkit.weather_checks.browser_location import sample_forecast
         from weather_forecast import format_weather
 
         port = safe_free_port()

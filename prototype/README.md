@@ -60,7 +60,7 @@ uv sync --frozen --group browser --group media-test --python 3.11.15
 
 主桌面通过 `POST /api/message` 提交 `chat_id`、`background_weather: true` 和 32 位小写十六进制 `weather_request_id`。已委派的同一请求重投后仍对应 SQLite 中同一条话轮。用 `POST /api/cancel-weather` 提交该轮的 `chat_id` 和 `turn_id` 可独立取消。查询最多同时运行四个。页面断线期间结果仍可保存，服务进程退出时未完成的查询会在原轮标明中断。
 
-在当前目录运行 `verify_weather_delegation_browser.py`、`verify_weather_delegation_access.py` 和 `verify_weather_delegation_lifecycle.py` 可分别复验浏览器对话、登录权限和任务恢复。运行浏览器用例需 Edge 及项目的 browser 依赖组。
+在当前目录用 Python 运行 `verify_weather_delegation_lifecycle.py` 可复验天气任务恢复，加 `--suite access` 复验登录权限，加 `--suite location` 复验浏览器定位。定位用例默认使用离线天气样本，可追加 `--live` 复验 Open-Meteo 回包。
 
 主桌面的 OmniVoice 单句与连续播报共用离线发音词典，含 144,628 个有读音提示的词语和 32,570 个成语。遇到同词异读，优先匹配明确的上下文，例如“勤奋好学”读 hào，“简单好学”读 hǎo。聊天和字幕保留原句。用户发音词表可覆盖内置读音，录制好的问候语和状态播报沿用已有缓存。[词库来源](./voice/mandarin_dictionary.NOTICE.md) · [语境词表](./voice/mandarin_pronunciations.json) · [主桌面回归](./verify_mandarin_pronunciation.py)
 

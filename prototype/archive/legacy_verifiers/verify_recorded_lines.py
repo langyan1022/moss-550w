@@ -8,7 +8,7 @@ import aiohttp
 from playwright.async_api import async_playwright
 
 from browser_lab import BrowserServer, ROOT, confirm_muted_edge, open_browser
-from verify_speech_delivery import inspect_audio
+from testkit.speech_checks.delivery import inspect_audio
 from voice_output import MossSpeech, RECORDED_LINES
 
 

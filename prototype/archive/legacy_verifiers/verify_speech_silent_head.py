@@ -23,8 +23,8 @@ from local_media.library import MediaLibrary
 from model_catalog import SPECS
 from serve import application
 from verify_context_reply import free_port
-from verify_speech_chat_prepare import first_audible
-from verify_speech_long_reading import PROBE
+from testkit.speech_checks.chat_prepare import first_audible
+from testkit.speech_checks.long_reading import PROBE
 from verify_spoken_speech_prepare_ab import ACTIVITY_QUESTION, battery, volume
 from voice_output import MossSpeech
 

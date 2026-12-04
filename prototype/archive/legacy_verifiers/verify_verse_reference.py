@@ -10,7 +10,7 @@ import aiohttp
 import soundfile as sf
 
 from browser_lab import BrowserServer, ROOT
-from verify_verse_asr import compare, hear
+from testkit.speech_checks.verse_asr import compare, hear
 from verify_verse_voice import POEMS, acoustic, frontend_plans
 from voice import asr_engine
 from voice_output import SPEECH_RATES

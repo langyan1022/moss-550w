@@ -11,6 +11,8 @@ import aiohttp
 from aiohttp import web
 
 from assistant_brain import fetch_weather
+from brain.registry import WEATHER
+from brain.router import select_tools_for_turn
 from browser_lab import ROOT
 from core import Moss
 from local_media.library import MediaLibrary
@@ -110,6 +112,10 @@ async def run(live):
         assert await request["dispatch"]("get_weather", {"city": "北京", "period": "today"}) == "本轮没有要求查询天气。"
         return "这是隔离对话回复。"
 
+    def expose_weather_probe(*args, **kwargs):
+        schemas = select_tools_for_turn(*args, **kwargs)
+        return schemas if WEATHER in schemas else [*schemas, WEATHER]
+
     try:
         if not live:
             await verify_provider_coordinates()
@@ -164,6 +170,7 @@ async def run(live):
                     with ExitStack() as patches:
                         if not live:
                             patches.enter_context(patch("assistant_brain.fetch_weather", fixture))
+                        patches.enter_context(patch("brain.engine.select_tools_for_turn", side_effect=expose_weather_probe))
                         patches.enter_context(patch("assistant_brain.run_holo", check_no_leak))
                         for bad in (None, {"latitude": True, "longitude": 1}, {"latitude": 91, "longitude": 2},
                                     {"latitude": 1, "longitude": 2, "accuracy": 10}):

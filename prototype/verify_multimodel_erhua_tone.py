@@ -545,7 +545,7 @@ async def run_suite(models: list[str], run_audio: bool, tag: str) -> dict:
     if run_audio and audio_rows:
         print("\n=== 4. Local SenseVoice ASR Intelligibility Check ===", flush=True)
         from voice import asr_engine
-        from verify_verse_asr import hear
+        from testkit.speech_checks.verse_asr import hear
 
         try:
             audio_dir = folder / "audio"

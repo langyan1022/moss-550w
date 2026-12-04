@@ -13,7 +13,7 @@ from browser_lab import ROOT, confirm_muted_edge, open_browser
 from core import Moss
 from serve import application
 from verify_context_reply import free_port
-from verify_speech_continuity import MEASURE
+from testkit.speech_checks.continuity import MEASURE
 
 
 PASSAGES = (

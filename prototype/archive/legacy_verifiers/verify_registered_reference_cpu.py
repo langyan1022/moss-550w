@@ -13,9 +13,9 @@ from browser_lab import BrowserServer, ROOT
 from device_status import GIB, memory_sample
 from local_media.library import MediaLibrary
 from verify_context_reply import free_port
-from verify_omnivoice_optional_imports import render, watch
+from testkit.speech_checks.omnivoice_optional_imports import render, watch
 from verify_registered_reference import MIB, MODE, bundled_manifest, cache_manifest
-from verify_speech_prepare_ab import other_speaker
+from testkit.speech_checks.prepare_ab import other_speaker
 
 
 TEXT = "喝点水吧。"

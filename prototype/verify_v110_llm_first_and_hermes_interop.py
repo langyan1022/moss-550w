@@ -17,7 +17,7 @@ import yaml
 from brain.registry import TOOL_BY_NAME
 from brain.router import select_tools_for_turn
 from emotion_tags import EMOTION_CATALOG, analyze_turn_emotion
-from gate_static_audit import LEAF_NO_BRAIN_MODULES
+from gate_static_audit import LEAF_NO_BRAIN_MODULES, MAX_ACTIVE_VERIFIERS
 from hermes_interop import (
     AGENTSKILLS_FORMAT_VERSION,
     MEMORY_FILES,
@@ -81,7 +81,7 @@ def verify_architecture() -> None:
             assert all(item.name.partition(".")[0] != "brain" for item in node.names)
         elif isinstance(node, ast.ImportFrom):
             assert (node.module or "").partition(".")[0] != "brain"
-    assert len(list(ROOT.glob("verify_*.py"))) <= 75
+    assert len(list(ROOT.glob("verify_*.py"))) <= MAX_ACTIVE_VERIFIERS
     archive = ROOT / "archive" / "legacy_verifiers"
     assert archive.is_dir() and len(list(archive.glob("verify_*.py"))) >= 180
     print("  [OK] AST ceilings, leaf imports, and verifier archival")

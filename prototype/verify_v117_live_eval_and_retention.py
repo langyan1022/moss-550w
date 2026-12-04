@@ -19,7 +19,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from cognitive_utils import redact_secrets
 from cpu_tts_benchmark import benchmark_cpu_onnx_tts
-from gate_static_audit import FILE_LINE_LIMITS, LEAF_NO_BRAIN_MODULES, ROOT
+from gate_static_audit import FILE_LINE_LIMITS, LEAF_NO_BRAIN_MODULES, MAX_ACTIVE_VERIFIERS, ROOT
 from runs_retention import prune_runs_dir
 
 
@@ -198,7 +198,7 @@ def verify_architecture() -> None:
             elif isinstance(node, ast.ImportFrom):
                 assert (node.module or "").partition(".")[0] != "brain", module
 
-    assert len(list(ROOT.glob("verify_*.py"))) <= 75
+    assert len(list(ROOT.glob("verify_*.py"))) <= MAX_ACTIVE_VERIFIERS
     gate = ast.parse((ROOT / "release_gate.py").read_text(encoding="utf-8"))
     stage, = (node for node in gate.body if isinstance(node, ast.FunctionDef) and node.name == "run_stage_unit")
     suite = Path(__file__).stem.removeprefix("verify_")

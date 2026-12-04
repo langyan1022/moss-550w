@@ -8,7 +8,7 @@ from playwright.async_api import async_playwright
 
 from browser_lab import BrowserServer, ROOT, confirm_muted_edge, open_browser
 from verify_context_reply import free_port
-from verify_speech_prepare_ab import free_gpu, other_speaker
+from testkit.speech_checks.prepare_ab import free_gpu, other_speaker
 
 
 TEXT = (ROOT / "voice/long-reading-sample.txt").read_text(encoding="utf-8").strip()

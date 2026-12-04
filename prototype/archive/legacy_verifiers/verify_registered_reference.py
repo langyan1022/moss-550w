@@ -15,8 +15,8 @@ from browser_lab import BrowserServer, ROOT
 from device_status import GIB, memory_sample
 from local_media.library import MediaLibrary
 from verify_context_reply import free_port
-from verify_omnivoice_optional_imports import render, watch
-from verify_speech_prepare_ab import free_gpu, other_speaker
+from testkit.speech_checks.omnivoice_optional_imports import render, watch
+from testkit.speech_checks.prepare_ab import free_gpu, other_speaker
 
 
 MODE = "MOSS_OMNIVOICE_REGISTERED_REFERENCE"

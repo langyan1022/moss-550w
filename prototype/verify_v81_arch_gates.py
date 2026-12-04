@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import release_gate  # noqa: E402
+from gate_static_audit import MAX_ACTIVE_VERIFIERS, audit_active_verifier_count  # noqa: E402
 
 
 def _write(base: Path, rel: str, text: str) -> Path:
@@ -226,8 +227,24 @@ def test_live_repo_baseline_rules() -> None:
     assert contract_res["bad_calls"] == 0 and contract_res["missing_ids"] == 0 and contract_res["missing_routes"] == 0
 
 
+def test_active_verifier_limit() -> None:
+    with tempfile.TemporaryDirectory(prefix="v81-verify-limit-") as td:
+        root = Path(td)
+        for number in range(MAX_ACTIVE_VERIFIERS):
+            _write(root, f"verify_{number}.py", "")
+        _write(root, "testkit/domain/verify_support.py", "")
+        assert audit_active_verifier_count(root) == MAX_ACTIVE_VERIFIERS
+        _write(root, "verify_extra.py", "")
+        _expect_failure(
+            lambda: audit_active_verifier_count(root),
+            f"{MAX_ACTIVE_VERIFIERS + 1} > {MAX_ACTIVE_VERIFIERS}",
+            "active verifier ceiling",
+        )
+
+
 def main() -> None:
     test_python_architecture_rules()
+    test_active_verifier_limit()
     test_js_esm_hygiene_rules()
     test_mobile_subdir_dom_scope()
     test_live_repo_baseline_rules()

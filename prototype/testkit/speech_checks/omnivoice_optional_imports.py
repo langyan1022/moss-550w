@@ -15,7 +15,7 @@ import psutil
 
 from browser_lab import BrowserServer, ROOT
 from verify_context_reply import free_port
-from verify_speech_prepare_ab import free_gpu, other_speaker
+from testkit.speech_checks.prepare_ab import free_gpu, other_speaker
 
 
 MODE_ENV = "MOSS_OMNIVOICE_MINIMAL_IMPORTS"

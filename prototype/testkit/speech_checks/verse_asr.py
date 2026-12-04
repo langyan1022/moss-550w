@@ -9,7 +9,7 @@ import wave
 
 import numpy as np
 
-from verify_speech_delivery import inspect_audio
+from testkit.speech_checks.delivery import inspect_audio
 from voice import asr_engine
 
 

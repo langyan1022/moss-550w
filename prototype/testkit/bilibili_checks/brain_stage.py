@@ -34,11 +34,12 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gate_static_audit  # noqa: E402
+from testkit.domain_verifiers import bilibili_suite_registered  # noqa: E402
 import runtime_log  # noqa: E402
 from brain.handler_core import _h_list_capabilities  # noqa: E402
 from brain.handlers import BrainTurnContext, TOOL_HANDLERS, _h_play_bilibili_video  # noqa: E402
@@ -89,8 +90,8 @@ def test_static_and_arch_gates() -> None:
 
     rg_src = (ROOT / "release_gate.py").read_text(encoding="utf-8")
     _check(
-        "verify_v106_brain_bili_and_holo_stage.py" in rg_src,
-        "release_gate.py Stage 2 missing verify_v106_brain_bili_and_holo_stage.py",
+        bilibili_suite_registered("v106_brain_bili_and_holo_stage", "testkit.bilibili_checks.brain_stage", rg_src),
+        "release_gate.py Stage 2 missing the Brain Bilibili and Holo stage suite",
     )
     print("  [OK] static_and_arch_gates")
 

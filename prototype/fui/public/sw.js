@@ -1,5 +1,5 @@
 const MOSS_CACHE_PREFIX = 'moss-fui-';
-const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.1-shell-v1`;
+const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.1.5-shell-v1`;
 const PRECACHE_URLS = [
   '/mobile',
   '/vendor/fui.css',
@@ -19,6 +19,7 @@ const PRECACHE_URLS = [
   '/js/hud/utils.js',
   '/js/hud/media-embed-deck.js',
   '/js/mobile/auth-session.js',
+  '/js/mobile/event-stream.js',
   '/js/mobile/voice-bridge.js',
   '/js/mobile/tactical-ui.js',
   '/js/mobile/media-bar.js',

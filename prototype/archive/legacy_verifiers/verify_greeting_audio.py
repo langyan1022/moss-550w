@@ -20,9 +20,9 @@ from browser_lab import BrowserServer, ROOT, confirm_muted_edge, open_browser
 from local_media.library import MediaLibrary
 from model_catalog import SPECS
 from verify_context_reply import free_port
-from verify_speech_delivery import inspect_audio
-from verify_speech_long_reading import PROBE
-from verify_speech_prepare_ab import free_gpu, other_speaker
+from testkit.speech_checks.delivery import inspect_audio
+from testkit.speech_checks.long_reading import PROBE
+from testkit.speech_checks.prepare_ab import free_gpu, other_speaker
 from voice_output import RECORDED_LINES
 
 

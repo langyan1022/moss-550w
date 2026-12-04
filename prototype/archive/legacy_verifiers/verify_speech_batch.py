@@ -11,7 +11,7 @@ import aiohttp
 import psutil
 
 from browser_lab import BrowserServer, ROOT
-from verify_speech_delivery import inspect_audio
+from testkit.speech_checks.delivery import inspect_audio
 
 
 SAMPLES = {"reply": ["清晨的山风很凉。", "远处传来了海浪的声音。"],
@@ -20,7 +20,7 @@ SAMPLES["verse-warm"] = SAMPLES["verse"]
 
 
 def recognize(directory):
-    from verify_verse_asr import compare, hear
+    from testkit.speech_checks.verse_asr import compare, hear
     from voice import asr_engine
     results = []
     report = json.loads((directory / "result.json").read_text(encoding="utf-8"))

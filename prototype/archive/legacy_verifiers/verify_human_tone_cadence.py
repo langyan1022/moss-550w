@@ -415,7 +415,7 @@ async def run_live_suite(run_audio: bool, tag: str) -> dict:
     if run_audio and report["audio_cases"]:
         print("[asr] Running local SenseVoice ASR intelligibility check...", flush=True)
         from voice import asr_engine
-        from verify_verse_asr import hear
+        from testkit.speech_checks.verse_asr import hear
 
         try:
             for arow in report["audio_cases"]:

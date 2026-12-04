@@ -23,7 +23,7 @@ from serve import application
 from verify_context_reply import free_port
 from verify_local_overview import check_live_values, independent_readings
 from verify_local_overview_progressive import wait_turn
-from verify_weather_browser_location import sample_forecast
+from testkit.weather_checks.browser_location import sample_forecast
 from weather_forecast import format_weather
 
 

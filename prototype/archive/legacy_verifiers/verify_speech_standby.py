@@ -18,7 +18,7 @@ from core import Moss
 from serve import application
 from verify_context_reply import free_port
 from verify_speech_prepare import gpu_processes
-from verify_speech_prepare_ab import free_gpu, other_speaker
+from testkit.speech_checks.prepare_ab import free_gpu, other_speaker
 from voice_output import GIB, MossSpeech
 
 

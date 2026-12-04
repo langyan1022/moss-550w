@@ -35,6 +35,8 @@ import sys
 import tempfile
 from time import perf_counter
 
+from testkit.domain_verifiers import BILIBILI_SUITES
+
 from gate_static_audit import (
     FILE_LINE_LIMITS,
     FUI_LINT,
@@ -315,7 +317,10 @@ def run_stage_unit():
     results["mandarin_pronunciation"] = run_cmd([sys.executable, "verify_mandarin_pronunciation.py"], label="verify_mandarin_pronunciation.py")
     print(f"  [PASS] verify_mandarin_pronunciation ({results['mandarin_pronunciation']['seconds']}s, {results['mandarin_pronunciation']['tail']})")
 
-    results["weather_delegation_access"] = run_cmd([sys.executable, "verify_weather_delegation_access.py"], label="verify_weather_delegation_access.py")
+    results["weather_delegation_access"] = run_cmd(
+        [sys.executable, "verify_weather_delegation_lifecycle.py", "--suite", "access"],
+        label="verify_weather_delegation_access.py",
+    )
     print(f"  [PASS] verify_weather_delegation_access ({results['weather_delegation_access']['seconds']}s)")
 
     with tempfile.TemporaryDirectory(prefix="moss-gate-weather-life-") as wl_tmp:
@@ -391,14 +396,9 @@ def run_stage_unit():
     results["v103_bilibili_video"] = run_cmd([sys.executable, "verify_v103_bilibili_video.py"], label="verify_v103_bilibili_video.py")
     print(f"  [PASS] verify_v103_bilibili_video ({results['v103_bilibili_video']['seconds']}s, {results['v103_bilibili_video']['tail']})")
 
-    results["v104_subtraction_and_mobile_bili"] = run_cmd([sys.executable, "verify_v104_subtraction_and_mobile_bili.py"], label="verify_v104_subtraction_and_mobile_bili.py")
-    print(f"  [PASS] verify_v104_subtraction_and_mobile_bili ({results['v104_subtraction_and_mobile_bili']['seconds']}s, {results['v104_subtraction_and_mobile_bili']['tail']})")
-
-    results["v105_bili_multip_and_vision"] = run_cmd([sys.executable, "verify_v105_bili_multip_and_vision.py"], label="verify_v105_bili_multip_and_vision.py")
-    print(f"  [PASS] verify_v105_bili_multip_and_vision ({results['v105_bili_multip_and_vision']['seconds']}s, {results['v105_bili_multip_and_vision']['tail']})")
-
-    results["v106_brain_bili_and_holo_stage"] = run_cmd([sys.executable, "verify_v106_brain_bili_and_holo_stage.py"], label="verify_v106_brain_bili_and_holo_stage.py")
-    print(f"  [PASS] verify_v106_brain_bili_and_holo_stage ({results['v106_brain_bili_and_holo_stage']['seconds']}s, {results['v106_brain_bili_and_holo_stage']['tail']})")
+    for suite in BILIBILI_SUITES:
+        results[suite] = run_cmd([sys.executable, "verify_v103_bilibili_video.py", "--suite", suite], label=suite)
+        print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
 
     results["v1020_action_verifier"] = run_cmd([sys.executable, "verify_v1020_action_verifier.py"], label="verify_v1020_action_verifier.py")
     print(f"  [PASS] verify_v1020_action_verifier ({results['v1020_action_verifier']['seconds']}s, {results['v1020_action_verifier']['tail']})")

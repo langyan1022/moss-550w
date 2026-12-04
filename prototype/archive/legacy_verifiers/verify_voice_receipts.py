@@ -22,7 +22,7 @@ from local_media.library import MediaLibrary
 from model_catalog import SPECS
 from serve import application
 from verify_context_reply import free_port
-from verify_speech_delivery import inspect_audio
+from testkit.speech_checks.delivery import inspect_audio
 from voice_output import MossSpeech
 
 

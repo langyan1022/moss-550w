@@ -44,12 +44,13 @@ def _check(cond: bool, msg: str) -> None:
 async def _wait_turn_done(moss: Moss, turn_id: str, timeout: float = 5.0) -> dict:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
-    while loop.time() < deadline:
+    while True:
         row = moss._get(turn_id)
         if row.get("status") not in ("thinking", "delegated", "saving"):
             return row
+        if loop.time() >= deadline:
+            raise TimeoutError(f"Turn {turn_id} did not finish within {timeout}s")
         await asyncio.sleep(0.03)
-    raise TimeoutError(f"Turn {turn_id} did not finish within {timeout}s")
 
 
 async def test_soul_audit_and_isolation(moss: Moss) -> None:

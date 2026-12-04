@@ -43,7 +43,7 @@ from rsi_engine import RSIEngine, detect_positive_signal
 from sag_knowledge import SAGKnowledgeBase
 from sleep_consolidator import SleepConsolidator
 from soul_memory import SoulEngine
-from verify_brain_cognition_v1024 import run_group13_v1020_v1023_cognition
+from testkit.cognition_checks.brain_cognition_v1024 import run_group13_v1020_v1023_cognition
 
 
 class _Tok:

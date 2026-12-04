@@ -6,6 +6,7 @@ Extracted from ``brain_iot_routes.py`` in v9.2 to keep route modules cohesive an
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ import tempfile
 
 from aiohttp import web
 
+from brain_overview import build_brain_overview
+from brain_proactive_routes import install_brain_proactive_routes
 from brain_sag_source_routes import install_brain_sag_source_routes
 from cognitive_utils import is_sensitive_fs_path
 from mission_presets import apply_mission_preset, get_mission_presets_snapshot
@@ -159,74 +162,13 @@ def install_brain_cognition_routes(
         except (ValueError, TypeError) as exc:
             return _err(str(exc), 400)
 
-    def _brain_overview_payload(*, is_admin: bool = True, owner_code: str = "MOSS"):
-        norm_own = moss.normalize_owner(owner_code)
-        diag = moss.self_diagnostics(owner_code=norm_own)
-        recent_traces = moss.recent_turn_traces(owner_code=norm_own, limit=16)
-        soul_audit = moss.soul.audit_snapshot(owner_code=norm_own)
-        if not is_admin:
-            iot_snap = moss.iot.status_snapshot()
-            return {
-                "rsi": {"active_count": 0, "retired_count": 0, "episode_count": 0, "dpo_export_count": 0, "lessons": []},
-                "sag": {"event_count": 0, "entity_count": 0, "edge_count": 0},
-                "soul": {"beliefs": 0, "profile": 0}, "soul_audit": soul_audit, "recent_traces": recent_traces,
-                "pulse": {"enabled": False, "alerts": []}, "world_model": None,
-                "jobs": [], "watchers": [], "skills": [], "routines": [],
-                "music_prefs": {"liked": 0, "disliked": 0},
-                "iot": {"ha_enabled": bool((iot_snap.get("config") or {}).get("ha_enabled")), "restricted": True},
-                "self_diagnostics": diag, "mobile_url": "", "lan_urls": [],
-            }
-        turns_counted = prompt_tokens = completion_tokens = total_tokens = reply_ms_cnt = 0
-        reply_ms_sum = 0.0
-        try:
-            rows = moss.db.execute(
-                "SELECT t.doc FROM turns t LEFT JOIN chats c ON c.id = t.chat_id "
-                "WHERE COALESCE(c.owner_code, 'MOSS')=? ORDER BY t.rowid DESC LIMIT 40",
-                (norm_own,),
-            ).fetchall()
-            for (raw_doc,) in rows:
-                doc = json.loads(raw_doc)
-                tu = doc.get("token_usage")
-                if isinstance(tu, dict):
-                    turns_counted += 1
-                    prompt_tokens += int(tu.get("prompt") or 0)
-                    completion_tokens += int(tu.get("completion") or 0)
-                    total_tokens += int(tu.get("total") or 0)
-                rm = doc.get("reply_ms")
-                if isinstance(rm, (int, float)) and rm > 0:
-                    reply_ms_sum += float(rm)
-                    reply_ms_cnt += 1
-        except Exception:
-            pass
-        soul_snap = moss.soul.snapshot(owner_code=norm_own)
-        mobile_url = (
-            f"https://{lan_host_list[0]}:{tls_port}/mobile" if (lan_host_list and tls_port)
-            else f"http://{lan_host_list[0]}:{port}/mobile" if lan_host_list
-            else f"http://127.0.0.1:{port}/mobile"
-        )
-        lan_urls = ([f"https://{h}:{tls_port}/" for h in lan_host_list] if tls_port else []) + [
-            f"http://{h}:{port}/" for h in lan_host_list
-        ]
-        return {
-            "rsi": moss.rsi.status_snapshot(), "sag": moss.sag.status_snapshot(),
-            "soul": soul_snap["stats"], "soul_audit": soul_snap["audit"], "recent_traces": recent_traces,
-            "pulse": moss.pulse.status_snapshot(owner_code=norm_own),
-            "world_model": moss.consolidator.latest_snapshot(),
-            "jobs": moss.jobs.list_jobs(), "watchers": moss.jobs.list_watchers(),
-            "skills": moss.jobs.list_skills(), "routines": moss.routines.list_tasks(),
-            "music_prefs": moss.music_prefs.snapshot(), "iot": moss.iot.status_snapshot(),
-            "provider_health": moss.provider_health.snapshot(),
-            "telemetry_totals": {
-                "turns_counted": turns_counted, "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens, "total_tokens": total_tokens,
-                "avg_reply_ms": round(reply_ms_sum / reply_ms_cnt) if reply_ms_cnt else 0,
-            },
-            "self_diagnostics": diag, "mobile_url": mobile_url, "lan_urls": lan_urls,
-        }
+    overview_payload = partial(
+        build_brain_overview, moss, lan_host_list=lan_host_list, port=port, tls_port=tls_port,
+    )
 
     async def brain_overview(request):
         ident = request.get("moss_identity") or {}
-        return _json(_brain_overview_payload(is_admin=ident.get("role", "CS") == "CS", owner_code=ident.get("code") or moss.DEFAULT_OWNER))
+        return _json(overview_payload(is_admin=ident.get("role", "CS") == "CS", owner_code=ident.get("code") or moss.DEFAULT_OWNER))
 
     async def system_readiness(request):
         ident = request.get("moss_identity") or {}
@@ -278,7 +220,7 @@ def install_brain_cognition_routes(
     async def brain_consolidate(request):
         options = await _read_optional_dict(request, silent=True)
         result = await moss.consolidator.run_consolidation_async(trigger="api", enable_llm=options.get("llm_distill") is True)
-        return _json({"consolidation": result, "overview": _brain_overview_payload()})
+        return _json({"consolidation": result, "overview": overview_payload()})
 
     async def soul_snapshot(request):
         return _json(moss.soul.snapshot())
@@ -330,121 +272,12 @@ def install_brain_cognition_routes(
 
     async def soul_distill_now(request):
         result = await moss.consolidator.run_consolidation_async(trigger="soul_ui")
-        return _json({"consolidation": result, "soul": moss.soul.snapshot(), "overview": _brain_overview_payload()})
+        return _json({"consolidation": result, "soul": moss.soul.snapshot(), "overview": overview_payload()})
 
     async def soul_export_md(request):
         bundle = moss.soul.export_markdown_bundle()
         combined = "\n\n---\n\n".join(bundle[name] for name in ("SOUL.md", "BELIEFS.md", "USER.md", "MEMORY.md"))
         return _json({"files": bundle, "combined_markdown": combined})
-
-    async def proactive_config(request):
-        owner = _owner(request)
-        try:
-            body = await request.json()
-            if not isinstance(body, dict):
-                raise ValueError("需要配置对象")
-            return _json({"config": moss.pulse.update_config(body), "pulse": moss.pulse.status_snapshot(owner_code=owner)})
-        except (ValueError, TypeError) as exc:
-            return _err(str(exc), 400)
-
-    async def proactive_digest_flush(request):
-        owner = _owner(request)
-        try:
-            body = await _read_optional_dict(request)
-        except (ValueError, UnicodeDecodeError) as exc:
-            return _err(str(exc), 400)
-        res = moss.pulse.flush_quiet_digest(owner_code=owner, deliver=bool(body.get("deliver", True)))
-        return _json({"flushed_count": res["flushed_count"], "alert": res["alert"], "pulse": moss.pulse.status_snapshot(owner_code=owner)})
-
-    async def proactive_bandit_reset(request):
-        owner = _owner(request)
-        try:
-            body = await _read_optional_dict(request)
-        except (ValueError, UnicodeDecodeError) as exc:
-            return _err(str(exc), 400)
-        raw_kind = body.get("kind")
-        kind = str(raw_kind).strip() if isinstance(raw_kind, str) and raw_kind.strip() else None
-        return _json({"reset_count": moss.pulse.reset_bandit(kind=kind), "kind": kind, "pulse": moss.pulse.status_snapshot(owner_code=owner)})
-
-    async def proactive_briefing(request):
-        sample = await device_status.read() if device_status is not None else {}
-        wm_snap = moss.consolidator.latest_snapshot()
-        return _json(moss.pulse.generate_briefing(
-            device_sample=sample, timers_count=len(moss.timers.snapshot()),
-            notes_count=len((moss.notes.page("", archived=False, before=0, limit=50)).get("items") or []),
-            rsi_active=moss.rsi.status_snapshot()["active_count"], sag_events=moss.sag.status_snapshot()["event_count"],
-            world_model=(wm_snap or {}).get("world_model"),
-        ))
-
-    async def proactive_dismiss(request):
-        aid = int(request.match_info["alert_id"])
-        owner = _owner(request)
-        accepted = bool((await _read_optional_dict(request, silent=True)).get("accepted"))
-        ok = moss.pulse.dismiss_alert(aid, owner_code=owner, accepted=accepted)
-        return _json({"dismissed": ok, "accepted": accepted, "pulse": moss.pulse.status_snapshot(owner_code=owner)})
-
-    async def push_vapid_key(request):
-        owner = _owner(request)
-        return _json({"enabled": True, "publicKey": moss.webpush.public_key, "subscriptions": moss.webpush.subscription_count(owner_code=owner), "owner_code": owner})
-
-    async def push_subscribe(request):
-        owner = _owner(request)
-        try:
-            body = await read_dict(request)
-            sub = body.get("subscription") if isinstance(body.get("subscription"), dict) else body
-            return _json(moss.webpush.subscribe(sub, owner_code=owner, user_agent=request.headers.get("User-Agent", "")))
-        except ValueError as exc:
-            return _err(str(exc), 400)
-
-    async def push_unsubscribe(request):
-        owner = _owner(request)
-        try:
-            body = await read_dict(request)
-            ok = moss.webpush.unsubscribe(str(body.get("endpoint") or ""), owner_code=owner)
-            return _json({"unsubscribed": ok, "count": moss.webpush.subscription_count(owner_code=owner)})
-        except ValueError as exc:
-            return _err(str(exc), 400)
-
-    async def push_test(request):
-        owner = _owner(request)
-        body = await _read_optional_dict(request, silent=True)
-        payload = {
-            "title": str(body.get("title") or "MOSS 550W 系统测试推送")[:80],
-            "body": str(body.get("body") or "后台 Web Push 通道已就绪，熄屏或切离页面时同样可接收提醒。")[:240],
-            "kind": "test_push", "level": "info", "url": "/mobile",
-        }
-        return _json(await moss.webpush.send_async(payload, owner_code=owner))
-
-    async def push_feedback(request):
-        try:
-            body = await read_dict(request)
-        except ValueError as exc:
-            return _err(str(exc), 400)
-        try:
-            aid = int(body.get("alert_id") or 0)
-        except (TypeError, ValueError):
-            aid = 0
-        if aid <= 0:
-            return _err("需要有效的 alert_id", 400)
-        owner = moss.normalize_owner(str(body.get("owner_code") or moss.DEFAULT_OWNER))
-        token = str(body.get("token") or "").strip()
-        ident = request.get("moss_identity")
-        auth_check = request.app.get("moss_auth_check")
-        if not ident and auth_check:
-            ok_auth, resolved_ident = auth_check(request)
-            if ok_auth and isinstance(resolved_ident, dict):
-                ident = resolved_ident
-        if token:
-            if not moss.webpush.verify_action_token(token, aid, owner_code=owner):
-                return _err("推送反馈签名无效", 403)
-        elif auth_check:
-            ident_owner = moss.normalize_owner(ident.get("code")) if (ident and ident.get("code")) else ""
-            if not ident or (ident.get("role") != "CS" and ident_owner != owner):
-                return _err("缺少推送反馈签名或匹配操作员会话", 403)
-        accepted = bool(body.get("accepted"))
-        ok = moss.pulse.dismiss_alert(aid, owner_code=owner, accepted=accepted)
-        moss.notify_owner(owner) if hasattr(moss, "notify_owner") else moss._notify(owner)
-        return _json({"dismissed": ok, "accepted": accepted})
 
     async def vision_to_sag(request):
         from window_image import answer_image, prepare_window_image as _default_prepare_img
@@ -490,10 +323,10 @@ def install_brain_cognition_routes(
         web.post("/api/soul/profile", soul_profile_upsert), web.delete(r"/api/soul/profile/{key:.+}", soul_profile_delete),
         web.post("/api/soul/beliefs", soul_belief_upsert), web.delete(r"/api/soul/beliefs/{belief_id:[0-9]{1,9}}", soul_belief_delete),
         web.post("/api/soul/distill", soul_distill_now), web.get("/api/soul/export", soul_export_md),
-        web.post("/api/proactive/config", proactive_config), web.post("/api/proactive/digest/flush", proactive_digest_flush),
-        web.post("/api/proactive/bandit/reset", proactive_bandit_reset), web.post("/api/proactive/briefing", proactive_briefing),
-        web.post(r"/api/proactive/alerts/{alert_id:[0-9]{1,9}}/dismiss", proactive_dismiss), web.get("/api/push/vapid-key", push_vapid_key),
-        web.post("/api/push/subscribe", push_subscribe), web.post("/api/push/unsubscribe", push_unsubscribe),
-        web.post("/api/push/test", push_test), web.post("/api/push/feedback", push_feedback), web.post("/api/context/vision-to-sag", vision_to_sag),
+        web.post("/api/context/vision-to-sag", vision_to_sag),
     ])
+    install_brain_proactive_routes(
+        app, moss, device_status=device_status, json_resp=_json, err_resp=_err,
+        owner_for=_owner, read_dict=read_dict, read_optional_dict=_read_optional_dict,
+    )
     install_brain_sag_source_routes(app, moss, json_resp=_json, err_resp=_err, read_dict=read_dict, read_optional_dict=_read_optional_dict)

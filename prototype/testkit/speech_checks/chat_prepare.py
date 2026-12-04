@@ -23,9 +23,9 @@ from device_status import GIB, memory_sample
 from local_media.library import MediaLibrary
 from verify_context_reply import free_port
 from verify_memory import send
-from verify_omnivoice_optional_imports import watch
-from verify_speech_long_reading import PROBE
-from verify_speech_prepare_ab import free_gpu, other_speaker
+from testkit.speech_checks.omnivoice_optional_imports import watch
+from testkit.speech_checks.long_reading import PROBE
+from testkit.speech_checks.prepare_ab import free_gpu, other_speaker
 
 
 CACHE = ROOT / "runs/verse-reference-20261120-221137-572766/data/voice-prompts"
