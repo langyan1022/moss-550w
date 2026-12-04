@@ -18,6 +18,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
   let orbitYaw = 0.28, orbitPitch = 0.26, yawSpeed = 0, pitchSpeed = 0, lastOrbitAt = 0, lastInputAt = 0;
   let dragging = null, hoverTarget = null, hitTargets = [], memoryFragments = [], lastCanvasDrawAt = 0;
   let simMs = 0, lastSimAt = 0, currentSpeed = 0.58;
+  let resizeObs = null;
   const isReduced = () => Boolean(reducedQuery?.matches);
   const isDocHidden = () => Boolean(doc?.hidden);
   const isCoveredByFs = () => {
@@ -98,19 +99,26 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     if (nowMs - lastInputAt > 2200) orbitYaw += (0.24 + Math.sin(nowMs / 1000 * 0.42) * 0.34 - orbitYaw) * (1 - Math.exp(-dt * 1.4));
   }
   function renderCanvas(state, nowMs) {
+    lastCanvasDrawAt = nowMs;
+    const rect = canvasEl?.getBoundingClientRect?.();
+    if (rect && (rect.width < 2 || rect.height < 2)) {
+      hitTargets = [];
+      return false;
+    }
     const ctx = canvasEl?.getContext?.('2d');
-    if (!ctx || !state) return;
+    if (!ctx || !state) return false;
     if (lastSimAt && nowMs - lastSimAt > 500) lastSimAt = lastOrbitAt = nowMs;
     const dtMs = lastSimAt ? Math.max(0, Math.min(100, nowMs - lastSimAt)) : 0;
     lastSimAt = nowMs;
     currentSpeed += ((state.isAmbient ? 0.58 : 1.65) - currentSpeed) * (1 - Math.exp(-dtMs / 420));
-    simMs += dtMs * currentSpeed; lastCanvasDrawAt = nowMs;
+    simMs += dtMs * currentSpeed;
     advanceOrbit(nowMs);
     drawQuantumPulseMatrix(ctx, canvasEl, state, simMs, {
       dpr: Math.min(win?.devicePixelRatio || 1, 1.5), reduced: isReduced(), frozen,
       yaw: orbitYaw, pitch: orbitPitch, hoveredId: hoverTarget?.id || null, memoryFragments,
       onHitTargets: (targets) => { hitTargets = targets; },
     });
+    return true;
   }
 
   function syncLayerThink(on) { const l = layerEl || containerEl?.parentElement; if (l?.dataset) { if (on) l.dataset.thinkActive = 'true'; else delete l.dataset.thinkActive; } }
@@ -142,7 +150,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     showMatrixIfNeeded(state); syncDomReadouts(state, nowWall);
     const now = perfNow();
     if (now - lastCanvasDrawAt >= (state.isAmbient ? 42 : 33)) {
-      try { renderCanvas(state, now); } catch { /* recover next frame */ }
+      try { if (!renderCanvas(state, now) && resizeObs) return; } catch { /* recover next frame */ }
     }
     if (!isReduced() && win?.requestAnimationFrame) rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/fullscreen/frozen/reduced-motion
   }
@@ -157,7 +165,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     }
     showMatrixIfNeeded(state); syncDomReadouts(state, nowWall, forceDom);
     if (!isDocHidden() && !isCoveredByFs()) {
-      try { renderCanvas(state, perfNow()); } catch { /* recover next frame */ }
+      try { if (!renderCanvas(state, perfNow()) && resizeObs) { stopRaf(); return; } } catch { /* recover next frame */ }
     }
     if (frozen || isDocHidden() || isCoveredByFs() || isReduced()) { stopRaf(); return; }
     if (!rafId && win?.requestAnimationFrame) rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/frozen/reduced-motion
@@ -234,7 +242,6 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
   const pointerHandlers = [['pointerdown', onCanvasDown], ['pointermove', onCanvasMove], ['pointerup', onCanvasUp],
     ['pointercancel', onCanvasUp], ['pointerleave', onCanvasLeave], ['dblclick', onCanvasDblClick]];
   pointerHandlers.forEach(([name, fn]) => canvasEl?.addEventListener?.(name, fn));
-  let resizeObs = null;
   if (win?.ResizeObserver && canvasEl) {
     resizeObs = new win.ResizeObserver(onResize); resizeObs.observe(canvasEl);
   }

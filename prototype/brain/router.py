@@ -8,7 +8,6 @@ from brain.prompts import is_emotion_vent, is_farewell
 from brain.registry import ALL_TOOL_SPECS, CLOUD_CORE_TOOLS, DISCOVER_TOOLS, TOOL_BY_NAME
 from brain.tool_discovery import has_discovery_alias, search_tool_specs
 from brain.weather_flow import WEATHER_TOPIC
-from brain.working_state import build_working_state, resolve_working_keepalive
 from media_chat import NEGATION
 from rsi_engine import detect_correction_signal
 from sag_embedding import QUOTED_RE
@@ -209,11 +208,6 @@ def select_tools_for_turn(
     if (plain_prose and not (required or compound_request or keepalive_tool_names)
             and (farewell or (vent and not _protocol_tools(text) and not has_discovery_alias(text)))):
         return []
-    if not keepalive_tool_names and earlier:
-        state = build_working_state(
-            None, {}, recent_turns=[earlier], is_host_owner=is_host_owner, ignore_memory=ignore_memory,
-        )
-        _, keepalive_tool_names = resolve_working_keepalive(text, state, is_farewell=farewell)
     conceptual = bool(_CONCEPTUAL_COMPARISON.search(text))
     video_continuation = "play_bilibili_video" in keepalive_tool_names
     explicit_audio = not video_continuation and (
@@ -243,6 +237,7 @@ def select_tools_for_turn(
             continue
         retrieved = search_tool_specs(
             clause, is_host_owner=is_host_owner, ignore_memory=ignore_memory,
+            allowed_tools=allowed_tools,
             exclude_names=exclude, no_weather_lookup=no_weather, limit=2 if local else 1, relative_score=0.84,
         )
         if retrieved:

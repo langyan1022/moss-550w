@@ -448,6 +448,10 @@ async def _h_run_custom_skill(ctx: BrainTurnContext, args: dict) -> ToolResult:
         for tname in (matched.get("required_tools") or ()):
             if tname not in _SAFE_SKILL_UNLOCK_ALLOWLIST:
                 continue
+            if ctx.allowed_tools is not None and tname not in ctx.allowed_tools:
+                continue
+            if ctx.no_weather_lookup and tname == "get_weather":
+                continue
             if ctx.ignore_memory and tname in _PRIVATE_SKILL_TOOLS:
                 continue
             spec = TOOL_BY_NAME.get(tname)
@@ -455,5 +459,7 @@ async def _h_run_custom_skill(ctx: BrainTurnContext, args: dict) -> ToolResult:
                 schemas.append(spec.schema)
         if schemas:
             unlocked_names = unlock_fn(schemas)
+            ctx.available_tools.update(unlocked_names)
+            ctx.unlocked_tools.update(unlocked_names)
     unlock_note = f"（已为本轮安全解锁工具：{', '.join(unlocked_names)}）" if unlocked_names else ""
     return ToolResult.success(f"已调出专属技能「{matched['name']}」{unlock_note}，请立即在本轮按下列指令依次调用工具完成并向用户汇报结果：\n{matched['prompt']}", target=str(matched["id"]))

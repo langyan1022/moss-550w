@@ -67,7 +67,7 @@ def install_console_routes(
 
     async def health(request):
         return web.json_response({
-            "app": "moss-local-chat", "pid": os.getpid(), "model": moss.model_name, "model_id": moss.model_id,
+            "app": "moss-local-chat", "status": "ok", "pid": os.getpid(), "model": moss.model_name, "model_id": moss.model_id,
             "personality_id": moss.personality_id,
             "agent_mode": "holojarvis", "local_engine": local_engine(),
             "qwen_backend": qwen_backend, "vulkan_device": vulkan_device, "allow_cpu": allow_cpu,

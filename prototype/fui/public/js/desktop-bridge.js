@@ -45,8 +45,7 @@ export function createDesktopBridge({
   if (badgeEl) badgeEl.hidden = false;
 
   const cleanups = [];
-  let destroyed = false;
-  let syncedOnce = false;
+  let destroyed = false, syncedOnce = false;
 
   const notifyWindowRestored = () => {
     if (!destroyed && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
@@ -158,13 +157,16 @@ export function createDesktopBridge({
     cleanups.push(() => window.removeEventListener('keydown', onKeyDown));
   }
   if (typeof document !== 'undefined') {
+    let fullscreenEl = document.fullscreenElement;
     const onFsChange = () => {
-      void invokeWindowAction(document.fullscreenElement ? 'enter_fullscreen' : 'exit_fullscreen');
+      const next = document.fullscreenElement;
+      if (next === document.documentElement) void invokeWindowAction('enter_fullscreen');
+      else if (!next && fullscreenEl === document.documentElement) void invokeWindowAction('exit_fullscreen');
+      fullscreenEl = next;
     };
     document.addEventListener('fullscreenchange', onFsChange);
     cleanups.push(() => document.removeEventListener('fullscreenchange', onFsChange));
   }
-
   function destroy() {
     if (destroyed) return;
     destroyed = true;

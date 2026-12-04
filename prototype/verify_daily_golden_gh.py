@@ -13,6 +13,7 @@ from brain.handler_iot_media import _h_play_bilibili_video, _h_play_song
 from brain.registry import ALL_TOOL_SPECS, TOOL_BY_NAME
 from brain.router import SONG_TOOL_REQUEST, has_any_tool_topic, select_tools_for_turn
 from brain.tool_discovery import search_tool_specs
+from brain.working_state import build_working_state, resolve_working_keepalive
 from colloquial_zh import normalize_colloquial_erhua, normalize_weather_erhua
 from holojarvis_runtime.brain import Brain
 from tool_result import ToolResult
@@ -203,8 +204,11 @@ async def _video_route(text, *, query=None, index=None) -> bool:
     if len(moss.calls) != 1 or moss.row["media_in_flight"]:
         return False
     intent, media_context, user_text = moss.calls[0]
-    earlier = {"holo_tools": ["play_bilibili_video"], "media": previous} if index else None
-    if ("play_bilibili_video" not in _routing(text, earlier=earlier)
+    scope = {"chat_id": moss.row["chat_id"], "owner_code": "MOSS"}
+    earlier = {**scope, "holo_tools": ["play_bilibili_video"], "media": previous} if index else None
+    state = build_working_state(None, scope, recent_turns=[earlier] if earlier else [])
+    _, keepalive = resolve_working_keepalive(text, state)
+    if ("play_bilibili_video" not in _routing(text, earlier=earlier, keepalive_tool_names=keepalive)
             or media_context != previous or user_text != text
             or not (intent["play"] and intent["online_only"] and intent["kind"] == "video")
             or moss.row["media"]["items"] != _VIDEO_QUEUE):

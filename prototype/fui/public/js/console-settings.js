@@ -567,6 +567,7 @@ export function createSettingsController({ onPreviewEmotion } = {}) {
       sampleCount: get('set-vp-count'),
       feedback: get('set-vp-feedback'),
       result: get('set-vp-result'),
+      mic: get('set-vp-mic'),
     },
     canAccess: canManageVoice,
     encodeWavPcm16,

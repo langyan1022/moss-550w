@@ -13,6 +13,7 @@ from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import math
+from secrets import token_urlsafe
 import threading
 from time import monotonic
 from typing import Any
@@ -73,6 +74,55 @@ _INTERACTIVE_TYPES = frozenset({
 
 _UIA_MODULE = None
 _UIA_LOCK = threading.RLock()
+UI_ACTIONS = frozenset({"invoke", "set_value", "toggle", "focus", "click_coords"})
+_UI_CONFIRM_LOCK = threading.Lock()
+_UI_CONFIRM_TOKENS: dict[str, tuple[float, tuple[str, str, str]]] = {}
+
+
+def _ui_confirmation_key(action: str, target_name: str, window_title: str) -> tuple[str, str, str]:
+    return action.strip().lower(), target_name.strip(), window_title.strip()
+
+
+def issue_ui_confirm_token(action: str, target_name: str, window_title: str, ttl_sec: float = 60) -> str:
+    key = _ui_confirmation_key(action, target_name, window_title)
+    if key[0] not in UI_ACTIONS or not key[1] or not key[2]:
+        raise ValueError("确认需要有效动作、控件名称和窗口标题。")
+    now = monotonic()
+    token = token_urlsafe(32)
+    with _UI_CONFIRM_LOCK:
+        for expired in [item for item, (deadline, _) in _UI_CONFIRM_TOKENS.items() if deadline <= now]:
+            del _UI_CONFIRM_TOKENS[expired]
+        if len(_UI_CONFIRM_TOKENS) >= 128:
+            del _UI_CONFIRM_TOKENS[next(iter(_UI_CONFIRM_TOKENS))]
+        _UI_CONFIRM_TOKENS[token] = (now + ttl_sec, key)
+    return token
+
+
+def consume_ui_confirm_token(token: str, action: str, target_name: str, window_title: str) -> bool:
+    key = _ui_confirmation_key(action, target_name, window_title)
+    with _UI_CONFIRM_LOCK:
+        entry = _UI_CONFIRM_TOKENS.get(token)
+        if entry is None:
+            return False
+        deadline, expected = entry
+        if deadline <= monotonic():
+            del _UI_CONFIRM_TOKENS[token]
+            return False
+        if expected != key:
+            return False
+        del _UI_CONFIRM_TOKENS[token]
+        return True
+
+
+def _require_ui_confirmation(token: str, act: str, target: str, hwnd: int) -> dict[str, Any] | None:
+    title = win32gui.GetWindowText(hwnd).strip() if hwnd and win32gui.IsWindow(hwnd) else ""
+    if token and title and consume_ui_confirm_token(token, act, target, title):
+        return None
+    return {
+        "ok": False, "requires_confirmation": True,
+        "error": "安全策略拦截：高危桌面控件操作需明确确认。",
+        "pending_action": {"action": act, "target_name": target, "window_title": title},
+    }
 
 
 @contextmanager
@@ -361,7 +411,7 @@ def _perform_ui_action_com(
     tgt: str,
     ctype_filter: str,
     val: str,
-    confirmed: bool,
+    confirm_token: str,
 ) -> dict[str, Any]:
     uia = _get_uia_instance()
     hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
@@ -409,8 +459,12 @@ def _perform_ui_action_com(
 
     if matched_node is None:
         return {"ok": False, "error": f"前景窗口中未找到匹配控件「{tgt}」。", "som_fallback_recommended": True}
-    if act != "focus" and _is_destructive_ui_target(matched_name, val, matched_aid) and not confirmed:
-        return {"ok": False, "requires_confirmation": True, "error": "安全策略拦截：命中高危桌面控件，需明确确认。"}
+    if act != "focus" and (_is_destructive_ui_target(matched_name, val, matched_aid) or _is_destructive_ui_target(tgt)):
+        pending = _require_ui_confirmation(confirm_token, act, matched_name or matched_aid, hwnd)
+        if pending:
+            return pending
+        if win32gui.GetForegroundWindow() != hwnd:
+            return {"ok": False, "error": "前景窗口已在操作前切换，已中止操作。"}
     cx, cy = (matched_rect[0] + matched_rect[2]) // 2, (matched_rect[1] + matched_rect[3]) // 2
     method = "focus"
     if act == "focus":
@@ -505,18 +559,19 @@ def perform_ui_action_sync(
     som_id: int | None = None,
     x: int | None = None,
     y: int | None = None,
-    confirmed: bool = False,
+    confirm_token: str = "",
 ) -> dict[str, Any]:
     """Execute a guarded Windows UIA pattern action (Invoke/Value/Toggle/Focus) or clamped SoM coord click."""
     act = str(action or "invoke").strip().lower()
-    if act not in {"invoke", "set_value", "toggle", "focus", "click_coords"}:
+    if act not in UI_ACTIONS:
         return {"ok": False, "error": f"不支持的 UI 动作：{act}"}
     tgt = str(target_name or "").strip()
     ctype_filter = str(control_type or "").strip().lower()
     val = str(value or "")
     som_num = _parse_finite_int(som_id, "som_id", integer_only=True)
-    if act != "focus" and _is_destructive_ui_target(tgt, val) and not confirmed:
-        return {"ok": False, "requires_confirmation": True, "error": "安全策略拦截：高危桌面控件操作需明确确认。"}
+    if act not in {"focus", "click_coords"} and not confirm_token and tgt and _is_destructive_ui_target(tgt, val):
+        hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        return _require_ui_confirmation("", act, tgt, hwnd)
 
     if act == "click_coords" or (som_num is not None and not tgt):
         if act in {"set_value", "toggle", "focus"} and not tgt and som_num is not None:
@@ -584,8 +639,6 @@ def perform_ui_action_sync(
                         resolved_aid = str(el_hit.get("automation_id") or "")
             if cx is None or cy is None:
                 return {"ok": False, "error": "缺少可用的坐标或 SoM 编号。"}
-            if act != "focus" and _is_destructive_ui_target(resolved_name, val, resolved_aid) and not confirmed:
-                return {"ok": False, "requires_confirmation": True, "error": "安全策略拦截：SoM 对应高危控件，需明确确认。"}
             rc = snap.get("rect") or _virtual_screen_rect()
             if rc[2] > rc[0] and rc[3] > rc[1]:
                 margin = 4 if explicit_coords else 0
@@ -593,10 +646,13 @@ def perform_ui_action_sync(
                     return {"ok": False, "error": f"目标坐标 ({cx}, {cy}) 超出前景窗口范围 {rc}，已拒绝点击。"}
                 cx = max(int(rc[0]), min(int(rc[2]) - 1, int(cx)))
                 cy = max(int(rc[1]), min(int(rc[3]) - 1, int(cy)))
-            if act != "focus" and not confirmed:
+            if act != "focus":
                 pt_name, pt_aid = _element_info_at_point_sync(cx, cy)
-                if _is_destructive_ui_target(pt_name, val, pt_aid):
-                    return {"ok": False, "requires_confirmation": True, "error": "安全策略拦截：坐标落点命中高危控件，需明确确认。"}
+                if (_is_destructive_ui_target(pt_name, val, pt_aid)
+                        or _is_destructive_ui_target(resolved_name, tgt, resolved_aid)):
+                    pending = _require_ui_confirmation(confirm_token, act, pt_name or pt_aid or resolved_name, cur_hwnd)
+                    if pending:
+                        return pending
             if act in {"click_coords", "invoke"}:
                 cur_fg = int(ctypes.windll.user32.GetForegroundWindow() or 0)
                 if cur_hwnd and cur_fg and cur_fg != cur_hwnd:
@@ -612,7 +668,7 @@ def perform_ui_action_sync(
                 tgt=tgt,
                 ctype_filter=ctype_filter,
                 val=val,
-                confirmed=confirmed,
+                confirm_token=confirm_token,
             )
         except Exception as exc:
             return {"ok": False, "error": str(exc) or "Windows UIA 操作执行失败。"}

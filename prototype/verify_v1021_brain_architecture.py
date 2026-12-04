@@ -298,6 +298,57 @@ def test_working_state_privacy() -> None:
     print("  [OK] working_state_privacy")
 
 
+def test_working_state_scope_and_cleanup() -> None:
+    turn = {"chat_id": "cleanup", "owner_code": "MOSS", "created_at": "2026-11-03T08:30:00+00:00"}
+    ordinary = {**turn, "status": "replied", "holo_tools": ["get_news_headlines"], "reply": "West pier traffic notice"}
+    legacy = {key: value for key, value in ordinary.items() if key != "owner_code"}
+    unknown_chat = {key: value for key, value in ordinary.items() if key != "chat_id"}
+    owner_store = SimpleNamespace(chat_owner=lambda _chat: "MOSS")
+
+    _check(not build_working_state(None, turn, recent_turns=[legacy, unknown_chat]).block_text,
+           "unattributed history is excluded")
+    _check(build_working_state(owner_store, turn, recent_turns=[legacy]).active_domains == {"news_web"},
+           "legacy chat rows inherit their stored operator")
+    _check(not build_working_state(owner_store, {**turn, "owner_code": "GUEST"},
+                                  recent_turns=[legacy]).block_text, "current operator must own stored chat")
+
+    interrupted = [{**ordinary, "status": status} for status in ("thinking", "cancelled", "error")]
+    late = {**ordinary, "delegated_job": {"late": True}}
+    _check(not build_working_state(None, turn, recent_turns=[*interrupted, late]).active_domains,
+           "interrupted and archived-late rows do not offer continuation")
+    failed = {**ordinary, "tool_trace": [{"name": "get_news_headlines", "status": "error"}]}
+    _check(not build_working_state(None, turn, recent_turns=[failed]).active_domains,
+           "failed structured tool trace does not create state")
+    _check("get_news_headlines" not in _names(select_tools_for_turn("local", "细讲刚才第二条", earlier=failed)),
+           "router does not reconstruct working-state tools outside the scoped projection")
+
+    memory = {**ordinary, "_memory_versions": {"record": "old"}, "_used_personal_context": True}
+    available_versions = {"record": "old"}
+    owner_store._memory_provenance = lambda row, field, **_kwargs: (
+        row[field] if row[field] == available_versions else None
+    )
+    _check("West pier" in build_working_state(owner_store, turn, recent_turns=[memory]).block_text,
+           "current memory-backed evidence is available to its operator")
+    _check(not build_working_state(owner_store, turn, recent_turns=[memory], ignore_memory=True).block_text,
+           "an opt-out also excludes private evidence on otherwise public tools")
+    available_versions.clear()
+    _check(not build_working_state(owner_store, turn, recent_turns=[memory]).block_text,
+           "deleted memory does not reappear through working state")
+
+    media = {**ordinary, "media": {"selected": {"title": "Observatory feed", "kind": "video"}}}
+    declined = {**ordinary, "media_declined": True}
+    state = build_working_state(None, turn, recent_turns=[declined, media])
+    _check("play_bilibili_video" not in state.keepalive_tool_names and "Observatory feed" not in state.block_text,
+           "declined media clears prior media state", state)
+    retry = {**ordinary, "_weather_retry": {"city": "Austin", "expires_at": "2026-11-03T08:25:00+00:00"}}
+    _check("weather" not in build_working_state(None, turn, recent_turns=[retry]).active_domains,
+           "expired weather retry is cleared")
+    retry["_weather_retry"]["expires_at"] = "2026-11-03T08:35:00+00:00"
+    _check("weather" in build_working_state(None, turn, recent_turns=[retry]).active_domains,
+           "unexpired weather retry is retained")
+    print("  [OK] working_state_scope_and_cleanup")
+
+
 async def test_stuck_detector() -> None:
     calls = 0
     traces: list[dict] = []
@@ -360,6 +411,7 @@ async def main() -> None:
     test_router_and_working_state()
     test_remaining_working_domains()
     test_working_state_privacy()
+    test_working_state_scope_and_cleanup()
     await test_stuck_detector()
     test_action_receipts()
     print("V1021_BRAIN_ARCHITECTURE_OK")

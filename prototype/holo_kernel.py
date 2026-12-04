@@ -47,11 +47,18 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                    required_tool=None, terminal_tools=(), finish_after_tool=None, stream_prose=False,
                    parallel_tools=(), idempotent_tools=None, on_tool_trace=None, failover_clients=(),
                    cascade_clients=(), cascade_context_fn=None, on_failover=None, health_tracker=None,
-                   cancellation_token=None, temperature=None, local_wake_fn=None, on_usage=None):
+                   cancellation_token=None, temperature=None, local_wake_fn=None, on_usage=None,
+                   committed_receipts: list[dict] | None = None, executed_signatures: dict[str, str] | None = None):
     from openai import APIConnectionError, APIStatusError, APITimeoutError
 
     active_provider = [provider_id, model, client]
     streamed_preview = False
+    stream_had_payload = False
+    if committed_receipts is None:
+        committed_receipts = []
+    if executed_signatures is None:
+        executed_signatures = {}
+    turn_ledger = {"committed_receipts": committed_receipts, "executed_signatures": executed_signatures}
 
     def _preview_hook(content):
         nonlocal streamed_preview
@@ -83,8 +90,8 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
 
     last_recorded_failure_pid: str | None = None
 
-    async def stream_once(messages, schemas, required):
-        nonlocal last_recorded_failure_pid
+    async def stream_once(brain, messages, schemas, required):
+        nonlocal last_recorded_failure_pid, stream_had_payload
         use_failover = bool(health_tracker is not None and failover_clients and active_provider[0] != "local")
         if use_failover:
             alt_pool = tuple(failover_clients or ())
@@ -99,7 +106,12 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
 
         last_err = None
         origin_pid = active_provider[0]
+        context_pid = origin_pid
         for idx, (pid, mdl, cli) in enumerate(candidates):
+            if pid != context_pid and cascade_context_fn is not None:
+                next_system, next_tools = cascade_context_fn(pid, mdl)
+                brain.refresh_provider_context(next_system, next_tools, messages=messages, active_tools=schemas)
+                context_pid = pid
             options = _build_options(pid, schemas, required)
             if pid == "local":
                 max_attempts = 2 if local_wake_fn else 1
@@ -108,8 +120,7 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
             for attempt in range(max_attempts):
                 if cancellation_token and getattr(cancellation_token, "cancelled", False):
                     raise asyncio.CancelledError("turn cancelled")
-                yielded = 0
-                meaningful_yielded = 0
+                stream_had_payload = False
                 started = perf_counter()
                 try:
                     if (idx > 0 or bypassed_primary) and pid != origin_pid and on_failover:
@@ -152,11 +163,9 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                                         (delta and (getattr(delta, "content", None) or getattr(delta, "tool_calls", None)))
                                         or getattr(choice, "finish_reason", None)
                                     )
-                                    if meaningful_yielded == 0 and has_payload and pid != active_provider[0]:
+                                    if not stream_had_payload and has_payload and pid != active_provider[0]:
                                         active_provider[:] = [pid, mdl, cli]
-                                    if has_payload:
-                                        meaningful_yielded += 1
-                                    yielded += 1
+                                    stream_had_payload = stream_had_payload or has_payload
                                     yield choice
                                     if choice.finish_reason:
                                         tail_deadline.reschedule(asyncio.get_running_loop().time() + STREAM_TAIL_SECONDS)
@@ -173,7 +182,7 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                     if health_tracker is not None:
                         health_tracker.record_failure(pid, "APITimeoutError")
                         last_recorded_failure_pid = pid
-                    if meaningful_yielded > 0:
+                    if stream_had_payload:
                         raise last_err from exc
                     if attempt + 1 < max_attempts:
                         if pid == "local" and local_wake_fn:
@@ -188,7 +197,7 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                     if health_tracker is not None:
                         health_tracker.record_failure(pid, "APIConnectionError")
                         last_recorded_failure_pid = pid
-                    if meaningful_yielded > 0:
+                    if stream_had_payload:
                         raise last_err from exc
                     if attempt + 1 < max_attempts:
                         if pid == "local" and local_wake_fn:
@@ -203,7 +212,7 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                     if health_tracker is not None:
                         health_tracker.record_failure(pid, f"HTTP {code}", status_code=code)
                         last_recorded_failure_pid = pid
-                    if meaningful_yielded > 0:
+                    if stream_had_payload:
                         raise
                     if code in TRANSIENT_HTTP_STATUS and attempt + 1 < max_attempts:
                         await asyncio.sleep(CLOUD_RETRY_BACKOFF_SECONDS)
@@ -222,15 +231,23 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
         local_ctx = 16384
     local_budget = 4800 if local_ctx >= 12288 else 2600
     preview_cb = _preview_hook if on_text is not None else None
-    brain = Brain(system, history, tools, stream_once, dispatch,
-                  parallel_tools=parallel_tools, idempotent_tools=idempotent_tools,
-                  on_tool_trace=on_tool_trace, cancellation_token=cancellation_token,
-                  tool_budget_chars=local_budget if provider_id == "local" else 7200,
-                  compact_tools=(provider_id == "local"))
 
-    async def _run_cascade(reason):
-        nonlocal active_provider
-        pool = list(cascade_clients or ())
+    def _make_brain(current_system, current_tools, *, compact=False):
+        def _stream(messages, schemas, required):
+            return stream_once(runtime, messages, schemas, required)
+
+        runtime = Brain(current_system, history, current_tools, _stream, dispatch,
+                        parallel_tools=parallel_tools, idempotent_tools=idempotent_tools,
+                        on_tool_trace=on_tool_trace, cancellation_token=cancellation_token,
+                        tool_budget_chars=local_budget if compact else 7200,
+                        compact_tools=compact, **turn_ledger)
+        return runtime
+
+    brain = _make_brain(system, tools, compact=provider_id == "local")
+
+    async def _run_alternates(candidates, reason):
+        origin_pid = active_provider[0]
+        pool = list(candidates)
         if not pool:
             raise RuntimeError("未配置可用的云端级联候选模型")
         if health_tracker is not None and len(pool) > 1:
@@ -245,7 +262,7 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                 preview_cb("")
             if on_failover:
                 try:
-                    on_failover("local", cpid, cmdl, reason)
+                    on_failover(origin_pid, cpid, cmdl, reason)
                 except Exception:
                     pass
             c_system, c_tools = (
@@ -253,10 +270,7 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                 if cascade_context_fn is not None
                 else (system, tools)
             )
-            c_brain = Brain(c_system, history, c_tools, stream_once, dispatch,
-                            parallel_tools=parallel_tools, idempotent_tools=idempotent_tools,
-                            on_tool_trace=on_tool_trace, cancellation_token=cancellation_token,
-                            tool_budget_chars=7200, compact_tools=False)
+            c_brain = _make_brain(c_system, c_tools)
             last_recorded_failure_pid = None
             try:
                 return await c_brain.ask_stream(text, on_text=preview_cb, required_tool=required_tool,
@@ -274,24 +288,29 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
         if last_cascade_err is not None:
             raise last_cascade_err
 
+    if provider_id == "local" and cascade_clients and health_tracker is not None:
+        _, bypassed_local = health_tracker.rank_candidates(tuple(active_provider), tuple(cascade_clients))
+        if bypassed_local:
+            return await _run_alternates(cascade_clients, "local_health_cooldown")
     try:
-        if provider_id == "local" and active_provider[0] == "local" and cascade_clients and health_tracker is not None:
-            _, bypassed_local = health_tracker.rank_candidates(tuple(active_provider), tuple(cascade_clients))
-            if bypassed_local:
-                return await _run_cascade("local_health_cooldown")
         local_reply = await brain.ask_stream(text, on_text=preview_cb, required_tool=required_tool,
                                              terminal_tools=terminal_tools,
                                              finish_after_tool=finish_after_tool, stream_prose=stream_prose)
     except (ValueError, RuntimeError, APIStatusError, APITimeoutError, APIConnectionError) as exc:
-        if provider_id == "local" and active_provider[0] == "local" and cascade_clients and not (
-            cancellation_token and getattr(cancellation_token, "cancelled", False)
-        ):
-            return await _run_cascade(f"local_cascade:{type(exc).__name__}")
+        if cancellation_token and getattr(cancellation_token, "cancelled", False):
+            raise
+        if provider_id == "local" and active_provider[0] == "local" and cascade_clients:
+            return await _run_alternates(cascade_clients, f"local_cascade:{type(exc).__name__}")
+        # A partial synthesis cannot be resumed in the same stream. Restart with
+        # committed results in the new context so a completed write stays completed.
+        alternates = [alt for alt in failover_clients or () if alt and alt[0] != active_provider[0]]
+        if committed_receipts and stream_had_payload and alternates and active_provider[0] != "local":
+            return await _run_alternates(alternates, f"committed_turn_failover:{type(exc).__name__}")
         raise
 
     if provider_id == "local" and active_provider[0] == "local" and cascade_clients:
         ran_tools = any(m.get("role") == "tool" for m in getattr(brain, "_messages", ()))
         esc_reason = _should_cascade_local_answer(local_reply, prompt_text=text, ran_tools=ran_tools, had_tools=bool(tools))
         if esc_reason:
-            return await _run_cascade(f"local_cascade:{esc_reason}")
+            return await _run_alternates(cascade_clients, f"local_cascade:{esc_reason}")
     return local_reply

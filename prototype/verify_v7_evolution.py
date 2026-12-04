@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 import json
 import math
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -34,6 +36,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from urllib.parse import urljoin
 
 from aiohttp.test_utils import TestClient, TestServer
 from pywebpush import WebPushException
@@ -375,6 +378,34 @@ def test_pillar_4_cognitive_and_slots(moss: Moss):
     assert "柔和友好语气示例" not in trimmed
 
 
+async def verify_mobile_offline_shell(cli: TestClient, sw_script: str) -> None:
+    class ShellAssets(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "script" and attrs.get("src"):
+                required.append(attrs["src"])
+            if tag == "link" and attrs.get("rel") in {"stylesheet", "icon"}:
+                required.append(attrs["href"])
+
+    required = []
+    async with cli.get("/mobile") as response:
+        assert response.status == 200
+        ShellAssets().feed(await response.text())
+    match = re.search(r"const PRECACHE_URLS = \[(.*?)\];", sw_script, re.S)
+    assert match, "worker must define a mobile shell resource list"
+    precached = set(re.findall(r"'(/[^']+)'", match[1]))
+    assert {"/mobile", *required} <= precached, sorted({"/mobile", *required} - precached)
+
+    for path in sorted(precached - {"/mobile"}):
+        async with cli.get(path) as response:
+            assert response.status == 200, (path, response.status)
+            body = await response.read()
+        if path.endswith(".js"):
+            imports = re.findall(r"^\s*(?:import|export)\s+[^\n]+\bfrom\s+['\"]([^'\"]+)", body.decode("utf-8"), re.M)
+            missing = {urljoin(path, name) for name in imports} - precached
+            assert not missing, (path, sorted(missing))
+
+
 async def test_pillar_5_bandit_pwa_and_push(moss: Moss, cli: TestClient, cs_cookie: str, origin: str):
     ctx = "desk_morning"
     moss.pulse.record_bandit_outcome("ram_low", ctx, accepted=False)
@@ -396,6 +427,7 @@ async def test_pillar_5_bandit_pwa_and_push(moss: Moss, cli: TestClient, cs_cook
     assert r_sw.status == 200
     sw_txt = await r_sw.text()
     assert "/conversation-assets/" in sw_txt and "push" in sw_txt
+    await verify_mobile_offline_shell(cli, sw_txt)
 
     # Web Push DPAPI VAPID key + subscribe + 410 pruning
     r_vk = await cli.get("/api/push/vapid-key")

@@ -47,6 +47,7 @@ export function createVoiceCoordinator({
   const prevDelegatedStates = new Map();
   let deferredPollTimer = 0;
   let realtimeActive = false;
+  let connectGen = 0;
   let realtimeInfo = { available: false, model: '', host: '', reason: '' };
   let backendsProbed = false;
   let backendsFetching = false;
@@ -339,6 +340,7 @@ export function createVoiceCoordinator({
     onCaption(text) {
       stage.setCaption(text ? { text, progress: 1, cueIndex: 0, cueCount: 1, category: 'reply' } : null);
     },
+    onVoiceprintRejected: () => syncVoiceUi('voice.voiceprint_ignored'),
     onTool(toolMsg) {
       const name = toolMsg?.name || toolMsg?.tool || 'tool';
       const detail = toolMsg?.status ? `${name} · ${toolMsg.status}` : name;
@@ -426,7 +428,8 @@ export function createVoiceCoordinator({
   }
 
   async function toggleRealtimeLive() {
-    if (realtimeActive) {
+    const generation = ++connectGen;
+    if (realtimeClient.isActive()) {
       realtimeClient.stop({ reason: 'user_toggle' });
       syncLiveBtn();
       return false;
@@ -436,6 +439,7 @@ export function createVoiceCoordinator({
       return false;
     }
     if (!backendsProbed) await refreshVoiceBackends();
+    if (generation !== connectGen || api.getMode() !== 'live') return false;
     if (!realtimeInfo.available) {
       syncVoiceUi('voice.live_unavailable', realtimeInfo.reason || t('voice.live_need_key'));
       return false;
@@ -708,10 +712,11 @@ export function createVoiceCoordinator({
     const next = Boolean(on);
     if (next === meetingMuted) return;
     meetingMuted = next;
+    connectGen += 1;
     document.body.dataset.meetingMuted = String(meetingMuted);
     if (meetingMuted) {
       preMuteTts = voice.getTtsEnabled();
-      if (realtimeActive) realtimeClient.stop({ reason: 'meeting_mute' });
+      if (realtimeClient.isActive()) realtimeClient.stop({ reason: 'meeting_mute' });
       voice.interrupt();
       voice.setTtsEnabled(false);
       hudPopups.pauseActiveMedia();
@@ -764,8 +769,9 @@ export function createVoiceCoordinator({
 
   function onLinkChange(info, wasLive) {
     if (wasLive && (info.mode !== 'live' || !info.online)) {
+      connectGen += 1;
       voice.connectionInterrupted?.();
-      if (realtimeActive) realtimeClient.stop({ reason: 'link_lost' });
+      if (realtimeClient.isActive()) realtimeClient.stop({ reason: 'link_lost' });
       syncLiveBtn();
     } else if (info.mode === 'live' && info.online && !wasLive) {
       voice.connectionRestored?.();
@@ -836,7 +842,8 @@ export function createVoiceCoordinator({
     setTtsEnabled: (on) => voice.setTtsEnabled(on),
     toggleTts: () => voice.setTtsEnabled(!voice.getTtsEnabled()),
     toggleMic: () => {
-      if (realtimeActive) realtimeClient.stop({ reason: 'switch_to_local' });
+      connectGen += 1;
+      if (realtimeClient.isActive()) realtimeClient.stop({ reason: 'switch_to_local' });
       return voice.toggleMic();
     },
     toggleRealtimeLive,
@@ -848,9 +855,10 @@ export function createVoiceCoordinator({
     userAction: (verb, payload, state, opts) => {
       if (verb === 'cancel' && payload?.turn_id) deferredQueue.cancel(payload.turn_id);
       if (verb === 'new-chat' || verb === 'switch-chat') {
+        connectGen += 1;
         deferredQueue.clear();
         stopDeferredPoll();
-        if (realtimeActive) realtimeClient.stop({ reason: verb });
+        if (realtimeClient.isActive()) realtimeClient.stop({ reason: verb });
       }
       emitVoiceTelemetry();
       return voice.userAction(verb, payload, state, opts);

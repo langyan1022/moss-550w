@@ -180,7 +180,9 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.jobs = BackgroundJobManager(self.db, self.sag, db_lock=self._db_lock, on_alert=self.pulse._emit_alert)
         self.delegations = DelegatedTurnJobs(self)
         self.weather_delegations = self.delegations
-        self.iot = IoTAndHardwareBridge(self.db, db_lock=self._db_lock, on_alert=self.pulse._emit_alert)
+        self.iot = IoTAndHardwareBridge(
+            self.db, db_lock=self._db_lock, on_alert=self.pulse._emit_alert, on_frame=self._publish_hardware_frame,
+        )
         self.routines = RecurringTaskStore(self.db)
         self.music_prefs = MusicPrefsStore(self.db)
         self.online_music = OnlineMusicHub(self.drafts.parent)

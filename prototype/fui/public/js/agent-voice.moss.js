@@ -68,7 +68,8 @@ export function pcmWav(chunks, sampleRate) {
 
 export function activateVoice({send, status, draw, onInterrupt, onNextListening, onActualSpeech, onAcceptedWake, onConversationGranted,
                                contextKey, pendingCalendar, replaceableReply, targetsPlayback, submitOverlappingDecision,
-                               controls, bindInputs = microphoneInputs, onCaptureState, onWakeState, onVoiceprintRejected}) {
+                               controls, bindInputs = microphoneInputs, onCaptureState, onWakeState,
+                               onVoiceprintRejected, onUtteranceSettled}) {
   const get = id => controls?.[id] ?? document.getElementById(id);
   const button = get("mic");
   const meter = get("mic-state");
@@ -321,6 +322,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     if (!current) return;
     reset(current);
     if (note) status(note);
+    onUtteranceSettled?.();
   }
   function owns(session) {
     return current === session && session.chat === contextKey();
@@ -342,7 +344,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
       headers, signal});
     const body = await result.json();
     if (!result.ok) throw new Error(body.error || "本机识别服务暂不可用。");
-    if (preview && (body.text === null || body.voiceprint_rejected === true)) return null;
+    if (preview && (body.text === null || body.voiceprint_rejected === true || body.voiceprint_checked === true)) return null;
     return transcriptFrom(body);
   }
   async function transcribeStreamed(blocks, rate, signal, preview = false) {
@@ -579,6 +581,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
       }
     } finally {
       session.busy = false;
+      if (owns(session)) onUtteranceSettled?.();
     }
   }
   async function recognize(session) {
@@ -635,9 +638,13 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     } catch (error) {
       if (owns(session) && error.name !== "AbortError") status(error.message || "本机识别服务暂不可用。");
     } finally {
+      const isCurrent = owns(session);
       reset(session);
       resumeWake();
-      if (voiceprintRejected) onVoiceprintRejected?.();
+      if (isCurrent) {
+        if (voiceprintRejected) onVoiceprintRejected?.();
+        onUtteranceSettled?.();
+      }
     }
   }
   async function begin(kind = "conversation", next) {

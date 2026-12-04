@@ -314,14 +314,13 @@ pub fn run() {
                     let _ = window.set_always_on_top(pinned);
                     let _ = window.set_fullscreen(true);
                 } else {
+                    let _ = window.set_fullscreen(false);
                     store.restore(&window).map_err(std::io::Error::other)?;
                 }
-                // Skip bootloader flash when backend is already listening on loopback.
-                if std::net::TcpStream::connect_timeout(
-                    &std::net::SocketAddr::from(([127, 0, 0, 1], 18221)),
-                    std::time::Duration::from_millis(80),
-                )
-                .is_ok()
+                // Skip the bootloader only after identifying the running MOSS backend.
+                if backend
+                    .probe_health_with_timeout(std::time::Duration::from_millis(150))
+                    .is_some()
                 {
                     if let Ok(url) = "http://127.0.0.1:18221/".parse() {
                         let _ = window.navigate(url);

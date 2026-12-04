@@ -66,6 +66,7 @@ export function createRealtimeLiveClient({
   onMicFrame,
   onState,
   onTool,
+  onVoiceprintRejected,
 } = {}) {
   const epochGuard = createOutputEpoch(0);
   let ws = null;
@@ -74,7 +75,8 @@ export function createRealtimeLiveClient({
   let speaking = false;
   let modelName = '';
   let captionBuffer = '';
-  let generation = 0;
+  let connectGen = 0;
+  let connectController = null;
 
   // Uplink capture resources
   let micStream = null;
@@ -295,6 +297,10 @@ export function createRealtimeLiveClient({
       onTool?.(msg);
       return;
     }
+    if (type === 'voiceprint_rejected') {
+      onVoiceprintRejected?.(msg.reason);
+      return;
+    }
     if (type === 'error') {
       const errText = String(msg.error || msg.message || 'Realtime error');
       stop({ reason: errText, error: errText });
@@ -346,29 +352,30 @@ export function createRealtimeLiveClient({
     }
   }
 
-  async function openMicUplink(runGen) {
+  async function openMicUplink(runGen, signal) {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Microphone API unavailable');
     }
     const { stream, track, meta } = await openBestMicStream({
       preferredId: getMicDeviceId() || '',
+      signal,
       baseAudio: {
         channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
       },
-      onSelected: (info) => onActiveMicInfo?.(null, info),
     });
-    if (runGen !== generation) {
+    if (runGen !== connectGen) {
       stream.getTracks().forEach((tr) => tr.stop());
       return;
     }
     micStream = stream;
     onActiveMicInfo?.(track, meta);
+    if (runGen !== connectGen) return;
     if (track) {
       track.addEventListener('ended', () => {
-        if (runGen === generation && (active || connecting)) {
+        if (runGen === connectGen && (active || connecting)) {
           stop({ reason: 'mic_ended' });
         }
       }, { once: true });
@@ -383,17 +390,14 @@ export function createRealtimeLiveClient({
 
     if (micCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
       await micCtx.audioWorklet.addModule('/static/voice-capture.js');
-      if (runGen !== generation || !micCtx) {
-        releaseMicResources();
-        return;
-      }
+      if (runGen !== connectGen) return;
       const worklet = new AudioWorkletNode(micCtx, 'moss-voice-capture', {
         processorOptions: { emitPcm16: false },
       });
       micSilentGain = micCtx.createGain();
       micSilentGain.gain.value = 0;
       worklet.port.onmessage = ({ data }) => {
-        if (runGen !== generation || !active) return;
+        if (runGen !== connectGen || !active) return;
         const samples = data instanceof Float32Array ? data : data?.f32;
         if (samples instanceof Float32Array) sendUplinkFrame(samples);
       };
@@ -404,7 +408,7 @@ export function createRealtimeLiveClient({
     } else {
       const proc = micCtx.createScriptProcessor(2048, 1, 1);
       proc.onaudioprocess = (ev) => {
-        if (runGen !== generation || !active) return;
+        if (runGen !== connectGen || !active) return;
         sendUplinkFrame(ev.inputBuffer.getChannelData(0));
       };
       micSource.connect(proc);
@@ -413,16 +417,14 @@ export function createRealtimeLiveClient({
     }
 
     await micCtx.resume();
-    if (runGen !== generation) {
-      releaseMicResources();
-      return;
-    }
+    if (runGen !== connectGen) return;
 
     const freq = new Uint8Array(micAnalyser.frequencyBinCount);
     const time = new Float32Array(micAnalyser.fftSize);
     let lastMicFrameAt = 0;
     const pumpMic = (now) => {
-      if (runGen !== generation || (!active && !connecting) || !micAnalyser || !micCtx) {
+      if (runGen !== connectGen) return;
+      if ((!active && !connecting) || !micAnalyser || !micCtx) {
         micRaf = 0;
         return;
       }
@@ -439,13 +441,17 @@ export function createRealtimeLiveClient({
 
   async function start() {
     if (active || connecting) return true;
-    const runGen = ++generation;
+    const runGen = ++connectGen;
+    const controller = new AbortController();
+    connectController = controller;
+    const { signal } = controller;
     connecting = true;
     active = false;
     captionBuffer = '';
     emitState('connecting');
 
     try {
+      signal.throwIfAborted();
       ensurePlayContext();
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = wsPath.startsWith('ws://') || wsPath.startsWith('wss://')
@@ -456,50 +462,56 @@ export function createRealtimeLiveClient({
       ws = sock;
 
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Realtime WebSocket timeout')), 8000);
-        sock.onopen = () => {
+        function complete(error) {
           clearTimeout(timer);
-          resolve();
-        };
-        sock.onerror = () => {
-          clearTimeout(timer);
-          reject(new Error('Realtime WebSocket connection failed'));
-        };
-        sock.onclose = (ev) => {
-          clearTimeout(timer);
-          if (connecting) reject(new Error(ev.reason || `WebSocket closed (${ev.code})`));
-        };
+          signal.removeEventListener('abort', abort);
+          if (error) reject(error);
+          else resolve();
+        }
+        const abort = () => complete(signal.reason);
+        const timer = setTimeout(() => complete(new Error('Realtime WebSocket timeout')), 8000);
+        signal.addEventListener('abort', abort, { once: true });
+        sock.onopen = () => complete();
+        sock.onerror = () => complete(new Error('Realtime WebSocket connection failed'));
+        sock.onclose = (ev) => complete(new Error(ev.reason || `WebSocket closed (${ev.code})`));
       });
 
-      if (runGen !== generation || ws !== sock) {
+      if (runGen !== connectGen || ws !== sock) {
         try { sock.close(); } catch { /* ignore */ }
         return false;
       }
 
       sock.onmessage = (ev) => {
-        if (runGen !== generation || ws !== sock) return;
+        if (runGen !== connectGen || ws !== sock) return;
         handleServerMessage(ev.data);
       };
       sock.onerror = () => {
-        if (runGen !== generation || ws !== sock) return;
+        if (runGen !== connectGen || ws !== sock) return;
         stop({ reason: 'ws_error', error: 'Realtime channel error' });
       };
       sock.onclose = () => {
-        if (runGen !== generation || ws !== sock) return;
+        if (runGen !== connectGen || ws !== sock) return;
         stop({ reason: 'ws_closed' });
       };
 
       active = true;
-      await openMicUplink(runGen);
-      if (runGen !== generation) return false;
+      await new Promise((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        openMicUplink(runGen, signal).then(resolve, reject)
+          .finally(() => signal.removeEventListener('abort', abort));
+      });
+      if (runGen !== connectGen) return false;
       connecting = false;
       emitState('live');
       return true;
     } catch (err) {
-      if (runGen === generation) {
+      if (runGen === connectGen) {
         stop({ reason: 'start_failed', error: err?.message || 'Realtime failed to start' });
       }
       return false;
+    } finally {
+      if (connectController === controller) connectController = null;
     }
   }
 
@@ -517,7 +529,9 @@ export function createRealtimeLiveClient({
   }
 
   function stop({ reason = 'stopped', error = '' } = {}) {
-    generation += 1;
+    connectGen += 1;
+    connectController?.abort();
+    connectController = null;
     const wasOn = active || connecting;
     active = false;
     connecting = false;

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
 from contextlib import closing
+from hashlib import sha256
 import io
 import json
 import os
@@ -107,7 +109,7 @@ def verify_store():
         assert embed.call_count == 4
 
         columns = [column[1] for column in db.execute("PRAGMA table_info(voiceprint_samples)")]
-        assert columns == ["id", "owner_code", "label", "duration_sec", "embedding_json", "created_at"]
+        assert columns == ["id", "owner_code", "label", "duration_sec", "embedding_json", "created_at", "model_sha256"]
         persisted = db.execute("SELECT embedding_json FROM voiceprint_samples ORDER BY id").fetchall()
         for (stored,), expected_vector in zip(persisted, (vector(1), vector(.8, .6)), strict=True):
             saved = np.asarray(json.loads(stored), dtype=np.float32)
@@ -134,6 +136,7 @@ def verify_store():
         with patch.dict(sys.modules, {"onnxruntime": None}):
             unavailable = VoiceprintGate(db, db_lock=RLock())
             assert not unavailable.status()["model_available"] and not unavailable.is_active()
+            assert unavailable.status()["degraded"]
             assert unavailable.verify_audio(pcm, is_pcm16=True)["reason"] == "model_unavailable"
         assert gate.clear_samples()["sample_count"] == 0
         assert gate.configure(enabled=True)["active"] is False
@@ -168,6 +171,55 @@ def verify_cpu_policy(root):
     print("  [OK] Lazy CPU-only provider selection, feature input, and redacted model status")
 
 
+def verify_model_recovery(root):
+    module_path = root / "voiceprint_gate.py"
+    model = root / "data" / "models" / "campplus-zh.onnx"
+    fixture = SimpleNamespace(
+        get_providers=lambda: [CPU],
+        get_inputs=lambda: [SimpleNamespace(name="features")],
+        run=Mock(return_value=[vector(1)[None, :]]),
+    )
+    load = Mock(side_effect=[OSError("Model temporarily unavailable"), fixture, fixture])
+    with (
+        closing(sqlite3.connect(":memory:")) as db,
+        patch("voiceprint_gate.__file__", str(module_path)),
+        patch.dict(os.environ, {"MOSS_VOICEPRINT_MODEL": ""}),
+        patch.dict(sys.modules, {"onnxruntime": SimpleNamespace(InferenceSession=load)}),
+    ):
+        with db:
+            db.execute("""CREATE TABLE voiceprint_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, owner_code TEXT NOT NULL DEFAULT 'MOSS',
+                label TEXT NOT NULL DEFAULT '', duration_sec REAL NOT NULL,
+                embedding_json TEXT NOT NULL, created_at TEXT NOT NULL
+            )""")
+            db.execute("""INSERT INTO voiceprint_samples(label, duration_sec, embedding_json, created_at)
+                VALUES ('legacy', 0.8, ?, '2026-01-01')""", (json.dumps(vector(1).tolist()),))
+        gate = VoiceprintGate(db)
+        status = gate.status()
+        assert status["degraded"] and not status["model_available"] and status["samples"][0]["model_sha256"] == ""
+        load.assert_not_called()
+        model.parent.mkdir(parents=True)
+        model.write_bytes(b"CAM++ version one")
+        assert _discover_model() == model.resolve()
+        assert gate.status()["degraded"]
+        status = gate.status()
+        digest = sha256(model.read_bytes()).hexdigest()[:16]
+        assert status["active"] and not status["degraded"] and status["model_sha256"] == digest
+        assert not status["model_mismatch"]
+        gate.delete_sample(1)
+        sample = gate.enroll_audio(tone_pcm(), is_pcm16=True)["sample"]
+        assert sample["model_sha256"] == digest
+        assert db.execute("SELECT model_sha256 FROM voiceprint_samples").fetchone() == (digest,)
+
+        model.write_bytes(b"CAM++ version two")
+        replacement = VoiceprintGate(db)
+        status = replacement.status()
+        assert status["model_mismatch"] and status["model_sha256"] != digest
+        assert replacement.verify_audio(tone_pcm(), is_pcm16=True)["reason"] == "model_mismatch"
+        fixture.run.assert_called_once()
+    print("  [OK] Durable model location, legacy migration, lazy recovery, degraded state, and model fingerprint")
+
+
 async def verify_http(root):
     from core import Moss
     from serve import application
@@ -195,6 +247,8 @@ async def verify_http(root):
     try:
         with patch("serve.LocalVoice", return_value=voice):
             app = application(moss, lambda: "standby", data, 0, "verify-v120", asyncio.Event())
+        upstream = LiveUpstream()
+        app["moss_realtime_ws_factory"] = lambda *_args: upstream
         async with TestClient(TestServer(app), cookie_jar=DummyCookieJar()) as client:
             headers = {"Host": "127.0.0.1:0", "Origin": "http://127.0.0.1:0"}
 
@@ -214,6 +268,8 @@ async def verify_http(root):
                     if response.content_type == "application/json":
                         return await response.json()
                     return await response.text()
+
+            await verify_ui_confirmation(request, visitor)
 
             wav = {"data": to_wav(matched_pcm), "extra": {"Content-Type": "audio/wav"}}
             pcm = {"data": matched_pcm, "extra": {"Content-Type": "application/octet-stream"}}
@@ -252,11 +308,25 @@ async def verify_http(root):
             voice.transcribe.assert_not_awaited()
             assert (await request("POST", path, **wav))["text"] == "one-shot ASR"
             voice.transcribe.assert_awaited_once()
+            assert (await request("POST", path, data=wav["data"], extra={
+                **wav["extra"], "X-MOSS-ASR-Preview": "1",
+            }))["voiceprint_checked"] is True
 
             stream = f"{path}/stream"
             sid = (await request("POST", f"{stream}/start", json={}))["session"]
             chunk = f"{stream}/chunk?session={sid}"
             commit = f"{stream}/commit"
+            reset = f"{stream}/reset"
+            for endpoint, args in ((chunk, pcm), (commit, {"json": {"session": sid}}), (reset, {"json": {"session": sid}})):
+                await request("POST", endpoint, 403, cookie=visitor, **args)
+            await request("POST", f"{stream}/chunk", 404, **pcm)
+            await request("POST", commit, 404, json={})
+            await request("POST", reset, 404, json={"session": "unknown"})
+            voice.stream_chunk.assert_not_awaited()
+            voice.stream_reset.assert_not_awaited()
+            visitor_sid = (await request("POST", f"{stream}/start", cookie=visitor, json={}))["session"]
+            await request("POST", f"{stream}/chunk?session={visitor_sid}", 403, **pcm)
+
             await request("POST", chunk, **{**pcm, "data": rejected_pcm})
             assert_rejected(await request("POST", commit, json={"session": sid, "preview": True}))
             assert_rejected(await request("POST", commit, json={"session": sid}))
@@ -286,6 +356,41 @@ async def verify_http(root):
                 assert (await ws_commit("commit", 4))["text"] == "stream ASR"
                 voice.stream_commit.assert_awaited_once()
 
+            long_pcm = b"\x02\x01" * 16_000 + b"\x00\x02" * (24 * 16_000)
+            with patch.object(moss.voiceprint, "verify_audio", return_value={"allowed": True, "gated": True}) as verify:
+                voice.stream_chunk.reset_mock()
+                for start in range(0, len(long_pcm), 320_000):
+                    await request("POST", chunk, **{**pcm, "data": long_pcm[start:start + 320_000]})
+                assert (await request("POST", commit, json={"session": sid}))["text"] == "stream ASR"
+                verify.assert_called_once_with(long_pcm, is_pcm16=True, record_event=True)
+                replay = [call.args[1] for call in voice.stream_chunk.await_args_list[3:]]
+                assert replay and all(len(piece) <= 640_000 for piece in replay) and b"".join(replay) == long_pcm
+
+            with patch("voice_routes.monotonic", return_value=1000.0) as clock:
+                expiring = (await request("POST", f"{stream}/start", json={}))["session"]
+                clock.return_value = 1301.0
+                await request("POST", commit, 404, json={"session": expiring})
+
+            hardware_path = "/api/hardware/moss/audio"
+            hw_token = (await request("POST", "/api/hardware/moss/token", json={}))["hw_token"]
+            hw = {"Content-Type": "application/octet-stream", "X-MOSS-HW-Token": hw_token}
+            with (
+                patch("voice.smart_turn.predict_turn_completion", return_value={"complete": True}) as turn_check,
+                patch.object(moss, "message", new=AsyncMock(return_value="satellite-turn")) as submit,
+            ):
+                voice.transcribe.reset_mock()
+                denied = await request("POST", hardware_path, cookie="", data=rejected_pcm, extra=hw)
+                assert denied == {"ok": False, "voiceprint_rejected": True, "text": ""}
+                turn_check.assert_not_called()
+                voice.transcribe.assert_not_awaited()
+                submit.assert_not_awaited()
+                approved = await request("POST", hardware_path, cookie="", data=matched_pcm, extra=hw)
+                assert approved["transcript"] == "one-shot ASR"
+                voice.transcribe.assert_awaited_once()
+                submit.assert_awaited_once_with("one-shot ASR", owner_code=moss.DEFAULT_OWNER)
+
+            await verify_live_pre_gate(client, {**headers, "Cookie": f"moss_auth={owner}"}, upstream, moss.voiceprint)
+
             sample_path = f"{API}/samples/{sample['sample']['id']}"
             assert (await request("DELETE", sample_path))["sample_count"] == 1
             await request("DELETE", sample_path, 404)
@@ -294,7 +399,67 @@ async def verify_http(root):
                                   extra={"Content-Type": "audio/wav"}))["text"] == "one-shot ASR"
     finally:
         await moss.close()
-    print("  [OK] Real HTTP auth, WAV/PCM owner actions, HTTP/WS pre-ASR rejection, and normal ASR on a match")
+    print("  [OK] HTTP/WS and hardware pre-ASR gate, 25-second PCM replay, and ASR session isolation/expiry")
+
+
+class LiveUpstream:
+    def __init__(self):
+        self.send_json = AsyncMock()
+        self.close = AsyncMock()
+
+    async def __aiter__(self):
+        yield await asyncio.Future()
+
+    def audio(self):
+        return b"".join(
+            base64.b64decode(call.args[0]["audio"]) for call in self.send_json.await_args_list
+            if call.args[0]["type"] == "input_audio_buffer.append"
+        )
+
+
+async def verify_live_pre_gate(client, headers, upstream, voiceprint):
+    approved_pcm = tone_pcm()[6400:25600]
+    rejected_pcm = tone_pcm(2600)[6400:25600]
+    with (
+        patch.object(voiceprint, "is_active", return_value=True) as active,
+        patch.object(voiceprint, "verify_audio", side_effect=[
+            {"allowed": False, "reason": "mismatch"}, {"allowed": True, "reason": "matched"},
+        ]) as verify,
+    ):
+        async with client.ws_connect("/ws/realtime-duplex", headers=headers) as ws:
+            assert (await ws.receive_json(timeout=3))["type"] == "ready"
+
+            async def drain():
+                await ws.send_json({"op": "ping"})
+                assert (await ws.receive_json(timeout=3))["type"] == "pong"
+
+            await ws.send_bytes(rejected_pcm[:9600])
+            await drain()
+            assert upstream.audio() == b""
+            verify.assert_not_called()
+            await ws.send_json({"op": "audio", "audio": base64.b64encode(rejected_pcm[9600:]).decode("ascii")})
+            assert await ws.receive_json(timeout=3) == {"type": "voiceprint_rejected", "reason": "mismatch"}
+            await ws.send_bytes(rejected_pcm)
+            await ws.send_json({"op": "commit"})
+            await drain()
+            assert [call.args[0]["type"] for call in upstream.send_json.await_args_list] == ["session.update"]
+            verify.assert_called_once_with(rejected_pcm[:17600], is_pcm16=True)
+
+            await ws.send_bytes(bytes(16000))
+            await ws.send_bytes(approved_pcm[:9600])
+            await drain()
+            assert upstream.audio() == b""
+            await ws.send_bytes(approved_pcm[9600:])
+            await drain()
+            assert upstream.audio() == approved_pcm
+            assert verify.call_count == 2
+
+            active.return_value = False
+            await ws.send_bytes(rejected_pcm)
+            await drain()
+            assert upstream.audio() == approved_pcm + rejected_pcm
+            assert verify.call_count == 2
+    print("  [OK] LIVE buffers before verification, blocks rejected binary/JSON speech, and forwards approved bursts")
 
 
 def verify_settings():
@@ -340,17 +505,26 @@ const fetchImpl = async (url, options = {}) => {
   return { ok: true, status: 200, json: async () => status() };
 };
 const controls = () => Object.fromEntries(
-  ['status', 'enabled', 'strictness', 'enrollBtn', 'verifyBtn', 'clearBtn', 'samples', 'sampleCount', 'feedback', 'result']
+  ['status', 'enabled', 'strictness', 'enrollBtn', 'verifyBtn', 'clearBtn', 'samples', 'sampleCount', 'feedback', 'result', 'mic']
     .map(key => [key, new Element()]),
 );
 const findSampleDelete = el => el.dataset.vpSampleId ? el : el.children.map(findSampleDelete).find(Boolean);
 
 const dom = controls();
 let canAccess = true;
-const panel = createSettingsVoiceprintPanel({ dom, canAccess: () => canAccess, fetchImpl });
+const panel = createSettingsVoiceprintPanel({
+  dom, canAccess: () => canAccess, fetchImpl,
+  recordAudio: async (_seconds, _signal, onMic) => {
+    onMic('USB microphone');
+    return new Blob([]);
+  },
+});
 await panel.syncVisibility(true);
 assert.equal(dom.strictness.value, 'standard');
 assert.equal(dom.enabled.checked, true);
+await dom.enrollBtn.emit('click');
+assert.match(dom.mic.textContent, /USB microphone/);
+assert.equal(dom.mic.hidden, false);
 dom.strictness.value = 'strict';
 await dom.strictness.emit('change');
 assert.equal(strictness, 'strict');
@@ -359,7 +533,7 @@ assert.ok(button);
 button.closest = () => button;
 await dom.samples.emit('click', button);
 assert.equal(samples.length, 0);
-assert.deepEqual(calls, [['GET', api], ['POST', api + '/config'], ['DELETE', api + '/samples/17']]);
+assert.deepEqual(calls, [['GET', api], ['POST', api + '/enroll'], ['POST', api + '/config'], ['DELETE', api + '/samples/17']]);
 
 canAccess = false;
 await panel.syncVisibility(true);
@@ -369,13 +543,121 @@ const visitor = controls();
 const visitorPanel = createSettingsVoiceprintPanel({ dom: visitor, canAccess: () => false, fetchImpl });
 await visitorPanel.syncVisibility(true);
 for (const key of ['enrollBtn', 'verifyBtn', 'clearBtn']) await visitor[key].emit('click');
-assert.equal(calls.length, 3, 'visitor requests must remain zero');
+assert.equal(calls.length, 4, 'visitor requests must remain zero');
 """
     subprocess.run(
         ["node", "--input-type=module", "-"],
         input=script, cwd=ROOT, text=True, encoding="utf-8", check=True, timeout=30,
     )
-    print("  [OK] Node ESM owner load, strictness and deletion, zero visitor fetches, and EN/ZH parity")
+    print("  [OK] Inline settings show the capture mic, support owner actions, and keep EN/ZH parity")
+
+
+def verify_live_client_cancellation():
+    script = """
+import assert from 'node:assert/strict';
+import { createRealtimeLiveClient } from './fui/public/js/realtime-live-client.js';
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+globalThis.window = new EventTarget();
+globalThis.location = { protocol: 'http:', host: 'localhost' };
+globalThis.cancelAnimationFrame = () => {};
+globalThis.AudioContext = class {
+  state = 'running';
+  createAnalyser() { return { connect() {} }; }
+  async close() { this.state = 'closed'; }
+};
+let socket;
+globalThis.WebSocket = class {
+  constructor() { socket = this; }
+  close() { this.closed = true; }
+};
+let getUserMediaCalls = 0;
+let resolvePermission;
+globalThis.navigator.mediaDevices = {
+  enumerateDevices: async () => [{ kind: 'audioinput', deviceId: 'usb', label: 'USB microphone' }],
+  getUserMedia({ audio }) {
+    getUserMediaCalls += 1;
+    assert.deepEqual(audio.deviceId, { exact: 'usb' });
+    return new Promise(resolve => { resolvePermission = resolve; });
+  },
+};
+
+const states = [];
+const rejected = [];
+const client = createRealtimeLiveClient({
+  getMicDeviceId: () => 'usb', onState: info => states.push(info.state),
+  onVoiceprintRejected: reason => rejected.push(reason),
+});
+const connecting = client.start();
+const pendingSocket = socket;
+client.stop({ reason: 'meeting_mute' });
+assert.equal(await connecting, false);
+assert.equal(pendingSocket.closed, true);
+assert.equal(getUserMediaCalls, 0);
+
+const openingMic = client.start();
+socket.onopen();
+await flush();
+assert.equal(getUserMediaCalls, 1);
+socket.onmessage({ data: JSON.stringify({ type: 'voiceprint_rejected', reason: 'mismatch' }) });
+assert.deepEqual(rejected, ['mismatch']);
+client.stop({ reason: 'meeting_mute' });
+assert.equal(await openingMic, false, 'cancellation settles even while permission is pending');
+const restarted = client.start();
+const newSocket = socket;
+let stoppedTracks = 0;
+resolvePermission({ getTracks: () => [{ stop() { stoppedTracks += 1; } }] });
+await flush();
+assert.equal(stoppedTracks, 1, 'a late microphone stream is released');
+assert.ok(!newSocket.closed && client.isActive(), 'old cancellation leaves the new generation alone');
+client.dispose();
+assert.equal(await restarted, false);
+assert.deepEqual(states, ['connecting', 'idle', 'connecting', 'idle', 'connecting', 'idle']);
+"""
+    subprocess.run(
+        ["node", "--input-type=module", "-"], input=script, cwd=ROOT, text=True, encoding="utf-8", check=True, timeout=20,
+    )
+    print("  [OK] Meeting Mute closes a pending LIVE socket, settles microphone startup, and stops late tracks")
+
+
+async def verify_ui_confirmation(request, visitor):
+    import desktop_uia
+    from brain.handler_iot_media import _h_perform_ui_action
+    from brain.registry import UI_ACTION_TOOL
+
+    properties = UI_ACTION_TOOL["input_schema"]["properties"]
+    assert "confirm_token" in properties and "confirmed" not in properties
+    pending = {"action": "click_coords", "target_name": "Delete entry", "window_title": "Records"}
+    action = {"action": "click_coords", "x": 10, "y": 20, "confirmed": True}
+    ctx = SimpleNamespace(is_host_owner=True)
+    mint = "/api/desktop/ui/confirm"
+    execute = "/api/desktop/uia/action"
+    assert (await request("POST", mint, 403, cookie=visitor, json=pending))["required_role"] == "CS"
+    await request("POST", mint, 400, json={"action": "click_coords"})
+    with (
+        patch.object(desktop_uia, "inspect_foreground_uia_sync", return_value={"hwnd": 123, "rect": [0, 0, 200, 200]}),
+        patch.object(desktop_uia, "_element_info_at_point_sync", return_value=(pending["target_name"], "delete_entry")),
+        patch.object(desktop_uia, "_click_screen_coords") as click,
+        patch.object(desktop_uia.win32gui, "IsWindow", return_value=True),
+        patch.object(desktop_uia.win32gui, "GetWindowText", return_value=pending["window_title"]),
+        patch.object(desktop_uia.ctypes.windll.user32, "GetForegroundWindow", return_value=123),
+    ):
+        blocked = await _h_perform_ui_action(ctx, action)
+        assert not blocked.ok and blocked.status == "soft_error" and blocked.target == pending["target_name"], blocked
+        assert (await request("POST", execute, 403, json=action))["pending_action"] == pending
+        expired = desktop_uia.issue_ui_confirm_token(**pending, ttl_sec=0)
+        assert not desktop_uia.consume_ui_confirm_token(expired, **pending)
+        for changed in ({"action": "invoke"}, {"target_name": "Delete account"}, {"window_title": "Other window"}):
+            wrong = (await request("POST", mint, json={**pending, **changed}))["confirm_token"]
+            assert (await request("POST", execute, 403, json={**action, "confirm_token": wrong}))["requires_confirmation"]
+        click.assert_not_called()
+        token = (await request("POST", mint, json=pending))["confirm_token"]
+        approved = {**action, "confirm_token": token}
+        assert (await _h_perform_ui_action(ctx, approved)).ok
+        click.assert_called_once_with(10, 20)
+        assert (await request("POST", execute, 403, json=approved))["requires_confirmation"]
+        click.assert_called_once()
+    print("  [OK] CS-only desktop confirmation is scoped to the resolved action, control, and window, expires, and is single-use")
 
 
 def verify_real_cpu():
@@ -418,6 +700,7 @@ def main():
     with TemporaryDirectory(prefix="moss-v120-") as work:
         root = Path(work)
         verify_cpu_policy(root)
+        verify_model_recovery(root)
         with patch.dict(os.environ, {
             "MOSS_CONFIG_DIR": str(root / "config"),
             "MOSS_DATA_DIR": str(root / "runtime"),
@@ -427,6 +710,7 @@ def main():
         }):
             asyncio.run(verify_http(root))
     verify_settings()
+    verify_live_client_cancellation()
     verify_real_cpu()
     print("V120_VOICEPRINT_GATE_OK")
 

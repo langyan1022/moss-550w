@@ -27,6 +27,7 @@ async function loadMarkPaths() {
 
 export function initOpening({ onFinish } = {}) {
   const overlay = document.getElementById('opening-overlay');
+  if (overlay) overlay.dataset.managed = '1';
   const identity = document.getElementById('opening-identity');
   const mark = document.getElementById('opening-mark');
   const film = document.getElementById('opening-film');

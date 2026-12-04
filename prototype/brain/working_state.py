@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import re
 
 from brain.registry import HOST_ONLY_TOOL_NAMES
-from cognitive_utils import redact_secrets
+from cognitive_utils import normalize_owner_code, redact_secrets
 
 
 @dataclass(frozen=True)
@@ -15,6 +16,9 @@ class WorkingState:
     keepalive_tool_names: frozenset[str]
 
 
+_EMPTY = WorkingState("", frozenset(), frozenset())
+_COMPLETE = frozenset({"replied", "saved"})
+_MEMORY_VERSIONS = ("_memory_versions", "_weather_memory_versions", "_music_preference_versions")
 _DOMAIN_TOOLS = {
     "media_video": frozenset({"play_bilibili_video"}),
     "media_audio": frozenset({"play_song", "manage_music_pref", "set_music_sleep_timer"}),
@@ -51,19 +55,23 @@ def _clean(value: object, limit: int = 72) -> str:
     return plain[:limit].rstrip()
 
 
-def _tool_names(row: dict) -> set[str]:
-    names = {name for name in row.get("holo_tools") or () if isinstance(name, str)}
+def _tool_names(row: dict) -> tuple[set[str], set[str]]:
+    recorded = {name for name in row.get("holo_tools") or () if isinstance(name, str)}
+    traced = set()
+    succeeded = set()
     for entry in row.get("tool_trace") or ():
         if isinstance(entry, dict) and isinstance(entry.get("name"), str):
-            names.add(entry["name"])
-    return names
+            traced.add(entry["name"])
+            if entry.get("status") == "ok":
+                succeeded.add(entry["name"])
+    return recorded | traced, succeeded | (recorded - traced)
 
 
 def _result_snippet(row: dict, names: set[str]) -> str:
     for entry in reversed(row.get("tool_trace") or ()):
         if not isinstance(entry, dict) or entry.get("name") not in names:
             continue
-        if entry.get("status") in {"error", "stuck_blocked"}:
+        if entry.get("status") != "ok":
             continue
         for key in ("result", "output", "summary"):
             if entry.get(key):
@@ -92,34 +100,77 @@ def _media_line(media: dict) -> tuple[str, str] | None:
     return domain, f"{'视频' if is_video else '音乐'}：已选《{title}》{suffix} · 模式 {mode} · 候选 {len(items)} 个。"
 
 
+def _weather_evidence(row: dict, turn: dict) -> dict | None:
+    weather = row.get("weather")
+    if isinstance(weather, dict):
+        return weather
+    retry = row.get("_weather_retry")
+    if not isinstance(retry, dict):
+        return None
+    expires = retry.get("expires_at")
+    if expires is None:
+        return retry
+    try:
+        stamp = turn.get("created_at")
+        current = datetime.fromisoformat(stamp) if stamp else datetime.now(timezone.utc)
+        return retry if current <= datetime.fromisoformat(expires) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _usable_history(row: dict, moss, owner: str, ignore_memory: bool) -> bool:
+    status = row.get("status")
+    if status is not None and status not in _COMPLETE:
+        return False
+    for key in ("delegated_job", "weather_job"):
+        job = row.get(key)
+        if isinstance(job, dict) and job.get("late"):
+            return False
+    versions = [field for field in _MEMORY_VERSIONS if row.get(field)]
+    if row.get("memory_ids") and "_memory_versions" not in versions:
+        versions.append("_memory_versions")
+    if ignore_memory and (versions or row.get("_used_personal_context")):
+        return False
+    if not versions:
+        return True
+    provenance = getattr(moss, "_memory_provenance", None)
+    return callable(provenance) and all(provenance(row, field, owner_code=owner) is not None for field in versions)
+
+
 def build_working_state(
     moss, turn, *, recent_turns: list[dict], configured_location=None,
     browser_location=None, is_host_owner: bool = True, ignore_memory: bool = False,
 ) -> WorkingState:
-    """Summarize at most four previous turns from the current chat.
+    """Summarize the newest four turns within the current operator's chat."""
+    if not isinstance(turn, dict) or not (chat_id := turn.get("chat_id")):
+        return _EMPTY
+    chat_owner = getattr(moss, "chat_owner", None)
+    stored_owner = chat_owner(chat_id) if callable(chat_owner) else None
+    owner = turn.get("owner_code") or stored_owner
+    if not owner:
+        return _EMPTY
+    owner = normalize_owner_code(owner)
+    if callable(chat_owner) and (not stored_owner or normalize_owner_code(stored_owner) != owner):
+        return _EMPTY
+    is_host_owner = is_host_owner and owner == "MOSS"
 
-    ``moss._recent_turns`` yields newest first. A supplied row with another chat or
-    owner is ignored even if a caller accidentally mixes histories.
-    """
-    chat_id = turn.get("chat_id") if isinstance(turn, dict) else None
-    owner = turn.get("owner_code") if isinstance(turn, dict) else None
     rows = []
     for row in (recent_turns or ())[:4]:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or row.get("chat_id") != chat_id:
             continue
-        if chat_id and row.get("chat_id") not in (None, chat_id):
+        row_owner = row.get("owner_code") or stored_owner
+        if not row_owner or normalize_owner_code(row_owner) != owner:
             continue
-        if not is_host_owner and row.get("owner_code") == "MOSS":
-            continue
-        if owner and row.get("owner_code") not in (None, owner):
-            continue
-        rows.append(row)
+        if _usable_history(row, moss, owner, ignore_memory or not is_host_owner):
+            rows.append(row)
     if not rows:
-        return WorkingState("", frozenset(), frozenset())
+        return _EMPTY
 
     domains: set[str] = set()
     lines: list[str] = []
     for row in rows:
+        if row.get("media_declined"):
+            break
         media = row.get("media")
         if isinstance(media, dict) and not ({"media_video", "media_audio"} & domains):
             media_state = _media_line(media)
@@ -130,8 +181,8 @@ def build_working_state(
                 break
 
     for row in rows:
-        weather = row.get("weather") or row.get("_weather_retry")
-        if not isinstance(weather, dict):
+        weather = _weather_evidence(row, turn)
+        if not weather:
             continue
         kind = weather.get("location_kind") or weather.get("kind")
         if kind == "configured" and (ignore_memory or not is_host_owner):
@@ -150,9 +201,10 @@ def build_working_state(
         break
 
     for row in rows[:3]:
-        touched = _tool_names(row)
+        touched, succeeded = _tool_names(row)
         for domain, tool_names in _TOUCHED_TOOLS.items():
-            if domain in domains or not (touched & tool_names):
+            completed = succeeded & tool_names
+            if domain in domains or not completed:
                 continue
             if domain in _HOST_ONLY_DOMAINS and not is_host_owner:
                 continue
@@ -163,11 +215,11 @@ def build_working_state(
             if not is_host_owner:
                 hidden.update(_HOST_ONLY_DOMAINS)
             unsafe_mixed_row = any(touched & _TOUCHED_TOOLS[d] for d in hidden)
-            snippet = "" if unsafe_mixed_row else _result_snippet(row, touched & tool_names)
+            snippet = "" if unsafe_mixed_row else _result_snippet(row, completed)
             lines.append(f"{_LABELS[domain]}：最近结果「{snippet}」。" if snippet else f"{_LABELS[domain]}：最近操作可继续处理。")
 
     if not domains:
-        return WorkingState("", frozenset(), frozenset())
+        return _EMPTY
     keepalive = set().union(*(_DOMAIN_TOOLS[domain] for domain in domains))
     if not is_host_owner:
         keepalive.difference_update(HOST_ONLY_TOOL_NAMES)

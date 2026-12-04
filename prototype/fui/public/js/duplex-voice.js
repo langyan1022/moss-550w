@@ -27,6 +27,7 @@ export function createDuplexVoice(output, {
   let recordState = false, changeDevice, lastChat, lastOwner, lastMode, microphonePreparation;
   const voiceGate = createSlidingVoiceGate({ windowSize: 10, minHits: 8, rmsThreshold: 0.024 });
   let backchannelResumeTimer = 0;
+  let bargeInPaused = false;
   let speechStartedAt = 0;
   let lastSpeechEndedAt = 0;
 
@@ -35,13 +36,19 @@ export function createDuplexVoice(output, {
     backchannelResumeTimer = 0;
   }
 
+  function settleBargeInPause() {
+    clearBackchannelResume();
+    if (!bargeInPaused) return;
+    bargeInPaused = false;
+    if (output.isPaused?.()) output.resumeSpeech?.();
+  }
+
   function armBackchannelResume() {
     clearBackchannelResume();
+    bargeInPaused = true;
     backchannelResumeTimer = setTimeout(() => {
       backchannelResumeTimer = 0;
-      if (output.isPaused?.() && !capture?.processingInput?.()) {
-        output.resumeSpeech?.();
-      }
+      if (!capture?.processingInput?.()) settleBargeInPause();
     }, 2400);
   }
 
@@ -56,6 +63,7 @@ export function createDuplexVoice(output, {
 
   function interruptSpeech() {
     clearBackchannelResume();
+    bargeInPaused = false;
     voiceGate.reset();
     if (!(output.isSpeaking() || output.isBusy?.() || output.isPaused?.())) return false;
     output.interrupt();
@@ -146,7 +154,12 @@ export function createDuplexVoice(output, {
     onCaptureState({recording}) { recordState = recording; onMicState({active: recording}); },
     onWakeState: syncWakeState,
     status: speakStatus,
-    onVoiceprintRejected: () => onStatus('voice.voiceprint_ignored'),
+    onVoiceprintRejected() {
+      voiceGate.reset();
+      settleBargeInPause();
+      onStatus('voice.voiceprint_ignored');
+    },
+    onUtteranceSettled: settleBargeInPause,
     draw: (time, freq, sampleRate) => {
       onMicFrame(time ? {time, freq, sampleRate} : null);
       if (time && output.isSpeaking?.() && !output.isPaused?.() && (recordState || wakeInterrupt.checked)) {
@@ -155,11 +168,7 @@ export function createDuplexVoice(output, {
         const gate = voiceGate.push(time, { echoMatch, speakerRms: output.getSpeakerRms?.() || 0, now });
         if (gate.triggered) {
           voiceGate.reset();
-          if (output.isSpeakingStatement?.() && output.pauseSpeech?.()) {
-            armBackchannelResume();
-          } else {
-            interruptSpeech();
-          }
+          if (output.pauseSpeech?.()) armBackchannelResume();
         }
       }
     },
@@ -267,6 +276,7 @@ export function createDuplexVoice(output, {
       speechStartedAt = 0;
       lastSpeechEndedAt = performance.now();
       clearBackchannelResume();
+      bargeInPaused = false;
       voiceGate.reset();
     });
   }

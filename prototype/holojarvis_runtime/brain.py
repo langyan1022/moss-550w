@@ -12,6 +12,14 @@ from tool_result import ToolResult, tool_result_ok
 RUNTIME_TOOL_UNLOCK: ContextVar = ContextVar("moss_runtime_tool_unlock", default=None)
 
 
+def undisclosed_tool_result(name: str, *, can_discover: bool) -> ToolResult:
+    hint = (
+        "请先调用 discover_tools 查找并解锁所需能力。"
+        if can_discover else "请改用已提供的工具或直接回答。"
+    )
+    return ToolResult.denied(f"工具「{name}」不在本轮可用列表中。{hint}", name)
+
+
 def _trim_system_slots(sys_prompt: str, max_chars: int) -> str:
     """Trim injected system prompt by semantic priority slots rather than raw mid-rule slicing."""
     text = str(sys_prompt or "")
@@ -168,17 +176,28 @@ def _to_openai_tool(t, *, compact: bool = False):
     }
 
 
+def _signature_args(value):
+    """Canonicalize JSON numbers without changing the arguments passed to the tool."""
+    if isinstance(value, dict):
+        return {key: _signature_args(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_signature_args(item) for item in value]
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
 class Brain:
     def __init__(self, system, history, tools, stream_once, dispatch, *,
                  parallel_tools=(), idempotent_tools=None, on_tool_trace=None,
                  cancellation_token=None, tool_budget_chars: int = 7200,
-                 compact_tools: bool = False):
+                 compact_tools: bool = False, committed_receipts: list[dict] | None = None,
+                 executed_signatures: dict[str, str] | None = None):
         self._system = system
         self._messages = list(history)
         self._compact_tools = bool(compact_tools)
-        self._tools = [_to_openai_tool(t, compact=self._compact_tools) for t in tools]
-        self._tool_names = {t["name"] for t in tools}
-        self._tool_schemas = {t["name"]: (t.get("input_schema") or {}) for t in tools}
+        self._tools = []
+        self._set_tools(tools)
         self._parallel_tools = frozenset(parallel_tools or ())
         self._idempotent_tools = frozenset(self._parallel_tools if idempotent_tools is None else idempotent_tools)
         self._on_tool_trace = on_tool_trace
@@ -190,6 +209,26 @@ class Brain:
         self._duplicate_hits = 0
         self._signature_counts = {}
         self._signature_failures = {}
+        self._committed_receipts = committed_receipts if committed_receipts is not None else []
+        self._executed_signatures = executed_signatures if executed_signatures is not None else {}
+        self._shared_ledger = committed_receipts is not None or executed_signatures is not None
+
+    def _set_tools(self, tools):
+        self._tools[:] = [_to_openai_tool(t, compact=self._compact_tools) for t in tools]
+        self._tool_names = {t["name"] for t in tools}
+        self._tool_schemas = {t["name"]: (t.get("input_schema") or {}) for t in tools}
+
+    def _system_prompt(self, force_synthesis: bool) -> str:
+        if force_synthesis:
+            return self._system + "\n请严格依据本轮已有工具结果直接给出最终中文文字答复，不要再调用任何工具；未查到的事实如实说明。"
+        return self._system
+
+    def refresh_provider_context(self, system, tools, *, messages, active_tools):
+        """Refresh the current stream request and dispatch view without changing its history."""
+        self._system = system
+        # Keep the ordinary request's reference to the tool list. Synthesis uses a separate empty list.
+        self._set_tools(tools)
+        messages[0] = {"role": "system", "content": self._system_prompt(active_tools is not self._tools)}
 
     def unlock_tools(self, new_tools: list[dict]) -> list[str]:
         """Append newly discovered schemas without changing the cached tool prefix."""
@@ -274,46 +313,50 @@ class Brain:
         call_signatures = {}
         for tc in tool_calls:
             fn = tc["function"]
-            if fn["name"] not in self._tool_names:
-                prepared.append((tc["id"], None, ToolResult.denied(f"工具「{fn['name']}」不在本轮可用列表中，请改用已提供工具或直接回答。", fn["name"])))
+            name = fn["name"]
+            if name not in self._tool_names:
+                prepared.append((tc["id"], None, undisclosed_tool_result(name, can_discover="discover_tools" in self._tool_names)))
                 continue
-            args, repair_err = _repair_tool_args(fn["arguments"] or "{}", self._tool_schemas.get(fn["name"]))
+            args, repair_err = _repair_tool_args(fn["arguments"] or "{}", self._tool_schemas.get(name))
             if repair_err or args is None:
-                prepared.append((tc["id"], None, ToolResult.invalid(f"工具参数错误（{repair_err}），请修正参数后重试。", fn["name"])))
+                prepared.append((tc["id"], None, ToolResult.invalid(f"工具参数错误（{repair_err}），请修正参数后重试。", name)))
                 continue
-            signature = (fn["name"], json.dumps(args, sort_keys=True, ensure_ascii=False))
+            signature = (name, json.dumps(_signature_args(args), sort_keys=True, ensure_ascii=False))
+            write_key = f"{name}:{signature[1]}" if name not in self._idempotent_tools else None
+            if write_key is not None and write_key in self._executed_signatures:
+                self._duplicate_hits += 1
+                prepared.append((tc["id"], None, self._executed_signatures[write_key]))
+                continue
             prior = self._signature_counts.get(signature, 0)
             self._signature_counts[signature] = prior + 1
             if self._signature_failures.get(signature, 0) >= 2 or prior >= 2:
                 message = (
-                    f"【防死循环熔断】工具 {fn['name']} 已使用相同参数连续执行多次且未取得进展。"
+                    f"【防死循环熔断】工具 {name} 已使用相同参数连续执行多次且未取得进展。"
                     "请更换参数、尝试其他工具，或直接如实向用户说明当前状况。"
                 )
-                prepared.append((tc["id"], None, ToolResult.failed(message, fn["name"])))
+                prepared.append((tc["id"], None, ToolResult.failed(message, name)))
                 self._emit_trace({
-                    "id": tc["id"], "name": fn["name"], "status": "error", "ms": 0,
+                    "id": tc["id"], "name": name, "status": "error", "ms": 0,
                     "parallel": False, "args": self._sanitize_args_preview(args), "error": "stuck_loop_guard",
                 })
                 continue
-            if fn["name"] in self._idempotent_tools:
-                cache_key = signature
-                if cache_key in self._ro_cache:
-                    self._duplicate_hits += 1
-                    prev = str(self._ro_cache[cache_key])
-                    prepared.append((
-                        tc["id"],
-                        None,
-                        ToolResult.noop(f"本轮已使用相同参数调用过工具「{fn['name']}」，无需重复查询，请直接结合以下结果回答或改用其他工具：\n{prev[:600]}", fn["name"]),
-                    ))
-                    continue
+            if name in self._idempotent_tools and signature in self._ro_cache:
+                self._duplicate_hits += 1
+                prev = str(self._ro_cache[signature])
+                prepared.append((
+                    tc["id"],
+                    None,
+                    ToolResult.noop(f"本轮已使用相同参数调用过工具「{name}」，无需重复查询，请直接结合以下结果回答或改用其他工具：\n{prev[:600]}", name),
+                ))
+                continue
             call_signatures[len(prepared)] = signature
-            prepared.append((tc["id"], (fn["name"], args), None))
+            prepared.append((tc["id"], (name, args), None))
 
         valid_indices = [i for i, (_, call, _) in enumerate(prepared) if call is not None]
         can_parallel = (
             len(valid_indices) > 1
             and bool(self._parallel_tools)
-            and all(prepared[i][1][0] in self._parallel_tools for i in valid_indices)
+            and all(prepared[i][1][0] in self._parallel_tools & self._idempotent_tools for i in valid_indices)
         )
 
         outputs = {}
@@ -328,7 +371,19 @@ class Brain:
         else:
             for i in valid_indices:
                 tc_id, (name, args), _ = prepared[i]
-                outputs[i] = await self._exec_one(tc_id, name, args, is_parallel=False)
+                if name in self._idempotent_tools:
+                    outputs[i] = await self._exec_one(tc_id, name, args)
+                    continue
+                write_key = f"{name}:{call_signatures[i][1]}"
+                if write_key in self._executed_signatures:
+                    self._duplicate_hits += 1
+                    outputs[i] = self._executed_signatures[write_key]
+                    continue
+                output = await self._exec_one(tc_id, name, args)
+                outputs[i] = output
+                if tool_result_ok(output) is True:
+                    self._executed_signatures[write_key] = output
+                    self._committed_receipts.append({"name": name, "content": output})
 
         for i in valid_indices:
             name, args = prepared[i][1]
@@ -400,6 +455,9 @@ class Brain:
 
     async def ask_stream(self, user_text, *, on_text=None, required_tool=None, terminal_tools=(), finish_after_tool=None,
                          stream_prose=False):
+        if not self._shared_ledger:
+            self._committed_receipts.clear()
+            self._executed_signatures.clear()
         if required_tool is not None and required_tool not in self._tool_names:
             raise ValueError("指定的首轮工具未注册")
         self._signature_counts.clear()
@@ -416,6 +474,12 @@ class Brain:
 
     async def _ask_stream_impl(self, user_text, *, on_text=None, required_tool=None, terminal_tools=(),
                                finish_after_tool=None, stream_prose=False):
+        if self._committed_receipts:
+            cap = max(120, min(800, self._tool_budget_chars // len(self._committed_receipts)))
+            receipts = "\n".join(f"{receipt['name']}: {receipt['content'][:cap]}" for receipt in self._committed_receipts)
+            user_text = f"{user_text}\n\n【本轮已成功提交的工具回执】\n{receipts}\n请依据这些回执继续作答，已完成的操作无需重复执行。"
+            if any(receipt["name"] == required_tool for receipt in self._committed_receipts):
+                required_tool = None
         self._messages.append({"role": "user", "content": user_text})
         seen_ids = set()
         ran_any_tool = False
@@ -435,11 +499,7 @@ class Brain:
             )
             active_tools = [] if force_synthesis else self._tools
             required = required_tool if ((iteration == 0 or retried_required) and not force_synthesis) else None
-            sys_prompt = (
-                self._system + "\n请严格依据本轮已有工具结果直接给出最终中文文字答复，不要再调用任何工具；未查到的事实如实说明。"
-                if force_synthesis
-                else self._system
-            )
+            sys_prompt = self._system_prompt(force_synthesis)
             if force_synthesis:
                 body_msgs = self._tool_free_messages()
             elif iteration >= 3 and sum(len(str(m.get("content") or "")) for m in self._messages) > int(
@@ -501,7 +561,7 @@ class Brain:
                                 "function": {"name": a["name"], "arguments": a["arguments"]}})
                 ids = batch_ids
                 names = [tc["function"]["name"] for tc in tcs]
-                terminal = any(n in terminal_tools for n in names)
+                terminal = any(n in self._tool_names and n in terminal_tools for n in names)
                 if terminal and len(tcs) != 1:
                     raise ValueError("本轮即时回执工具需要单独调用")
                 if required and required not in names:
@@ -518,7 +578,7 @@ class Brain:
                 await self._run_tools(tcs)
                 ran_any_tool = True
                 instant_receipt = terminal or (
-                    finish_after_tool and len(tcs) == 1 and finish_after_tool(tcs[0]["function"]["name"])
+                    finish_after_tool and len(tcs) == 1 and names[0] in self._tool_names and finish_after_tool(names[0])
                 )
                 if instant_receipt:
                     tool_result = self._messages[-1].get("content", "")

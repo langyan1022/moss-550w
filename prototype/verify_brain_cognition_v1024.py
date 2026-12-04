@@ -10,8 +10,12 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
+from openai import APIStatusError
+
 from assistant_brain import answer
-from brain.handlers import _h_discover_tools
+from brain.handlers import TOOL_HANDLERS, _h_discover_tools
+from brain.tool_discovery import _Ranking, search_tool_specs
 from tool_result import ToolResult
 from brain.registry import ALL_TOOL_SPECS, CLOUD_CORE_TOOLS, HOST_ONLY_TOOL_NAMES, TOOL_BY_NAME
 from brain.trace_builder import assemble_system_prompt
@@ -136,10 +140,11 @@ class _OfflineMoss(Moss):
     async def turn(self, user, steps, *, prior=(), owner="MOSS", **kwargs):
         self.turn_sequence += 1
         self.script = ModelScript(steps)
-        self.prior = [{"chat_id": self.chat_id, "owner_code": owner, **item} for item in prior]
+        chat_id = self.active_chat_for(owner)
+        self.prior = [{"chat_id": chat_id, "owner_code": owner, **item} for item in prior]
         self.previews.clear()
         row = {
-            "id": f"g13-{self.turn_sequence}", "chat_id": self.chat_id, "owner_code": owner,
+            "id": f"g13-{self.turn_sequence}", "chat_id": chat_id, "owner_code": owner,
             "user": user, "status": "thinking", "created_at": "2026-11-24T08:00:00+00:00",
         }
         self._ephemeral_turns[row["id"]] = row
@@ -203,10 +208,11 @@ async def _discovery_policy(query, tool, **policy):
 
 
 async def _engine_unlock(moss, user, query, tool, args, expected):
-    reply, row, frames = await moss.turn(
-        user, [Call("discover_tools", {"query": query, "limit": 1}), Call(tool, args), f"核对结果：{expected}。"],
-        allowed_tools={"discover_tools", tool},
-    )
+    with patch("brain.engine.select_tools_for_turn", return_value=[_schema("discover_tools")]):
+        reply, row, frames = await moss.turn(
+            user, [Call("discover_tools", {"query": query, "limit": 1}), Call(tool, args), f"核对结果：{expected}。"],
+            allowed_tools={"discover_tools", tool},
+        )
     assert len(frames) == 3 and reply == f"核对结果：{expected}。"
     original, expanded = frames[0][1], frames[1][1]
     assert _names(original) == ["discover_tools"] and _names(expanded) == ["discover_tools", tool]
@@ -215,6 +221,139 @@ async def _engine_unlock(moss, user, query, tool, args, expected):
     discovery, output = _tool_results(frames[-1][0])
     assert [entry["name"] for entry in json.loads(discovery)["unlocked_tools"]] == [tool]
     assert expected in output and row["holo_tools"] == ["discover_tools", tool], output
+
+
+async def _discovery_ranks_permitted_tools():
+    scores = {"read_local_file": 0.98, "get_weather": 0.88, "get_volume": 0.64, "get_time": 0.50}
+    indices = {spec.name: index for index, spec in enumerate(ALL_TOOL_SPECS)}
+    ranking = _Ranking(tuple((score, indices[name]) for name, score in scores.items()), True)
+    with patch("brain.tool_discovery._rank", return_value=ranking):
+        results = search_tool_specs(
+            "check the available device readings", is_host_owner=False,
+            allowed_tools={"read_local_file", "get_volume", "get_time"},
+            relative_score=0.84, limit=2,
+        )
+    assert [spec.name for spec in results] == ["get_volume"]
+
+
+async def _engine_rejects_undisclosed_tool(moss):
+    handler = AsyncMock(return_value=ToolResult.success("Volume read."))
+
+    async def provider(*, dispatch, **kwargs):
+        assert [schema["name"] for schema in kwargs["tools"]] == ["discover_tools"]
+        blocked = await dispatch("get_volume", {})
+        assert isinstance(blocked, ToolResult) and blocked.status == "denied"
+        assert blocked.target == "get_volume" and "discover_tools" in blocked
+        return "准备查询。"
+
+    with (
+        patch("assistant_brain.run_holo", side_effect=provider),
+        patch("brain.engine.select_tools_for_turn", return_value=[_schema("discover_tools")]),
+        patch.dict(TOOL_HANDLERS, {"get_volume": handler}),
+    ):
+        reply, row, _ = await moss.turn(
+            "当前音量读数是多少", [], allowed_tools={"discover_tools", "get_volume"},
+        )
+    handler.assert_not_awaited()
+    assert reply == "准备查询。" and not row.get("holo_tools")
+
+
+async def _engine_refreshes_failover_tools(moss):
+    discovery = _schema("discover_tools")
+    cloud = ModelScript([
+        Call("calculate_math", {"expression": "3 * 7"}),
+        Call("get_device_status", {}),
+        Call("discover_tools", {"query": "get_volume", "limit": 1}),
+        Call("get_volume", {}),
+        "读数已经核对。",
+    ])
+    create = ModelScript._create
+    status = AsyncMock(return_value=ToolResult.success("Device status read."))
+    volume = AsyncMock(return_value=ToolResult.success("Volume read."))
+
+    async def interrupt_local(script, **kwargs):
+        if script is moss.script and script.frames:
+            raise RuntimeError("The local provider stopped.")
+        return await create(script, **kwargs)
+
+    def provider_tools(provider_id, *_args, **_kwargs):
+        return [discovery, _schema("get_volume" if provider_id == "local" else "calculate_math")]
+
+    with (
+        patch.object(moss, "model_id", "local"),
+        patch.object(moss, "cascade_candidates", return_value=[("aliyun", "offline-cloud", cloud)]),
+        patch.object(ModelScript, "_create", interrupt_local),
+        patch("brain.engine.select_tools_for_turn", side_effect=provider_tools),
+        patch.dict(TOOL_HANDLERS, {"get_device_status": status, "get_volume": volume}),
+    ):
+        reply, row, local_frames = await moss.turn(
+            "核对机器读数并帮我算一笔账",
+            [Call("discover_tools", {"query": "get_device_status", "limit": 1})],
+            allowed_tools={"discover_tools", "get_volume", "get_device_status", "calculate_math"},
+        )
+    assert _names(local_frames[0][1]) == ["discover_tools", "get_volume"]
+    assert _names(cloud.frames[0][1]) == ["discover_tools", "calculate_math", "get_device_status"]
+    assert _names(cloud.frames[-1][1]) == ["discover_tools", "calculate_math", "get_device_status", "get_volume"]
+    assert reply == "读数已经核对。" and "calculate_math" in row["holo_tools"]
+    status.assert_awaited_once()
+    volume.assert_awaited_once()
+
+
+async def _engine_refreshes_cloud_stream(moss):
+    backup = ModelScript([Call("calculate_math", {"expression": "3 * 7"}), "两个读数已经核对。"])
+    volume = AsyncMock(return_value=ToolResult.success("Volume reading: 47."))
+    create = ModelScript._create
+    response = httpx.Response(402, request=httpx.Request("POST", "https://example.invalid/v1/chat/completions"))
+
+    async def reject_next_primary_request(script, **kwargs):
+        if script is moss.script and script.frames:
+            raise APIStatusError("Primary unavailable.", response=response, body=None)
+        return await create(script, **kwargs)
+
+    def provider_tools(provider_id, *_args, **_kwargs):
+        return [_schema("get_volume" if provider_id == "aliyun" else "calculate_math")]
+
+    with (
+        patch.object(moss, "failover_candidates", return_value=[("deepseek", "offline-backup", backup)]),
+        patch.object(ModelScript, "_create", reject_next_primary_request),
+        patch("brain.engine.select_tools_for_turn", side_effect=provider_tools),
+        patch.dict(TOOL_HANDLERS, {"get_volume": volume}),
+    ):
+        reply, row, primary_frames = await moss.turn(
+            "核对读数和合计", [Call("get_volume", {})], allowed_tools={"get_volume", "calculate_math"},
+        )
+    assert len(primary_frames) == 1 and _names(primary_frames[0][1]) == ["get_volume"]
+    assert len(backup.frames) == 2
+    first_backup = backup.frames[0]
+    assert _names(first_backup[1]) == ["calculate_math"] and "calculate_math" in _system(first_backup)
+    volume_call = next(message["tool_calls"][0] for message in first_backup[0] if message.get("tool_calls"))
+    receipt = next(message for message in first_backup[0] if message["role"] == "tool")
+    assert receipt["tool_call_id"] == volume_call["id"] and receipt["content"] == "Volume reading: 47."
+    assert reply == "两个读数已经核对。" and row["holo_tools"] == ["get_volume", "calculate_math"]
+    assert row["failover_provider"]["to"] == "deepseek"
+    volume.assert_awaited_once()
+
+
+async def _engine_accepts_skill_disclosure(moss):
+    skill = {
+        "id": 1, "name": "音量巡检", "prompt": "核对设备读数",
+        "required_tools": ["get_volume", "get_device_status"],
+    }
+    volume = AsyncMock(return_value=ToolResult.success("Volume read."))
+    with (
+        patch.object(moss.jobs, "list_skills", return_value=[skill]),
+        patch.object(moss.jobs, "mark_skill_used"),
+        patch("brain.engine.select_tools_for_turn", return_value=[_schema("run_custom_skill")]),
+        patch.dict(TOOL_HANDLERS, {"get_volume": volume}),
+    ):
+        reply, row, frames = await moss.turn(
+            "执行音量巡检",
+            [Call("run_custom_skill", {"name_or_id": "1"}), Call("get_volume", {}), "音量读数已经核对。"],
+            allowed_tools={"run_custom_skill", "get_volume"},
+        )
+    assert _names(frames[1][1]) == ["run_custom_skill", "get_volume"]
+    assert reply == "音量读数已经核对。" and row["holo_tools"] == ["run_custom_skill", "get_volume"]
+    volume.assert_awaited_once()
 
 
 _QUEUE = [
@@ -315,11 +454,18 @@ async def _stuck(user, tool, args, variants, outcomes, expected):
     dispatch = AsyncMock(side_effect=outcomes)
     brain = Brain("sys", [], [_schema(tool)], script.stream, dispatch, on_tool_trace=trace.append)
     reply = await brain.ask_stream(user)
-    assert reply == expected and dispatch.await_count == len(variants) + 2
+    assert reply == expected
     assert len(script.frames) == len(variants) + 4
-    assert len([t for t in trace if t.get("error") == "stuck_loop_guard"]) == 1, trace
-    actual = _tool_results(script.frames[-1][0])
-    assert len(actual) == len(variants) + 3 and actual[-1].startswith("【防死循环熔断】"), actual
+    blocked = [t for t in trace if t.get("error") == "stuck_loop_guard"]
+    if isinstance(outcomes[-1], ToolResult) and outcomes[-1].ok:
+        assert [call.args[1] for call in dispatch.await_args_list] == [*variants, args] and not blocked, trace
+        previous = _tool_results(script.frames[-2][0])
+        assert previous[-2:] == [outcomes[-1]] * 2, previous
+        assert not script.frames[-1][1], script.frames[-1][1]
+    else:
+        actual = _tool_results(script.frames[-1][0])
+        assert dispatch.await_count == len(variants) + 2 and len(blocked) == 1, trace
+        assert len(actual) == len(variants) + 3 and actual[-1].startswith("【防死循环熔断】"), actual
 
 
 async def _continuation(moss, user, prior, wanted, snippet):
@@ -471,6 +617,7 @@ async def run_group13_v1020_v1023_cognition() -> list[tuple[str, bool, str]]:
         ("no_lookup", "猜猜明天天气，不要查询", "get_weather", {"no_weather_lookup": True}),
     ):
         await rows.run(f"discover_policy_{name}", _discovery_policy, query, tool, **policy)
+    await rows.run("discover_rank_permitted", _discovery_ranks_permitted_tools)
 
     for key, user, tool, args, error, recovery in (
         ("music_hint", "今天刚下班，累得不想说话", "play_song", {},
@@ -537,6 +684,10 @@ async def run_group13_v1020_v1023_cognition() -> list[tuple[str, bool, str]]:
                                {"expression": "512.5 * 0.8"}, "410")
                 await rows.run("engine_unlock_date", _engine_unlock, moss, "帮我核对一下那天", "日期计算", "calculate_date",
                                {"operation": "offset", "base_date": "2026-11-24", "offset_days": 10}, "2026-12-04")
+                await rows.run("engine_rejects_undisclosed", _engine_rejects_undisclosed_tool, moss)
+                await rows.run("engine_failover_tools", _engine_refreshes_failover_tools, moss)
+                await rows.run("engine_failover_cloud_stream", _engine_refreshes_cloud_stream, moss)
+                await rows.run("engine_skill_disclosure", _engine_accepts_skill_disclosure, moss)
                 for case in _ACTION_CASES:
                     for outcome in ("verified", "soft_error", "no_call"):
                         await rows.run(f"retry_{case[0]}_{outcome}", _action_retry, moss, case, outcome)

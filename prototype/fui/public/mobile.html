@@ -307,6 +307,8 @@
       display: grid;
       gap: 10px;
     }
+    .m-auth__card .m-brand strong { white-space: normal; }
+    #m-voice-status { margin: 0; font-size: var(--fui-text-label); color: var(--fui-text-dim); }
     .m-auth__hint { margin: 0; font-size: 0.76rem; color: var(--fui-text-dim); line-height: 1.45; }
     .m-auth__err { margin: 0; font-size: 0.78rem; color: var(--fui-crit); }
     .m-media[hidden] { display: none; }
@@ -640,18 +642,20 @@
       <input class="m-input" id="m-input" type="text" placeholder="随时给 550W 下达指令…" autocomplete="off">
       <button class="fui-btn fui-btn--primary" type="submit">发送</button>
     </form>
+    <p id="m-voice-status" role="status" hidden></p>
   </main>
 
   <div class="m-auth" id="m-auth" hidden>
     <form class="m-auth__card" id="m-auth-form">
       <div class="m-brand">
         <span class="fui-badge" data-state="warn">AUTH</span>
-        <strong>550W · 4 位授权码验证</strong>
+        <strong data-i18n="auth.gate_title">550W · 4 位授权码验证</strong>
       </div>
-      <p class="m-auth__hint">请输入 4 位字母/数字操作员授权码（不区分大小写，用于同步专属个人配置）。</p>
-      <input class="m-input" id="m-auth-input" type="text" maxlength="4" placeholder="4 位操作员授权码…" autocomplete="off" style="text-transform: uppercase; letter-spacing: 0.25em; text-align: center">
+      <p class="m-auth__hint" data-i18n="auth.gate_hint">请输入 4 位字母/数字操作员授权码（不区分大小写，用于同步专属个人配置）。</p>
+      <input class="m-input" id="m-auth-input" type="text" maxlength="4" placeholder="4 位操作员授权码…" data-i18n-placeholder="auth.code_ph" data-i18n-label="auth.code_ph" autocomplete="off" style="text-transform: uppercase; letter-spacing: 0.25em; text-align: center">
+      <input class="m-input" name="password" type="password" autocomplete="current-password" data-i18n-label="auth.admin_password" data-i18n-placeholder="auth.admin_password" hidden disabled>
       <p class="m-auth__err" id="m-auth-err" hidden></p>
-      <button class="fui-btn fui-btn--primary" type="submit">验证并接入</button>
+      <button class="fui-btn fui-btn--primary" type="submit" data-i18n="auth.gate_submit">验证并接入</button>
     </form>
   </div>
 

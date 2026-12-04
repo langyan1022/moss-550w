@@ -6,7 +6,8 @@ from collections.abc import Awaitable, Callable, Sequence
 import re
 from typing import Any
 
-from semantic_intent import detect_semantic_action_claim
+from brain.registry import IDEMPOTENT_READONLY_TOOLS
+from semantic_intent import detect_semantic_action_claim, is_semantic_action_request
 from tool_result import ToolResult, tool_result_ok
 
 
@@ -36,7 +37,10 @@ _ON_MISSING_RECEIPT = {
     "cancel_timer": ("timer_mutation", "这次没能取消提醒或闹钟，请再试一次。"),
     "reschedule_timer": ("timer_mutation", "这次没能调整提醒或闹钟，请再试一次。"),
     "create_calendar_event": ("memory_note_calendar", "这次没能创建日程，请再试一次。"),
+    "reschedule_calendar_event": ("memory_note_calendar", "这次没能调整日程，请再试一次。"),
+    "cancel_calendar_event": ("memory_note_calendar", "这次没能取消日程，请再试一次。"),
     "save_note": ("memory_note_calendar", "这次没能保存便签，请再试一次。"),
+    "manage_note": ("memory_note_calendar", "这次没能处理那条便签，请再试一次。"),
     "ingest_knowledge": ("memory_note_calendar", "这次没能把资料存入知识库，请再试一次。"),
     "save_user_memory": ("memory_note_calendar", "这次没能保存长期记忆，请再试一次。"),
     "forget_user_memory": ("memory_note_calendar", "这次没能删除那条记忆，请再试一次。"),
@@ -63,9 +67,13 @@ def detect_unverified_action_claim(
     """Return the first high-confidence action claim without its matching receipt."""
     done = ({receipt.tool_name for receipt in receipts if receipt.ok}
             if receipts is not None else set(executed_tools))
+    attempted = {receipt.tool_name for receipt in receipts} if receipts is not None else done
     if receipts is None and (media or {}).get("selected"):
         done.update(_MEDIA_TOOLS)
-    claim = detect_semantic_action_claim(user_text, reply_text, available_tools, done)
+    claim = detect_semantic_action_claim(
+        user_text, reply_text, available_tools, done,
+        protect_note_write="manage_note" in done or bool(attempted & IDEMPOTENT_READONLY_TOOLS),
+    )
     if claim is None:
         return None
     category, fallback = _ON_MISSING_RECEIPT[claim.tool_name]
@@ -101,32 +109,60 @@ async def verify_or_retry_action_claim(
     if violation is None:
         return reply_text, None
     clear_preview()
+    if violation.tool_name == "ingest_knowledge":
+        # Ingestion can read external or local sources and make persistent changes.
+        # A completion claim is never permission to synthesize an ingestion call.
+        results = receipts or ()
+        searched = next((receipt.summary for receipt in reversed(results)
+                         if receipt.tool_name == "search_knowledge" and receipt.ok and receipt.summary.strip()), "")
+        attempted_ingest = any(receipt.tool_name == "ingest_knowledge" for receipt in results)
+        return (searched if searched and not attempted_ingest else violation.fallback_reply), violation.tool_name
+    done_tools = {r.tool_name for r in receipts if r.ok} if receipts is not None else set(executed_tools)
+    if not is_semantic_action_request(user_text, violation.tool_name, done_tools=done_tools):
+        return violation.fallback_reply, violation.tool_name
+
+    dispatched = False
+
+    async def dispatch_correction(name, args):
+        nonlocal dispatched
+        if name != violation.tool_name or dispatched:
+            return ToolResult.denied("本次纠错只能调用指定工具一次。", name)
+        dispatched = True
+        return await run_kwargs["dispatch"](name, args)
+
+    receipt_start = len(receipts or ())
     retry_kwargs = {
         **run_kwargs,
+        "tools": [schema for schema in run_kwargs.get("tools", ()) if schema["name"] == violation.tool_name],
+        "dispatch": dispatch_correction,
         "required_tool": violation.tool_name,
         "history": [*history, {"role": "user", "content": user_text}, {"role": "assistant", "content": reply_text}],
         "text": build_corrective_retry_prompt(violation),
         "on_text": None,
         "stream_prose": False,
     }
+    corrected = ""
     try:
         corrected = await holo_fn(**retry_kwargs)
     except Exception:
-        return violation.fallback_reply, violation.tool_name
+        pass
     media_after = media_getter() or {}
-    receipt_ok = (any(r.tool_name == violation.tool_name and r.ok for r in receipts)
-                  if receipts is not None else violation.tool_name in executed_tools)
+    retry_receipts = receipts[receipt_start:] if receipts is not None else ()
+    receipt = next((r for r in reversed(retry_receipts) if r.tool_name == violation.tool_name and r.ok), None)
+    receipt_ok = (receipt is not None if receipts is not None
+                  else violation.tool_name in set(executed_tools) - done_tools)
     if violation.tool_name in _MEDIA_TOOLS:
         receipt_ok = receipt_ok and _playback_receipt(media_after)
     if not receipt_ok:
         return violation.fallback_reply, violation.tool_name
-    if isinstance(corrected, ToolResult):
-        return (corrected if corrected.ok else violation.fallback_reply), violation.tool_name
-    still_violated = detect_unverified_action_claim(
+    verified_reply = receipt.summary if receipt else violation.fallback_reply
+    if not corrected or (isinstance(corrected, ToolResult) and not corrected.ok):
+        return verified_reply, violation.tool_name
+    still_violated = not isinstance(corrected, ToolResult) and detect_unverified_action_claim(
         user_text=user_text, reply_text=corrected, available_tools=available_tools,
         executed_tools=executed_tools, media=media_after, receipts=receipts,
     )
-    return (corrected if still_violated is None else violation.fallback_reply), violation.tool_name
+    return (verified_reply if still_violated else corrected), violation.tool_name
 
 
 def evaluate_tool_receipt(

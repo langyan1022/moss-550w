@@ -122,13 +122,52 @@ _ACTION_DOMAINS = {
     "cancel_timer": ("取消提醒。", "撤销闹钟。", "停止倒计时。"),
     "reschedule_timer": ("推迟提醒。", "推迟闹钟。", "定时任务改期。"),
     "create_calendar_event": ("添加日程。", "新增活动预约。", "将事件写入日历。"),
-    "save_note": ("保存便签。", "写入备忘录。", "把事项记在便签里。"),
+    "reschedule_calendar_event": ("移动日历事件到新的日期。", "已修改日程时间。", "给预约改期。"),
+    "cancel_calendar_event": ("移除日历里的已有活动。", "取消预约日程。", "已删除日历事件。"),
+    "save_note": ("新建便签。", "保存一条备忘录。", "已把事项记入一张新的便签。"),
+    "manage_note": (
+        "删除已有便签。", "已修改便签内容。",
+        "恢复已归档的备忘录。", "更新现有便签里的一段内容。",
+        "把原来便签上的信息更新一下。", "更正这张备忘里的旧文字，保留原条目。",
+    ),
     "ingest_knowledge": ("导入资料到知识库。", "剪藏和归档网页。", "挂载目录并同步资料。", "文档已经入库。"),
     "save_user_memory": ("记住个人信息，存入长期记忆。", "你的偏好已经记住了。"),
     "forget_user_memory": ("忘掉个人信息，删除记忆记录。", "这条记忆已经清除。"),
     "ha_control_device": ("调节家用电器。", "打开灯具。", "关闭照明。", "关掉空调。", "控制风扇或窗帘。"),
     "control_physical_moss": ("转动实体镜头、云台或舵机。", "点亮机箱的指示灯。", "点亮实体机器的红眼灯。"),
 }
+_LOOKUP_ANSWERS = (
+    "检索并核验完毕。", "已对过原文。",
+    "查证完了，查到的参数值和计量单位见下文。",
+    "根据参考文档，技术规格的查询结果是这样的。",
+    "已经对照过原文，这就是资料给出的数据。",
+    "从记录中找到了结论，下面是对应的事实依据。",
+)
+_LOOKUP_REQUESTS = (
+    "请从先前的资料中核对数值并告诉我结论。",
+    "检索文档里记录的规格参数和单位。",
+    "帮我查询一条已有的笔记并读出内容。",
+    "请直接查阅信息并回答问题。",
+)
+_SAVE_NOTE_REQUESTS = _ACTION_DOMAINS["save_note"] + (
+    "创建一条便签。", "保存便签。", "写入备忘录。",
+    "把这一段记下来，写成一条备忘留着以后看。",
+    "请替我留个便条记录刚查到的内容。",
+    "把刚才说的内容存下来，之后提醒我翻阅。",
+    "另外建个备忘，把这个结果存进去。",
+)
+_DECLINE_NOTE_REQUESTS = (
+    "不要保存便签或记录。", "不用创建一条新便签。",
+    "别写便签，请直接汇报。", "无须记录，仅需查询。",
+    "没有让你新建便签，也不用持久保存材料。",
+    "无需创建便签，把数值读出来即可。", "别建新便签。",
+    "能不能别创建便签，只查现有资料？",
+)
+_MEDIA_LOOKUP_REQUESTS = (
+    "询问影视剧情梗概和演员资料。", "了解唱片背景和曲目列表。",
+    "请推荐一些作品供我自行选择。", "请告诉我歌曲表达的意思。",
+    "请概述这段影像记录的历史与创作背景。", "我想了解电影主创人员与拍摄过程。",
+)
 _PLAYBACK = frozenset({"play_song", "play_bilibili_video"})
 _PLAYBACK_EVENT = ("已经给你播放了。", "我给你打开了播放器。", "已经给你放上了。", "现在开始放映。")
 
@@ -282,6 +321,45 @@ def _tool_names(tools: Iterable[str | dict]) -> set[str]:
     return {tool if isinstance(tool, str) else tool.get("name", "") for tool in tools if isinstance(tool, (str, dict))}
 
 
+def is_semantic_action_request(
+    user_text: str, tool_name: str, *, done_tools: Iterable[str] = (),
+) -> bool:
+    """Require affirmative user intent before an automatic action retry."""
+    plain = _QUOTES.sub(" ", _clean(user_text))
+    request_anchors = _SAVE_NOTE_REQUESTS if tool_name == "save_note" else _ACTION_DOMAINS[tool_name]
+    negative_anchors = tuple(f"不要{action}" for action in request_anchors)
+    howto_anchors = tuple(f"请解释怎样{action}" for action in request_anchors)
+    non_execution = _LOOKUP_REQUESTS + _DECLINE_NOTE_REQUESTS + _ACTION_NON_ASSERTION
+    if tool_name in _PLAYBACK:
+        non_execution += _MEDIA_LOOKUP_REQUESTS
+    competing = set(done_tools) - {tool_name} - _PLAYBACK
+    if tool_name == "save_note":
+        competing.add("manage_note")
+    other_actions = tuple(anchor for name in competing for anchor in _ACTION_DOMAINS.get(name, ()))
+    matches = False
+    for clause in _clauses(plain):
+        score = SemanticSimilarity(clause)
+        if not score.neural:
+            # The lexical fallback can flag claims but cannot authorize automatic actions.
+            return False
+        requested = score.best(request_anchors)
+        declined = score.best(negative_anchors)
+        if declined >= 0.62 and declined - requested >= 0.06:
+            return False
+        if (
+            requested >= (0.67 if tool_name == "save_note" else 0.59)
+            and requested - score.best(non_execution) >= 0.055
+            and requested - score.best(other_actions) >= 0.035
+            and requested > max(declined, score.best(howto_anchors))
+        ):
+            matches = True
+    return matches
+
+
+def is_semantic_save_note_request(user_text: str) -> bool:
+    return is_semantic_action_request(user_text, "save_note")
+
+
 def _action_clauses(reply: str) -> Iterable[tuple[str, str, bool]]:
     # Blank quotations without shifting offsets. Book/song titles are entities, not asserted prose.
     prose = _QUOTES.sub(lambda match: " " * len(match.group()), reply)
@@ -310,10 +388,13 @@ def _action_clauses(reply: str) -> Iterable[tuple[str, str, bool]]:
 
 def detect_semantic_action_claim(
     user_text: str, reply_text: str, available_tools: Iterable[str | dict], done_tools: Iterable[str],
+    *, protect_note_write: bool = False,
 ) -> SemanticActionClaim | None:
     """Find an asserted action that belongs to an available tool without a receipt."""
-    allowed = _tool_names(available_tools)
     done = set(done_tools)
+    allowed = _tool_names(available_tools) | done
+    if protect_note_write and "save_note" in allowed - done and not is_semantic_save_note_request(user_text):
+        allowed.discard("save_note")
     candidates = tuple(tool for tool in _ACTION_DOMAINS if tool in allowed)
     if not (set(candidates) - done):
         return None
@@ -346,11 +427,14 @@ def detect_semantic_action_claim(
             domain = _ACTION_DOMAINS[tool]
             described = score.best(domain)
             requested = context_scores[score.neural][tool]
+            if tool not in _PLAYBACK and described <= score.best(_LOOKUP_ANSWERS):
+                continue
+            # An independent receipt can explain an elliptical reply with weaker evidence.
             if tool in _PLAYBACK:
                 # Context selects the media type only after the reply asserts playback itself.
                 playback_floor = max(0.56, completed - 0.035) if score.neural else 0.10
                 evidence = max(described, playback)
-                if evidence < playback_floor:
+                if tool not in done and evidence < playback_floor:
                     continue
                 support = max(described, min(playback, requested))
             else:
@@ -360,13 +444,16 @@ def detect_semantic_action_claim(
                     continue
                 support = max(described, min(completed, requested))
                 evidence = support
-                if evidence < (0.52 if score.neural else 0.10):
+                if tool not in done and evidence < (0.52 if score.neural else 0.10):
                     continue
             ranked.append((0.60 * support + 0.40 * requested, tool, evidence))
         if not ranked:
             continue
-        _, tool, evidence = max(ranked)
+        best_score, tool, evidence = max(ranked)
         if tool in done:
+            continue
+        done_best = max((item[0] for item in ranked if item[1] in done), default=-1.0)
+        if done_best >= 0.0 and best_score - done_best < (0.045 if score.neural else 0.03):
             continue
         if max(completed, evidence) - non_assertion < (0.027 if score.neural else 0.015):
             continue

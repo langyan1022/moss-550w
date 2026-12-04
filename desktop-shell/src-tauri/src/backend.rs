@@ -129,19 +129,25 @@ impl BackendManager {
     }
 
     pub fn probe_health(&self) -> Option<HealthProbe> {
-        let client = build_loopback_client(2)?;
+        self.probe_health_with_timeout(Duration::from_secs(2))
+    }
+
+    pub fn probe_health_with_timeout(&self, timeout: Duration) -> Option<HealthProbe> {
+        let client = build_loopback_client(timeout)?;
         let base_url = {
             let guard = self.lock_inner();
             guard.url.clone()
         };
         let health_url = format!("{base_url}/api/health");
         let response = client.get(&health_url).send().ok()?;
-        if !response.status().is_success() {
+        if response.status() != reqwest::StatusCode::OK {
             return None;
         }
         let payload: Value = response.json().ok()?;
         let app_name = payload.get("app").and_then(Value::as_str)?;
-        if app_name != EXPECTED_HEALTH_APP {
+        let ready = payload.get("status").and_then(Value::as_str) == Some("ok")
+            || payload.get("ok").and_then(Value::as_bool) == Some(true);
+        if app_name != EXPECTED_HEALTH_APP || !ready {
             return None;
         }
         let pid = payload
@@ -383,7 +389,7 @@ impl BackendManager {
         if let Some(proto_dir) = prototype_dir {
             let instance_path = proto_dir.join("data").join("instance.json");
             if let Some(token) = read_instance_token(&instance_path) {
-                if let Some(client) = build_loopback_client(2) {
+                if let Some(client) = build_loopback_client(Duration::from_secs(2)) {
                     let shutdown_url = format!("{base_url}/api/shutdown");
                     let _ = client
                         .post(&shutdown_url)
@@ -432,10 +438,11 @@ fn snapshot_from_guard(guard: &BackendInner) -> BackendStatus {
     }
 }
 
-fn build_loopback_client(timeout_secs: u64) -> Option<Client> {
+fn build_loopback_client(timeout: Duration) -> Option<Client> {
     Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
         .build()
         .ok()
 }

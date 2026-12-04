@@ -171,15 +171,15 @@ def search_tool_specs(
         excluded.update(spec.name for spec in ALL_TOOL_SPECS if spec.domain in {"memory", "notes", "sag", "dream"})
     if no_weather_lookup:
         excluded.add("get_weather")
-    ranked = []
-    rows = _rank(clean).rows
-    minimum = rows[0][0] * relative_score if rows else 0.0
-    for score, idx in rows:
-        if score < minimum:
-            break
-        spec = ALL_TOOL_SPECS[idx]
-        if (spec.name in excluded or not is_host_owner and spec.name in HOST_ONLY_TOOL_NAMES
-                or allowed_tools is not None and spec.name not in allowed_tools):
-            continue
-        ranked.append(spec)
+    if not is_host_owner:
+        excluded.update(HOST_ONLY_TOOL_NAMES)
+    permitted = [
+        (score, spec) for score, idx in _rank(clean).rows
+        if (spec := ALL_TOOL_SPECS[idx]).name not in excluded
+        and (allowed_tools is None or spec.name in allowed_tools)
+    ]
+    if not permitted:
+        return []
+    minimum = permitted[0][0] * relative_score
+    ranked = [spec for score, spec in permitted if score >= minimum]
     return ranked[:max(1, min(8, int(limit)))]

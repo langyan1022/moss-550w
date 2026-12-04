@@ -1,10 +1,30 @@
-const MOSS_CACHE = 'moss-fui-v8-shell-v1';
+const MOSS_CACHE_PREFIX = 'moss-fui-';
+const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.1-shell-v1`;
 const PRECACHE_URLS = [
   '/mobile',
   '/vendor/fui.css',
   '/styles/console.css',
+  '/styles/console-neural.css',
+  '/styles/console-emotion-think.css',
   '/styles/fonts.css',
   '/vendor/logos/550w.svg',
+  '/vendor/logos/ueg-emblem.svg',
+  '/js/mobile.js',
+  '/js/i18n.js',
+  '/js/dialogue-markdown.js',
+  '/js/brain/gen-widget.js',
+  '/js/weather-submission.js',
+  '/js/safe-web.js',
+  '/js/mic-selector.js',
+  '/js/hud/utils.js',
+  '/js/hud/media-embed-deck.js',
+  '/js/mobile/auth-session.js',
+  '/js/mobile/voice-bridge.js',
+  '/js/mobile/tactical-ui.js',
+  '/js/mobile/media-bar.js',
+  '/js/mobile/pwa-push-mcp.js',
+  '/js/mobile/bilibili-turn-view.js',
+  '/js/mobile/delegated-vox-queue.js',
 ];
 
 const IMMUTABLE_EXT_RE = /\.(?:glb|wasm|tflite|task|svg|woff2?|png|webp)$/i;
@@ -12,14 +32,18 @@ const SHELL_EXT_RE = /\.(?:css|js|mjs|html)$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(MOSS_CACHE).then((cache) => cache.addAll(PRECACHE_URLS).catch(() => {})).then(() => self.skipWaiting()),
+    caches.open(MOSS_CACHE)
+      .then((cache) => cache.addAll(PRECACHE_URLS.map((url) => new Request(url, { cache: 'reload' }))))
+      .then(() => self.skipWaiting()),
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== MOSS_CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys
+        .filter((key) => key.startsWith(MOSS_CACHE_PREFIX) && key !== MOSS_CACHE)
+        .map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });

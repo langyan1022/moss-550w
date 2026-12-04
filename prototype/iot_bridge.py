@@ -29,6 +29,7 @@ import sqlite3
 import threading
 from time import time
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import aiohttp
 
@@ -154,8 +155,10 @@ def live_hardware_ops(iot) -> dict:
     if not isinstance(servo, dict):
         servo = {}
     screen = hw.get("screen")
+    connection_check = getattr(iot, "is_physical_connected", None)
     frame = {
         "seq": int(hw["seq"]),
+        "boot_id": str(hw.get("boot_id") or "")[:16],
         "ts": int(hw.get("ts") or 0),
         "mode": str(hw.get("mode") or "standby")[:20],
         "servo": {
@@ -164,7 +167,7 @@ def live_hardware_ops(iot) -> dict:
             "gesture": str(servo.get("gesture") or "idle")[:24],
             "speed": float(servo.get("speed") or 0.6),
         },
-        "physical_connected": bool(hw.get("physical_connected", False)),
+        "physical_connected": bool(connection_check() if callable(connection_check) else hw.get("physical_connected")),
         "digital_twin": bool(hw.get("digital_twin", True)),
         "screen_line2": redact_secrets(str(screen.get("line2") or ""))[:48] if isinstance(screen, dict) else "",
     }
@@ -174,11 +177,15 @@ def live_hardware_ops(iot) -> dict:
 class IoTAndHardwareBridge:
     """Unified Home Assistant + Physical 550W Embodiment Bridge."""
 
-    def __init__(self, db: sqlite3.Connection, *, db_lock: threading.RLock | None = None, on_log=None, on_alert=None):
+    def __init__(
+        self, db: sqlite3.Connection, *, db_lock: threading.RLock | None = None,
+        on_log=None, on_alert=None, on_frame=None,
+    ):
         self.db = db
         self._db_lock = db_lock or threading.RLock()
         self.on_log = on_log
         self.on_alert = on_alert
+        self.on_frame = on_frame
         self._hw_nonce_lock = threading.Lock()
         self._seen_hw_nonces: dict[str, int] = {}
         self._init_schema()
@@ -187,11 +194,16 @@ class IoTAndHardwareBridge:
 
         # Physical 550W Hardware State Frame (moss-hw-v2 + ESP32-S3 Satellite Telemetry)
         self.hw_seq = 0
+        self.hw_boot_id = uuid4().hex[:12]
         self.hw_subscribers: set[asyncio.Event] = set()
+        self.hw_device_subscribers: set[asyncio.Event] = set()
         self._webhook_tasks: set[asyncio.Task] = set()
         self.hw_state = {
             "protocol": "moss-hw-v2",
             "seq": 0,
+            "boot_id": self.hw_boot_id,
+            "digital_twin": True,
+            "physical_connected": False,
             "mode": "standby",
             "led": dict(LED_PRESETS["standby"]),
             "servo": {"yaw_deg": 0.0, "pitch_deg": 0.0, "speed": 0.6, "gesture": "idle"},
@@ -215,7 +227,9 @@ class IoTAndHardwareBridge:
             "chassis_temp_c": None,
             "last_button": None,
             "last_seen_at": None,
+            "last_seen_ts": None,
         }
+        self.hw_state["physical_connected"] = self.is_physical_connected()
 
     def _init_schema(self):
         with self._db_lock, self.db:
@@ -508,11 +522,28 @@ class IoTAndHardwareBridge:
         }
 
     # ── 2. Physical 550W Hardware Embodiment Protocol (`moss-hw-v1`) ──
+    def _has_live_telemetry(self) -> bool:
+        last_seen = self.hw_sensors.get("last_seen_ts")
+        return bool(self.hw_sensors.get("connected") and last_seen is not None and 0 <= time() - last_seen <= 60)
+
     def is_physical_connected(self) -> bool:
         return bool(self.config.get("hw_enabled") and (
-            self.hw_sensors.get("connected") or self.hw_subscribers
+            self._has_live_telemetry() or self.hw_device_subscribers
             or str(self.config.get("hw_webhook_url") or "").strip()
         ))
+
+    def hardware_frame_snapshot(self) -> dict:
+        self.hw_state["physical_connected"] = self.is_physical_connected()
+        return copy.deepcopy(self.hw_state)
+
+    def subscribe_hardware(self, signal: asyncio.Event, *, role: str = "monitor") -> None:
+        self.hw_subscribers.add(signal)
+        if role == "device":
+            self.hw_device_subscribers.add(signal)
+
+    def unsubscribe_hardware(self, signal: asyncio.Event) -> None:
+        self.hw_subscribers.discard(signal)
+        self.hw_device_subscribers.discard(signal)
 
     def push_hardware_frame(
         self,
@@ -545,9 +576,6 @@ class IoTAndHardwareBridge:
         if screen_level in {"ok", "info", "warn", "crit"}:
             self.hw_state["screen"]["level"] = screen_level
 
-        physical_connected = self.is_physical_connected()
-        self.hw_state["physical_connected"] = physical_connected
-        self.hw_state["digital_twin"] = not physical_connected
         self.hw_seq += 1
         self.hw_state["seq"] = self.hw_seq
         self.hw_state["updated_at"] = _now_iso()
@@ -560,7 +588,12 @@ class IoTAndHardwareBridge:
             source="HW550W",
             level="info",
         )
-        snap = copy.deepcopy(self.hw_state)
+        snap = self.hardware_frame_snapshot()
+        if self.on_frame:
+            try:
+                self.on_frame()
+            except Exception:
+                self._log("Hardware frame notification failed", source="HW550W", level="warn")
         if self.config["hw_enabled"] and self.config["hw_webhook_url"]:
             try:
                 t = asyncio.get_running_loop().create_task(self._post_webhook(snap))
@@ -581,10 +614,12 @@ class IoTAndHardwareBridge:
         except Exception:
             pass
 
-    def ingest_hardware_telemetry(self, payload: dict) -> dict:
+    def ingest_hardware_telemetry(self, payload: dict, *, authenticated: bool = False) -> dict:
         """Accept sensor/radar/button telemetry from a physical MOSS 550W chassis (ESP32/Pi)."""
-        self.hw_sensors["connected"] = True
-        self.hw_sensors["last_seen_at"] = _now_iso()
+        if authenticated:
+            self.hw_sensors["connected"] = True
+            self.hw_sensors["last_seen_at"] = _now_iso()
+            self.hw_sensors["last_seen_ts"] = time()
         for key in ("person_present", "distance_cm", "ambient_lux", "chassis_temp_c", "last_button"):
             if key in payload:
                 self.hw_sensors[key] = payload[key]
@@ -604,7 +639,7 @@ class IoTAndHardwareBridge:
                 bypass_budget=True,
             )
             self.push_hardware_frame(mode="listening", gesture="look_user", screen_line2="LISTENING")
-        return dict(self.hw_sensors)
+        return dict(self.hw_sensors, connected=self._has_live_telemetry())
 
     async def ha_mcp_discover(self, *, mcp_url: str = "") -> dict:
         """Connect to Home Assistant's native Streamable HTTP MCP endpoint dynamically without leaking tokens to disk."""
@@ -766,8 +801,8 @@ class IoTAndHardwareBridge:
             ]
         return {
             "config": self.public_config(),
-            "hardware_frame": dict(self.hw_state),
-            "hardware_sensors": dict(self.hw_sensors),
+            "hardware_frame": self.hardware_frame_snapshot(),
+            "hardware_sensors": dict(self.hw_sensors, connected=self._has_live_telemetry()),
             "hardware_stream_subscribers": len(self.hw_subscribers),
             "recent_actions": recent_actions,
         }

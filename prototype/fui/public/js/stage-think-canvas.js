@@ -85,12 +85,13 @@ export function drawQuantumPulseMatrix(ctx, canvasOrW, stateOrH, nowOrState, sup
   if (!state) return { hitTargets: [] };
   const opts = suppliedOpts && typeof suppliedOpts === 'object' ? suppliedOpts : {};
   const rect = canvasEl?.getBoundingClientRect?.() || {};
+  if (rect.width < 2 || rect.height < 2) return { hitTargets: [] };
   const w = Math.max(1, Math.round(directSize ? canvasOrW : (rect.width || canvasEl?.width || 336)));
   const h = Math.max(1, Math.round(directSize ? stateOrH : (rect.height || canvasEl?.height || 124)));
   const full = typeof opts.full === 'boolean' ? opts.full : (w >= 460 && h >= 260);
   const dpr = clamp(Number(opts.dpr) || 1, 1, 2);
+  const pw = Math.min(2048, Math.round(w * dpr)), ph = Math.min(2048, Math.round(h * dpr));
   if (canvasEl) {
-    const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
     if (canvasEl.width !== pw || canvasEl.height !== ph) { canvasEl.width = pw; canvasEl.height = ph; }
   }
   const phaseIdx = clamp(Math.round(Number(state.phaseIdx) || 0), 0, THINK_STAGES.length - 1);
@@ -101,7 +102,7 @@ export function drawQuantumPulseMatrix(ctx, canvasOrW, stateOrH, nowOrState, sup
   const memoryOrbs = memoryOrbsFor(norm, opts);
   const tokens = state.isAmbient ? null : buildStreamTokens(norm);
   ctx.save();
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.setTransform(canvasEl ? pw / w : dpr, 0, 0, canvasEl ? ph / h : dpr, 0, 0);
   const renderOpts = {
     timeSec: sec,
     dtSec: Number(opts.dtSec) || 0,

@@ -50,6 +50,7 @@ export function createMobileVoiceBridge({
   audioEl,
   onSendText,
   onFlashError,
+  onVoiceprintRejected,
   onAuthRequired,
   onCaptionState,
   onIdle,
@@ -405,6 +406,7 @@ export function createMobileVoiceBridge({
   }
 
   function startMobileStreamSession() {
+    const generation = micOpenGen;
     liveStreamSession = null;
     liveStreamFailed = false;
     closeMobileVoiceWs();
@@ -422,7 +424,7 @@ export function createMobileVoiceBridge({
           for (const chunk of queued) ws.send(chunk);
         };
         ws.onmessage = (ev) => {
-          if (typeof ev.data !== 'string') return;
+          if (liveVoiceWs !== ws || typeof ev.data !== 'string') return;
           let msg = null;
           try { msg = JSON.parse(ev.data); } catch { return; }
           const w = msg?.seq != null ? liveVoiceWaiters.get(msg.seq) : null;
@@ -456,10 +458,11 @@ export function createMobileVoiceBridge({
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
+        if (generation !== micOpenGen) return;
         if (d?.session) liveStreamSession = d.session;
         else liveStreamFailed = true;
       })
-      .catch(() => { liveStreamFailed = true; });
+      .catch(() => { if (generation === micOpenGen) liveStreamFailed = true; });
   }
 
   function enqueueMobileStreamChunk(floatChunk, rate, preEncodedPcm16 = null) {
@@ -482,24 +485,24 @@ export function createMobileVoiceBridge({
       }
     }
     if (liveStreamFailed) return;
+    const generation = micOpenGen;
     liveStreamChain = liveStreamChain.then(async () => {
-      if (liveStreamFailed || !liveStreamSession) return;
+      if (generation !== micOpenGen || liveStreamFailed || !liveStreamSession) return;
       const resp = await fetch(`/api/transcribe/stream/chunk?session=${encodeURIComponent(liveStreamSession)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: raw,
       });
-      if (!resp.ok) liveStreamFailed = true;
-    }).catch(() => { liveStreamFailed = true; });
+      if (generation === micOpenGen && !resp.ok) liveStreamFailed = true;
+    }).catch(() => { if (generation === micOpenGen) liveStreamFailed = true; });
   }
 
   async function resetMobileStreamSession(sid) {
-    closeMobileVoiceWs();
     if (!sid) return;
     await fetch('/api/transcribe/stream/reset', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: sid }),
     }).catch(() => {});
   }
 
-  async function transcribeMobileAudio(merged, rate) {
+  async function transcribeMobileAudio(merged, rate, generation) {
     const activeWs = liveVoiceWs;
     if (activeWs && activeWs.readyState === WebSocket.CONNECTING) {
       await new Promise((resolve) => {
@@ -510,6 +513,7 @@ export function createMobileVoiceBridge({
         activeWs.addEventListener('error', done, { once: true });
       });
     }
+    if (generation !== micOpenGen) return null;
     const srcRate = Number(rate) || 48000;
     let peak = 0;
     for (let i = 0; i < merged.length; i += 64) {
@@ -528,12 +532,15 @@ export function createMobileVoiceBridge({
           });
           liveVoiceWs.send(JSON.stringify({ op: 'commit', seq, preview: false }));
         });
+        if (generation !== micOpenGen) return null;
         closeMobileVoiceWs();
+        if (res?.voiceprint_rejected === true) return { status: 200, data: res };
         if (res?.type !== 'final') throw new Error('ws incomplete');
         const wsText = String(res?.text || '').trim();
         if (!wsText && hadSpeech) throw new Error('ws empty speech');
         return { status: 200, data: { text: wsText } };
       } catch {
+        if (generation !== micOpenGen) return null;
         closeMobileVoiceWs();
       }
     } else {
@@ -542,6 +549,7 @@ export function createMobileVoiceBridge({
     try {
       await liveStreamChain;
     } catch { /* ignore */ }
+    if (generation !== micOpenGen) return null;
     const sid = liveStreamSession;
     liveStreamSession = null;
     if (sid && !liveStreamFailed) {
@@ -559,6 +567,7 @@ export function createMobileVoiceBridge({
     } else if (sid) {
       await resetMobileStreamSession(sid);
     }
+    if (generation !== micOpenGen) return null;
     const maxHttpSamples = Math.floor(30 * srcRate);
     const httpClip = merged.length > maxHttpSamples ? merged.subarray(merged.length - maxHttpSamples) : merged;
     const resp = await fetch('/api/transcribe', {
@@ -581,7 +590,11 @@ export function createMobileVoiceBridge({
     try { micNodeSrc?.disconnect(); } catch { /* ignore */ }
     try { micNodeGain?.disconnect(); } catch { /* ignore */ }
     const proc = micNodeProc;
+    const ctx = micCtx;
+    const releaseLock = micLockRelease;
     micNodeSrc = null; micNodeProc = null; micNodeGain = null;
+    micCtx = null;
+    micLockRelease = null;
     if (proc) {
       if (proc.port) {
         await new Promise((resolve) => {
@@ -599,13 +612,20 @@ export function createMobileVoiceBridge({
       proc.onaudioprocess = null;
       try { proc.disconnect(); } catch { /* ignore */ }
     }
-    const ctx = micCtx;
-    micCtx = null;
     if (ctx) await ctx.close?.().catch(() => {});
-    if (micLockRelease) {
-      try { micLockRelease(); } catch { /* ignore */ }
-      micLockRelease = null;
-    }
+    try { releaseLock?.(); } catch { /* ignore */ }
+  }
+
+  function discardCapture() {
+    micOpenGen += 1;
+    const sid = liveStreamSession;
+    liveStreamSession = null;
+    liveStreamFailed = true;
+    micChunks = [];
+    closeMobileVoiceWs();
+    void resetMobileStreamSession(sid);
+    void releaseMicResources();
+    if (micBtn) micBtn.textContent = '语音';
   }
 
   ttsBtn?.addEventListener('click', () => {
@@ -632,24 +652,28 @@ export function createMobileVoiceBridge({
       stoppingMic = true;
       micBtn.disabled = true;
       micBtn.textContent = '识别中';
+      const generation = micOpenGen;
       const rate = micCtx?.sampleRate || 48000;
       try {
         await releaseMicResources();
+        if (generation !== micOpenGen) return;
         const total = micChunks.reduce((n, b) => n + b.length, 0);
         const merged = new Float32Array(total);
         let off = 0;
         for (const c of micChunks) { merged.set(c, off); off += c.length; }
         micChunks = [];
-        const res = await transcribeMobileAudio(merged, rate);
+        const res = await transcribeMobileAudio(merged, rate, generation);
+        if (!res || generation !== micOpenGen) return;
         if (res.status === 401) {
           onAuthRequired?.('需要重新验证 4 位授权码');
         } else if (res.status === 200) {
-          if (res.data?.text) await onSendText?.(res.data.text);
+          if (res.data?.voiceprint_rejected === true) onVoiceprintRejected?.();
+          else if (res.data?.text) await onSendText?.(res.data.text);
         } else {
           onFlashError?.(`HTTP ${res.status}`);
         }
       } catch {
-        onFlashError?.('ASR ERR');
+        if (generation === micOpenGen) onFlashError?.('ASR ERR');
       } finally {
         stoppingMic = false;
         micBtn.disabled = false;
@@ -699,6 +723,7 @@ export function createMobileVoiceBridge({
       micStream = stream;
       micCtx = new AudioContext();
       await micCtx.resume().catch(() => {});
+      if (myGen !== micOpenGen) return;
       micNodeSrc = micCtx.createMediaStreamSource(micStream);
       micChunks = [];
       startMobileStreamSession();
@@ -713,6 +738,7 @@ export function createMobileVoiceBridge({
         }
         const worklet = new AudioWorkletNode(micCtx, 'moss-voice-capture', { processorOptions: { emitPcm16: true } });
         worklet.port.onmessage = (ev) => {
+          if (myGen !== micOpenGen) return;
           const d = ev.data;
           const rawFloat = d instanceof Float32Array ? d : d?.f32;
           if (rawFloat instanceof Float32Array && rawFloat.length) {
@@ -733,6 +759,7 @@ export function createMobileVoiceBridge({
         let spPhase = 0;
         const step = (Number(rate) || 48000) / 16000;
         proc.onaudioprocess = (ev) => {
+          if (myGen !== micOpenGen) return;
           const copy = new Float32Array(ev.inputBuffer.getChannelData(0));
           if (!copy.length) return;
           micChunks.push(copy);
@@ -770,6 +797,8 @@ export function createMobileVoiceBridge({
       }
       micBtn.textContent = '结束';
     } catch {
+      if (myGen !== micOpenGen) return;
+      closeMobileVoiceWs();
       await resetMobileStreamSession(liveStreamSession);
       liveStreamSession = null;
       micChunks = [];
@@ -783,6 +812,7 @@ export function createMobileVoiceBridge({
 
   return {
     speakReply,
+    discardCapture,
     stopSpeakAudio: () => stopSpeakAudio({ scheduleIdle: true }),
     shouldAutoSpeak: () => Boolean(ttsOn && !micStream && !openingMic),
     isTtsEnabled: () => ttsOn,
@@ -805,9 +835,7 @@ export function createMobileVoiceBridge({
         voiceBackendAbort.abort();
         voiceBackendAbort = null;
       }
-      micOpenGen += 1;
-      closeMobileVoiceWs();
-      void releaseMicResources();
+      discardCapture();
       stopSpeakAudio({ scheduleIdle: false });
     },
   };

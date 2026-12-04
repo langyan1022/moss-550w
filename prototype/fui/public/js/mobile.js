@@ -1,12 +1,13 @@
-import { t } from '/js/i18n.js';
-import { renderSafeMarkdown } from '/js/dialogue.js';
-import { renderGenerativeWidget } from '/js/brain-deck.js';
+import { initialLocale, setLocale, t } from '/js/i18n.js';
+import { renderSafeMarkdown } from '/js/dialogue-markdown.js';
+import { renderGenerativeWidget } from '/js/brain/gen-widget.js';
 import { createWeatherSubmissions, delegatedKindMeta, getDelegatedJob } from '/js/weather-submission.js';
 import { createMobileVoiceBridge } from './mobile/voice-bridge.js';
 import { createMobileTacticalUi } from './mobile/tactical-ui.js';
 import { createMobileMediaBar } from './mobile/media-bar.js';
 import { buildExtrasHtml, createMobilePwaPushMcp } from './mobile/pwa-push-mcp.js';
 import { renderMobileBilibiliTurn } from './mobile/bilibili-turn-view.js';
+import { createMobileAuth } from './mobile/auth-session.js';
 
 const feed = document.getElementById('m-feed');
 const form = document.getElementById('m-form');
@@ -19,12 +20,10 @@ const ttsBtn = document.getElementById('m-tts');
 const micBtn = document.getElementById('m-mic');
 const newChatBtn = document.getElementById('m-new-chat');
 const audioEl = document.getElementById('m-audio');
-const authOverlay = document.getElementById('m-auth');
-const authForm = document.getElementById('m-auth-form');
-const authInput = document.getElementById('m-auth-input');
-const authErr = document.getElementById('m-auth-err');
 const authChip = document.getElementById('m-auth-chip');
 const shellEl = document.querySelector('.m-shell');
+const voiceStatus = shellEl.querySelector('#m-voice-status');
+setLocale(initialLocale(), { persist: false });
 
 function mkBadge(state, text) {
   const el = document.createElement('span');
@@ -53,30 +52,21 @@ let firstRenderDone = false;
 let lastSpokenTurn = '';
 let isAdminRole = true;
 let activeOwnerCode = 'MOSS';
-let authRequiredMode = true;
+let ownerGen = 0;
 let es = null;
+let voiceStatusTimer = 0;
 
-function openAuthPrompt(msg, { switchMode = false } = {}) {
-  authRequiredMode = !switchMode;
-  if (!switchMode && es) { es.close(); es = null; }
-  authOverlay.hidden = false;
-  if (shellEl) shellEl.inert = true;
-  authErr.textContent = msg || '';
-  authErr.hidden = !msg;
-  if (authInput) { authInput.value = ''; authInput.focus(); }
-}
-authOverlay?.addEventListener('click', (ev) => {
-  if (!authRequiredMode && ev.target === authOverlay) {
-    authOverlay.hidden = true;
-    if (shellEl) shellEl.inert = false;
-  }
+const authSession = createMobileAuth({
+  doc: document,
+  authOverlay: document.getElementById('m-auth'),
+  authForm: document.getElementById('m-auth-form'),
+  authInput: document.getElementById('m-auth-input'),
+  authErr: document.getElementById('m-auth-err'),
+  authChip, shellEl, applyRole, connectLive,
+  closeLive() { if (es) { es.close(); es = null; } },
+  markOffline() { if (linkEl) { linkEl.textContent = 'OFFLINE'; linkEl.dataset.state = 'warn'; } },
 });
-document.addEventListener('keydown', (ev) => {
-  if (!authRequiredMode && ev.key === 'Escape' && !authOverlay.hidden) {
-    authOverlay.hidden = true;
-    if (shellEl) shellEl.inert = false;
-  }
-});
+const { openAuthPrompt } = authSession;
 
 function flashLinkError(msg) {
   linkEl.dataset.state = 'warn';
@@ -84,12 +74,14 @@ function flashLinkError(msg) {
 }
 
 async function postJson(url, body) {
+  const generation = ownerGen;
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   const data = await resp.json().catch(() => null);
+  if (generation !== ownerGen) return null;
   if (resp.status === 401) {
     openAuthPrompt((data && data.error) || '需要重新验证 4 位授权码');
     return null;
@@ -102,10 +94,12 @@ async function postJson(url, body) {
 }
 
 async function loadModels() {
+  const generation = ownerGen;
   try {
     const resp = await fetch('/api/models', { cache: 'no-store' });
     if (!resp.ok) return;
     const data = await resp.json();
+    if (generation !== ownerGen) return;
     const items = data.models || [];
     modelSel.replaceChildren();
     for (const m of items) {
@@ -120,10 +114,12 @@ async function loadModels() {
 }
 
 async function loadPresets() {
+  const generation = ownerGen;
   try {
     const resp = await fetch('/api/system/presets', { cache: 'no-store' });
     if (!resp.ok) return;
     const data = await resp.json().catch(() => null);
+    if (generation !== ownerGen) return;
     if (data && typeof data === 'object') tacticalUi.syncPreset(data.active || '');
   } catch { /* ignore */ }
 }
@@ -165,6 +161,12 @@ const voiceBridge = createMobileVoiceBridge({
   audioEl,
   onSendText: (text) => sendText(text),
   onFlashError: flashLinkError,
+  onVoiceprintRejected() {
+    clearTimeout(voiceStatusTimer);
+    voiceStatus.hidden = false;
+    voiceStatus.textContent = t('voice.voiceprint_ignored');
+    voiceStatusTimer = setTimeout(() => { voiceStatus.hidden = true; }, 2600);
+  },
   onAuthRequired: (msg) => openAuthPrompt(msg),
   onCaptionState: (meta) => tacticalUi.renderVoxCaption(meta),
   onVoiceBackendChange: (info) => tacticalUi.setVoiceBackend(info),
@@ -259,6 +261,7 @@ function getMobileState() {
 async function selectTurnMediaItem(tr, item, index) {
   const cid = tr?.chat_id || chatId;
   if (!cid || !tr?.id || !item?.media_id) return;
+  const generation = ownerGen;
   try {
     const resp = await fetch('/api/media-select', {
       method: 'POST',
@@ -267,14 +270,13 @@ async function selectTurnMediaItem(tr, item, index) {
     });
     if (!resp.ok) return;
     const data = await resp.json().catch(() => null);
-    if (data && Array.isArray(data.turns)) acceptMobileState(data);
+    if (generation === ownerGen) acceptMobileState(data);
   } catch { /* ignore in guest/offline modes */ }
 }
 
 function acceptMobileState(data) {
-  if (!data || !Array.isArray(data.turns)) return false;
-  const ownerChanged = Boolean(data.owner_code && latestMobileState?.owner_code && data.owner_code !== latestMobileState.owner_code);
-  if (!ownerChanged && Number.isFinite(data.revision) && data.revision < latestRevision) return false;
+  if (!data || data.owner_code !== activeOwnerCode || !Array.isArray(data.turns)) return false;
+  if (Number.isFinite(data.revision) && data.revision < latestRevision) return false;
   if (Number.isFinite(data.revision)) latestRevision = data.revision;
   render(data);
   return true;
@@ -553,9 +555,11 @@ let pendingNewChat = null;
 async function sendText(text) {
   const clean = String(text || '').trim();
   if (!clean || sendingText) return false;
+  const generation = ownerGen;
   sendingText = true;
   try {
     if (pendingNewChat) await pendingNewChat.catch(() => {});
+    if (generation !== ownerGen) return false;
     const state = getMobileState();
     const ticket = delegatedSubmissions.ticket(state, clean);
     if (!ticket) return true;
@@ -572,6 +576,7 @@ async function sendText(text) {
         signal,
       });
       const data = await resp.json().catch(() => ({}));
+      if (generation !== ownerGen) return null;
       if (resp.status === 401) {
         openAuthPrompt(data?.error || '需要重新验证 4 位授权码');
         throw new Error(data?.error || 'HTTP 401');
@@ -596,30 +601,34 @@ async function sendText(text) {
 }
 
 chatSel?.addEventListener('change', async () => {
+  const generation = ownerGen;
   const prev = chatId;
   const target = chatSel.value;
   if (!target || target === chatId) return;
   const r = await postJson('/api/switch-chat', { id: target });
-  if (r && Array.isArray(r.turns)) { tacticalUi.resetEmotionFilter(); render(r); }
+  if (generation !== ownerGen) return;
+  if (acceptMobileState(r)) tacticalUi.resetEmotionFilter();
   else if (prev) chatSel.value = prev;
 });
 persSel.addEventListener('change', async () => {
+  const generation = ownerGen;
   const prev = latestMobileState?.personality_id || persSel.value;
   const r = await postJson('/api/select-personality', { id: persSel.value });
-  if (r && Array.isArray(r.turns)) render(r);
-  else persSel.value = prev;
+  if (generation !== ownerGen) return;
+  if (!acceptMobileState(r)) persSel.value = latestMobileState?.personality_id || prev;
 });
 modelSel.addEventListener('change', async () => {
+  const generation = ownerGen;
   const prev = latestMobileState?.model_id || '';
   const r = await postJson('/api/select-model', { id: modelSel.value });
-  if (!r && prev) modelSel.value = prev;
+  if (!r && prev && generation === ownerGen) modelSel.value = prev;
 });
 newChatBtn.addEventListener('click', () => {
   if (pendingNewChat) return;
   newChatBtn.disabled = true;
   pendingNewChat = postJson('/api/new-chat', {})
     .then((r) => {
-      if (r && Array.isArray(r.turns)) { tacticalUi.resetEmotionFilter(); render(r); }
+      if (acceptMobileState(r)) tacticalUi.resetEmotionFilter();
     })
     .finally(() => {
       pendingNewChat = null;
@@ -645,53 +654,60 @@ for (const btn of document.querySelectorAll('[data-quick]')) {
   btn.addEventListener('click', () => void sendText(btn.dataset.quick));
 }
 
-let sseAuthChecking = false;
 function connectLive() {
   void loadModels();
   void voiceBridge.refreshVoiceBackend();
   void loadPresets();
   if (es) es.close();
-  es = new EventSource('/api/events');
-  es.addEventListener('open', () => {
+  const source = es = new EventSource('/api/events');
+  const generation = ownerGen;
+  const current = () => es === source && generation === ownerGen;
+  let authChecking = false;
+  source.addEventListener('open', () => {
+    if (!current()) return;
     if (sseDisconnected) {
       sseDisconnected = false;
       void fetch('/api/state', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
-        .then((s) => { if (s) acceptMobileState(s); })
+        .then((s) => { if (current()) acceptMobileState(s); })
         .catch(() => {});
     }
   });
-  es.addEventListener('state', (ev) => {
+  source.addEventListener('state', (ev) => {
+    if (!current()) return;
     linkEl.dataset.state = 'ok';
     linkEl.textContent = 'ONLINE';
     try { acceptMobileState(JSON.parse(ev.data)); } catch { /* ignore */ }
   });
-  es.addEventListener('brain-alert', (ev) => {
+  source.addEventListener('brain-alert', (ev) => {
+    if (!current()) return;
     try { pwaPushMcp.showMobileAlert(JSON.parse(ev.data)); } catch { /* ignore */ }
   });
-  es.addEventListener('brain-alert-sync', (ev) => {
+  source.addEventListener('brain-alert-sync', (ev) => {
+    if (!current()) return;
     try {
       const data = JSON.parse(ev.data);
       pwaPushMcp.syncDismissedAlerts(data?.dismissed_ids);
     } catch { /* ignore */ }
   });
-  es.addEventListener('auth-required', () => {
-    openAuthPrompt('授权已变更，请重新验证 4 位授权码');
+  source.addEventListener('auth-required', () => {
+    if (current()) openAuthPrompt('授权已变更，请重新验证 4 位授权码');
   });
-  es.onerror = async () => {
+  source.onerror = async () => {
+    if (!current()) return;
     sseDisconnected = true;
     linkEl.dataset.state = 'warn';
     linkEl.textContent = 'RETRY';
-    if (sseAuthChecking) return;
-    sseAuthChecking = true;
+    if (authChecking) return;
+    authChecking = true;
     try {
       const r = await fetch('/api/auth/status', { cache: 'no-store' });
       if (r.ok) {
         const info = await r.json();
-        if (info.enabled && !info.authorized) openAuthPrompt('需要验证 4 位授权码');
+        if (current() && info.enabled && !info.authorized) openAuthPrompt('需要验证 4 位授权码');
       }
     } catch { /* ignore */ } finally {
-      sseAuthChecking = false;
+      authChecking = false;
     }
   };
 }
@@ -701,11 +717,15 @@ function applyRole(info) {
   const nextCode = String(info?.code || (isAdminRole ? 'MOSS' : '')).toUpperCase() || 'MOSS';
   if (nextCode !== activeOwnerCode) {
     activeOwnerCode = nextCode;
+    ownerGen += 1;
     chatId = '';
     latestMobileState = null;
     latestRevision = -1;
     firstRenderDone = false;
     lastSpokenTurn = '';
+    clearTimeout(voiceStatusTimer);
+    voiceStatus.hidden = true;
+    voiceBridge.discardCapture();
     voiceBridge.stopSpeakAudio();
     tacticalUi.reset();
     window.dispatchEvent(new CustomEvent('moss-auth-switched'));
@@ -725,55 +745,8 @@ function applyRole(info) {
   tacticalUi.setRole(isAdminRole, activeOwnerCode);
 }
 
-authChip?.addEventListener('click', () => openAuthPrompt('', { switchMode: true }));
-
-authForm.addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  authErr.hidden = true;
-  let resp;
-  try {
-    resp = await fetch('/api/auth/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: authInput.value }),
-    });
-  } catch {
-    authErr.textContent = '网络或服务连接失败，请稍后重试';
-    authErr.hidden = false;
-    return;
-  }
-  if (resp.ok) {
-    const d = await resp.json().catch(() => ({}));
-    applyRole(d);
-    authOverlay.hidden = true;
-    if (shellEl) shellEl.inert = false;
-    authInput.value = '';
-    connectLive();
-  } else {
-    const d = await resp.json().catch(() => ({}));
-    authErr.textContent = d.error || '授权码错误';
-    authErr.hidden = false;
-  }
-});
-
-(async () => {
-  try {
-    const r = await fetch('/api/auth/status', { cache: 'no-store' });
-    if (r.ok) {
-      const info = await r.json();
-      if (info.enabled && !info.authorized) {
-        openAuthPrompt('');
-        return;
-      }
-      applyRole(info);
-    } else {
-      if (linkEl) { linkEl.textContent = 'OFFLINE'; linkEl.dataset.state = 'warn'; }
-      return;
-    }
-  } catch {
-    if (linkEl) { linkEl.textContent = 'OFFLINE'; linkEl.dataset.state = 'warn'; }
-    return;
-  }
+void authSession.restore().then((ready) => {
+  if (!ready) return;
   connectLive();
   void pwaPushMcp.initMobilePwaAndPush();
-})();
+});

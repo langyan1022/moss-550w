@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from functools import partial
 from itertools import islice
 import os
 import re
@@ -62,6 +63,7 @@ from brain.working_state import build_working_state, resolve_working_keepalive
 from cognitive_utils import redact_secrets
 from colloquial_zh import normalize_colloquial_erhua, normalize_weather_erhua
 from holo_kernel import run_holo
+from holojarvis_runtime.brain import undisclosed_tool_result
 from local_overview import LOCAL_CLOCK
 from media_chat import NEGATION
 from memory_store import ignore_personal_memory, other_person_query
@@ -123,11 +125,11 @@ async def answer(
     pending = active_weather_clarification(earlier, turn)
     turn_owner = turn.get("owner_code") or (moss.chat_owner(turn["chat_id"]) if hasattr(moss, "chat_owner") else "MOSS")
     is_host_owner = (turn_owner or "MOSS") == "MOSS"
+    allow_own_personal = not (ignore_memory or other_person_query(text))
     working_state = build_working_state(
         moss, turn, recent_turns=recent_turns, configured_location=configured_location,
-        browser_location=browser_location, is_host_owner=is_host_owner, ignore_memory=ignore_memory,
+        browser_location=browser_location, is_host_owner=is_host_owner, ignore_memory=not allow_own_personal,
     )
-    allow_own_personal = not (ignore_memory or other_person_query(text))
     allow_personal = is_host_owner and allow_own_personal
     previous_weather, choices, weather_versions = weather_input(moss, earlier, ignore_memory)
     if ignore_memory and previous_weather and previous_weather.get("location_kind") == "configured":
@@ -301,18 +303,20 @@ async def answer(
     plain_prose = not (required or has_topic or day_follow or (previous_weather and short_follow) or continuation)
     one_action = plain_prose and wants_one_action(text)
     length = reply_length(text) if not required else None
-    tools = select_tools_for_turn(
-        moss.model_id, text, earlier=earlier if isinstance(earlier, dict) else None,
-        required=required, ignore_memory=ignore_memory, is_host_owner=is_host_owner,
-        song_requested=song_requested, follow_play_hint=follow_play_hint, earlier_music=earlier_music,
-        day_follow=bool(day_follow), previous_weather=previous_weather, literal_repeat=literal_repeat,
-        compound_request=compound_request, one_action=one_action, length=length, plain_prose=plain_prose,
-        allowed_tools=allowed_tools, keepalive_tool_names=keepalive,
-    )
-    if allowed_tools is not None:
-        tools = [t for t in tools if (t.get("name") or (t.get("function") or {}).get("name")) in allowed_tools]
-        if required and (required.get("name") not in allowed_tools):
-            required = None
+
+    def _select_provider_tools(provider_id):
+        return select_tools_for_turn(
+            provider_id, text, earlier=earlier if isinstance(earlier, dict) else None,
+            required=required, ignore_memory=ignore_memory, is_host_owner=is_host_owner,
+            song_requested=song_requested, follow_play_hint=follow_play_hint, earlier_music=earlier_music,
+            day_follow=bool(day_follow), previous_weather=previous_weather, literal_repeat=literal_repeat,
+            compound_request=compound_request, one_action=one_action, length=length, plain_prose=plain_prose,
+            allowed_tools=allowed_tools, keepalive_tool_names=keepalive,
+        )
+
+    if required and allowed_tools is not None and required["name"] not in allowed_tools:
+        required = None
+    tools = _select_provider_tools(moss.model_id)
 
     ctx = BrainTurnContext(
         moss=moss, turn=turn, token=token, client=client, text=text,
@@ -325,7 +329,7 @@ async def answer(
         follow_forecast=follow_forecast, song_requested=song_requested, offered_song=offered_song,
         used=used, current_row=current, retain_weather_memory=retain_weather_memory, lookup_weather=lookup,
         allowed_tools=allowed_tools, available_tools={t["name"] for t in tools},
-        unlocked_tools=set(), no_weather_lookup=bool(NO_LOOKUP.search(text)),
+        no_weather_lookup=bool(NO_LOOKUP.search(text) or day_follow and not previous_weather),
     )
 
     async def dispatch(name, args):
@@ -335,6 +339,8 @@ async def answer(
         handler = TOOL_HANDLERS.get(name)
         if allowed_tools is not None and name not in allowed_tools:
             res_text = ToolResult.denied(f"工具「{name}」执行失败：当前受限会话禁止调用工具「{name}」。", name)
+        elif name not in ctx.available_tools:
+            res_text = undisclosed_tool_result(name, can_discover="discover_tools" in ctx.available_tools)
         elif handler is None:
             res_text = ToolResult.invalid(f"工具「{name}」执行失败：本轮没有对应的工具。", name)
         else:
@@ -600,33 +606,47 @@ async def answer(
         cancellation_token=token, temperature=local_temp,
         local_wake_fn=moss.start_local if is_local_model else None,
     )
-    def _cascade_context(cpid: str, _cmdl: str):
-        c_tools = select_tools_for_turn(
-            cpid, text, earlier=earlier if isinstance(earlier, dict) else None,
-            required=required, ignore_memory=ignore_memory, is_host_owner=is_host_owner,
-            song_requested=song_requested, follow_play_hint=follow_play_hint, earlier_music=earlier_music,
-            day_follow=bool(day_follow), previous_weather=previous_weather, literal_repeat=literal_repeat,
-            compound_request=compound_request, one_action=one_action, length=length, plain_prose=plain_prose,
-            allowed_tools=allowed_tools, keepalive_tool_names=keepalive,
-        )
-        if allowed_tools is not None:
-            c_tools = [t for t in c_tools if (t.get("name") or (t.get("function") or {}).get("name")) in allowed_tools]
-        return _assemble_prompt_for(cpid, c_tools), c_tools
+    active_system, active_tools = system, tools
+
+    def _include_unlocked(base_tools):
+        extra_names = ctx.unlocked_tools - {schema["name"] for schema in base_tools}
+        return [*base_tools, *(spec.schema for spec in ALL_TOOL_SPECS if spec.name in extra_names)]
+
+    def _cascade_context(cpid: str, forced_tool: dict | None, corrective_tools: list[dict] | None):
+        nonlocal active_system, active_tools
+        if corrective_tools is None:
+            active_tools = _include_unlocked(_select_provider_tools(cpid))
+            if forced_tool and all(schema["name"] != forced_tool["name"] for schema in active_tools):
+                active_tools.append(forced_tool)
+        else:
+            active_tools = corrective_tools
+        ctx.available_tools.clear()
+        ctx.available_tools.update(schema["name"] for schema in active_tools)
+        active_system = _assemble_prompt_for(cpid, active_tools)
+        return active_system, active_tools
+
+    async def _invoke_model(*, corrective_retry=False, **options):
+        if holo_fn is run_holo:
+            forced_tool = next(
+                (schema for schema in options["tools"] if schema["name"] == options["required_tool"]), None,
+            )
+            corrective_tools = options["tools"] if corrective_retry else None
+            options["cascade_context_fn"] = lambda cpid, _cmdl: _cascade_context(cpid, forced_tool, corrective_tools)
+        return await holo_fn(**options)
 
     if holo_fn is run_holo:
         run_kwargs["on_usage"] = on_usage
+        run_kwargs["committed_receipts"] = []
+        run_kwargs["executed_signatures"] = {}
         if hasattr(moss, "cascade_candidates"):
-            cands = moss.cascade_candidates()
-            run_kwargs["cascade_clients"] = cands
-            if cands:
-                run_kwargs["cascade_context_fn"] = _cascade_context
-    answer_text = await holo_fn(**run_kwargs)
-    if ctx.unlocked_tools:
-        run_kwargs["tools"] = [*tools, *(spec.schema for spec in ALL_TOOL_SPECS if spec.name in ctx.unlocked_tools)]
+            run_kwargs["cascade_clients"] = moss.cascade_candidates()
+    answer_text = await _invoke_model(**run_kwargs)
+    run_kwargs.update(system=active_system, tools=_include_unlocked(active_tools))
     verified_terminal = isinstance(answer_text, ToolResult) and answer_text.ok
     answer_text, self_corrected_tool = await verify_or_retry_action_claim(
-        user_text=text, reply_text=answer_text, available_tools=ctx.available_tools, executed_tools=used, receipts=receipts,
-        history=history, holo_fn=holo_fn, run_kwargs=run_kwargs, media_getter=lambda: moss._get(turn["id"]).get("media"),
+        user_text=text, reply_text=answer_text, available_tools=set(ctx.available_tools), executed_tools=used, receipts=receipts,
+        history=history, holo_fn=partial(_invoke_model, corrective_retry=True), run_kwargs=run_kwargs,
+        media_getter=lambda: moss._get(turn["id"]).get("media"),
         clear_preview=lambda: on_text(""),
         enabled=not (literal_repeat or token.cancelled or moss.closing or required or verified_terminal))
     if not literal_repeat and answer_text:
@@ -650,8 +670,10 @@ async def answer(
             moss.rsi.compile_skill_from_trace(text, compiled_tools, getattr(moss, "jobs", None), owner_code=turn_owner)
         except Exception:
             pass
-    return (
-        answer_text
-        if (bool({"play_song", "play_bilibili_video"} & set(used)) and bool((row.get("media") or {}).get("items") or (row.get("media") or {}).get("selected")))
-        else filter_unverified_media_reply(answer_text, row.get("media"))
-    )
+    media = row.get("media") or {}
+    if {"play_song", "play_bilibili_video"} & set(used) and (media.get("items") or media.get("selected")):
+        return answer_text
+    checked = filter_unverified_media_reply(answer_text, media)
+    if checked != answer_text and self_corrected_tool:
+        return next((r.summary for r in reversed(receipts) if r.tool_name == self_corrected_tool and r.ok), checked)
+    return checked

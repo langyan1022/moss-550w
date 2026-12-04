@@ -20,7 +20,7 @@ export function createStageDigitalTwin({ getCanvas, win = typeof window !== 'und
   let lastColor = '';
   let canvas = null;
   let yaw = 0, pitch = 0, rail = 0.5;
-  let lastSeq = 0;
+  let lastBootId = '', lastSeq = 0;
   let rafId = null;
   let frozen = false;
   let destroyed = false;
@@ -100,14 +100,20 @@ export function createStageDigitalTwin({ getCanvas, win = typeof window !== 'und
       return;
     }
     const seq = Number(frame.seq);
-    if (!Number.isSafeInteger(seq) || seq <= lastSeq) return;
+    if (!Number.isSafeInteger(seq) || seq <= 0) return;
+    const bootId = String(frame.boot_id || '');
+    if (bootId !== lastBootId) {
+      lastBootId = bootId;
+      lastSeq = 0;
+    }
+    if (seq <= lastSeq) return;
     const first = lastSeq === 0;
     lastSeq = seq;
-    cancel();
-    if ((first && Date.now() - frame.ts > 12000) || frame.digital_twin !== true || frame.physical_connected
+    if ((first && Date.now() - frame.ts > 12000) || frame.digital_twin !== true
       || frozen || isFrozen() || isReduced() || !win?.requestAnimationFrame) return;
     const target = getCanvas?.();
     if (!target) return;
+    cancel();
     bindCanvas(target);
 
     const servo = frame.servo;

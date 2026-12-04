@@ -679,6 +679,8 @@ export const MESSAGES = {
     'auth.gate_hint': 'Enter your 4-character clearance code (case-insensitive) to verify identity and load personal profile.',
     'auth.gate_switch_hint': 'Enter a 4-character clearance code to switch identity and reload assigned profile settings.',
     'auth.gate_submit': 'Verify & Enter 550W',
+    'auth.admin_password': 'CS admin password',
+    'auth.admin_password_required': 'Enter the CS admin password to sign in over the LAN.',
     'auth.code_invalid': 'Code must be 4 letters or digits (case-insensitive).',
     'auth.net_err': 'Network unreachable. Please retry.',
 
@@ -908,6 +910,7 @@ export const MESSAGES = {
     'set.vp_sample_details': '{name} · {duration} s', 'set.vp_delete': 'Delete',
     'set.vp_delete_sample': 'Delete {name}',
     'set.vp_recording': 'Recording… Speak a short phrase.', 'set.vp_mic_failed': 'Could not record from the microphone.',
+    'set.vp_mic_label': 'Microphone · {label}', 'set.vp_mic_default': 'Default input',
     'set.vp_request_failed': 'Voiceprint request failed.',
     'set.vp_enroll_failed': 'Could not save the sample. Speak clearly for at least 0.55 seconds and retry.',
     'set.vp_test_open': 'Gate inactive · No score', 'set.vp_test_allowed': 'Passed', 'set.vp_test_rejected': 'Rejected',
@@ -1718,6 +1721,8 @@ export const MESSAGES = {
     'auth.gate_hint': '请输入 4 位字母/数字授权码（不区分大小写）。系统将依据授权码核验身份并加载专属个性化配置。',
     'auth.gate_switch_hint': '输入新的 4 位授权码以切换身份。系统将自动分配权限并加载对应的专属配置。',
     'auth.gate_submit': '核验身份 · 接入 550W',
+    'auth.admin_password': 'CS 管理员密码',
+    'auth.admin_password_required': '从局域网登录 CS 需要输入管理员密码。',
     'auth.code_invalid': '授权码须为 4 位字母或数字（不区分大小写）。',
     'auth.net_err': '网络请求失败，请重试。',
 
@@ -1947,6 +1952,7 @@ export const MESSAGES = {
     'set.vp_sample_details': '{name} · {duration} 秒', 'set.vp_delete': '删除',
     'set.vp_delete_sample': '删除{name}',
     'set.vp_recording': '正在录音，请说一句短语。', 'set.vp_mic_failed': '未能从麦克风录音。',
+    'set.vp_mic_label': '麦克风 · {label}', 'set.vp_mic_default': '默认输入',
     'set.vp_request_failed': '声纹请求失败。',
     'set.vp_enroll_failed': '样本保存失败。请清晰说话至少 0.55 秒后重试。',
     'set.vp_test_open': '门禁未启用 · 无分数', 'set.vp_test_allowed': '已放行', 'set.vp_test_rejected': '已拒绝',

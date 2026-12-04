@@ -466,13 +466,15 @@ class _MossStateMixin:
         elif self.on_change:
             self.on_change()
 
-    def _check_owner_idle(self, owner: str):
-        self._check_idle(owner_code=owner)
+    def _publish_hardware_frame(self):
+        with self._db_lock, self.db:
+            self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
+        self._notify(self.DEFAULT_OWNER)
 
     async def new_chat(self, *, owner_code=None):
         owner = self.normalize_owner(owner_code)
         await self._await_finishing_slot(owner)
-        self._check_owner_idle(owner)
+        self._check_idle(owner_code=owner)
         self._cancel_track_resume(owner)
         key = uuid4().hex
         now_fn = _core_symbol("now", now)
@@ -488,7 +490,7 @@ class _MossStateMixin:
         if self.active_chat_for(owner) == key:
             return key
         await self._await_finishing_slot(owner)
-        self._check_owner_idle(owner)
+        self._check_idle(owner_code=owner)
         with self._db_lock:
             row = self.db.execute("SELECT owner_code FROM chats WHERE id=?", (key,)).fetchone()
             if not row:

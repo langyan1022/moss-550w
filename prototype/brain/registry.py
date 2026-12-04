@@ -452,7 +452,7 @@ MCP_CALL_TOOL = schema(
 HW_MOSS_TOOL = schema(
     "control_physical_moss",
     "控制 MOSS 550W 机体动一动、点头、摇头、转头看向用户、巡航扫视、复位，以及红眼灯光与小屏显示。"
-    "实体硬件在线时通过协议桥（moss-hw-v2）驱动实体舵机；实体硬件未连接时自动驱动屏幕上的 3D 550W 数字孪生模型做出对应动作。",
+    "每次动作都同步驱动屏幕上的 3D 550W 数字孪生模型，实体硬件在线时通过协议桥（moss-hw-v2）同时驱动实体舵机。",
     {
         "mode": {"type": "string", "enum": ["standby", "listening", "thinking", "speaking", "alert", "dnd"],
                  "description": "红眼/氛围灯光模式（选填）。"},
@@ -478,7 +478,7 @@ UI_ACTION_TOOL = schema(
         "control_type": {"type": "string", "description": "可选控件类型（Button/Edit/CheckBox/TabItem 等）。"},
         "value": {"type": "string", "description": "当 action=set_value 时填入的文本内容。"},
         "som_id": {"type": "integer", "description": "视觉 SoM 框编号（优先按 target_name，自绘界面可用编号）。"},
-        "confirmed": {"type": "boolean", "description": "仅用户明确要求执行敏感按钮时传 true。"},
+        "confirm_token": {"type": "string", "description": "仅使用 CS 管理员确认该操作后由服务端签发的一次性令牌。"},
     },
     ["action"],
 )

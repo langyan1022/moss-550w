@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from hashlib import file_digest
 import io
 import json
 import os
@@ -124,7 +125,7 @@ def extract_fbank80(raw_bytes: bytes, *, is_pcm16: bool = False) -> tuple[np.nda
 def _discover_model() -> Path | None:
     root = Path(__file__).resolve().parent
     override = os.environ.get("MOSS_VOICEPRINT_MODEL")
-    candidates = [root / "data/models/campplus-zh.onnx", root.parent.parent / "tts/tmp/voice-eval/campplus-zh.onnx"]
+    candidates = [root / "data/models/campplus-zh.onnx"]
     if override:
         candidates.insert(0, Path(override))
     for path in candidates:
@@ -158,7 +159,7 @@ class VoiceprintGate:
         self._embedder = embedder
         self._model_lock = Lock()
         self._model_path = None
-        self._model_checked = False
+        self._model_sha256 = ""
         self._session = None
         self._last_event = None
         with self._db_lock, self.db:
@@ -169,16 +170,19 @@ class VoiceprintGate:
             self.db.execute("""CREATE TABLE IF NOT EXISTS voiceprint_samples (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, owner_code TEXT NOT NULL DEFAULT 'MOSS',
                 label TEXT NOT NULL DEFAULT '', duration_sec REAL NOT NULL,
-                embedding_json TEXT NOT NULL, created_at TEXT NOT NULL
+                embedding_json TEXT NOT NULL, created_at TEXT NOT NULL, model_sha256 TEXT NOT NULL DEFAULT ''
             )""")
             self.db.execute("INSERT OR IGNORE INTO voiceprint_config(id, updated_at) VALUES (1, ?)", (_now(),))
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(voiceprint_samples)")}
+            if "model_sha256" not in columns:
+                self.db.execute("ALTER TABLE voiceprint_samples ADD COLUMN model_sha256 TEXT NOT NULL DEFAULT ''")
 
     @property
     def model_available(self) -> bool:
         if self._embedder is not None:
             return True
         with self._model_lock:
-            if not self._model_checked:
+            if self._session is None:
                 self._model_path = _discover_model()
                 if self._model_path is not None:
                     try:
@@ -186,11 +190,12 @@ class VoiceprintGate:
 
                         session = onnxruntime.InferenceSession(str(self._model_path), providers=[CPU_PROVIDER])
                         if session.get_providers() == [CPU_PROVIDER]:
+                            with self._model_path.open("rb") as model:
+                                self._model_sha256 = file_digest(model, "sha256").hexdigest()[:16]
                             self._session = session
                     except Exception:
                         # An optional native dependency or unusable model must leave ASR available.
                         self._session = None
-                self._model_checked = True
             return self._session is not None
 
     def _config(self) -> tuple[bool, str]:
@@ -218,10 +223,10 @@ class VoiceprintGate:
 
     def status(self) -> dict:
         available = self.model_available
-        fields = ("id", "label", "duration_sec", "created_at")
+        fields = ("id", "label", "duration_sec", "created_at", "model_sha256")
         with self._db_lock:
             enabled, strictness = self._config()
-            rows = self.db.execute("SELECT id, label, duration_sec, created_at FROM voiceprint_samples ORDER BY id")
+            rows = self.db.execute("SELECT id, label, duration_sec, created_at, model_sha256 FROM voiceprint_samples ORDER BY id")
             samples = [dict(zip(fields, row)) for row in rows]
             last_event = self._last_event.copy() if self._last_event is not None else None
         model_path = ""
@@ -231,10 +236,15 @@ class VoiceprintGate:
         return {
             "model_available": available,
             "model_path": model_path,
+            "model_sha256": self._model_sha256,
+            "model_mismatch": any(
+                self._model_sha256 and sample["model_sha256"] not in ("", self._model_sha256) for sample in samples
+            ),
             "vram_mib": 0,
             "provider_policy": CPU_PROVIDER,
             "enabled": enabled,
             "active": enabled and bool(samples) and available,
+            "degraded": enabled and bool(samples) and not available,
             "strictness": strictness,
             "threshold": STRICTNESS_THRESHOLDS[strictness],
             "thresholds": dict(STRICTNESS_THRESHOLDS),
@@ -268,12 +278,14 @@ class VoiceprintGate:
         embedding = self._embed(features)
         duration, created_at = round(speech_sec, 2), _now()
         with self._db_lock, self.db:
-            cursor = self.db.execute("""INSERT INTO voiceprint_samples(label, duration_sec, embedding_json, created_at)
-                SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM voiceprint_samples) < ?""",
-                (label, duration, json.dumps(embedding.tolist()), created_at, MAX_VOICEPRINT_SAMPLES))
+            cursor = self.db.execute("""INSERT INTO voiceprint_samples(
+                label, duration_sec, embedding_json, created_at, model_sha256)
+                SELECT ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM voiceprint_samples) < ?""",
+                (label, duration, json.dumps(embedding.tolist()), created_at, self._model_sha256, MAX_VOICEPRINT_SAMPLES))
             if not cursor.rowcount:
                 raise ValueError("Voiceprint sample limit reached")
-            sample = {"id": cursor.lastrowid, "label": label, "duration_sec": duration, "created_at": created_at}
+            sample = {"id": cursor.lastrowid, "label": label, "duration_sec": duration, "created_at": created_at,
+                      "model_sha256": self._model_sha256}
         return {"ok": True, "sample": sample, "status": self.status()}
 
     def delete_sample(self, sample_id: int) -> dict | None:
@@ -290,32 +302,36 @@ class VoiceprintGate:
     def verify_audio(self, raw_bytes: bytes, *, is_pcm16: bool = False, record_event: bool = True) -> dict:
         with self._db_lock:
             enabled, strictness = self._config()
-            rows = self.db.execute("SELECT embedding_json FROM voiceprint_samples").fetchall()
+            rows = self.db.execute("SELECT embedding_json, model_sha256 FROM voiceprint_samples").fetchall()
         threshold = STRICTNESS_THRESHOLDS[strictness]
         if not rows or not enabled or not self.model_available:
             reason = "open" if not rows else "disabled" if not enabled else "model_unavailable"
             return dict(allowed=True, gated=False, reason=reason, score=None, threshold=threshold)
         result = dict(allowed=False, gated=True, reason="too_short", score=0.0, threshold=threshold)
-        try:
-            features, speech_sec = extract_fbank80(raw_bytes, is_pcm16=is_pcm16)
-        except ValueError:
-            result["reason"] = "invalid_audio"
+        compatible = [encoded for encoded, model_hash in rows if model_hash in ("", self._model_sha256)]
+        if not compatible:
+            result["reason"] = "model_mismatch"
         else:
-            if speech_sec >= MIN_VERIFY_SPEECH_SEC:
-                try:
-                    embedding = self._embed(features)
-                except ValueError:
-                    result["reason"] = "inference_error"
-                else:
-                    samples = np.asarray([json.loads(row[0]) for row in rows], dtype=np.float32)
-                    centroid = samples.mean(axis=0)
-                    norm = np.linalg.norm(centroid)
-                    centroid_cosine = np.dot(embedding, centroid / norm) if norm > 1e-12 else 0.0
-                    best_cosine = (samples @ embedding).max()
-                    score = round(float(np.clip(0.65 * centroid_cosine + 0.35 * best_cosine, -1, 1)), 4)
-                    allowed = score >= threshold
-                    result.update(allowed=allowed, reason="matched" if allowed else "mismatch",
-                                  score=score, speech_sec=round(speech_sec, 2))
+            try:
+                features, speech_sec = extract_fbank80(raw_bytes, is_pcm16=is_pcm16)
+            except ValueError:
+                result["reason"] = "invalid_audio"
+            else:
+                if speech_sec >= MIN_VERIFY_SPEECH_SEC:
+                    try:
+                        embedding = self._embed(features)
+                    except ValueError:
+                        result["reason"] = "inference_error"
+                    else:
+                        samples = np.asarray([json.loads(encoded) for encoded in compatible], dtype=np.float32)
+                        centroid = samples.mean(axis=0)
+                        norm = np.linalg.norm(centroid)
+                        centroid_cosine = np.dot(embedding, centroid / norm) if norm > 1e-12 else 0.0
+                        best_cosine = (samples @ embedding).max()
+                        score = round(float(np.clip(0.65 * centroid_cosine + 0.35 * best_cosine, -1, 1)), 4)
+                        allowed = score >= threshold
+                        result.update(allowed=allowed, reason="matched" if allowed else "mismatch",
+                                      score=score, speech_sec=round(speech_sec, 2))
         if record_event:
             with self._db_lock:
                 self._last_event = dict(result, created_at=_now())

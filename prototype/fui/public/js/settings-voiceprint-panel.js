@@ -1,13 +1,17 @@
 import { t } from './i18n.js';
+import { openBestMicStream } from './mic-selector.js';
 
 const endpoint = '/api/voice/voiceprint';
 const captureFailed = Symbol('voiceprint capture failed');
 
-async function recordVoiceprintAudio(seconds, signal, encodeWavPcm16) {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+async function recordVoiceprintAudio(seconds, signal, encodeWavPcm16, onMic) {
+  let preferredId = '';
+  try { preferredId = localStorage.getItem('moss-fui.mic') || ''; } catch { /* Storage is optional. */ }
+  const { stream, meta } = await openBestMicStream({ preferredId, baseAudio: { channelCount: 1 }, signal });
   let context;
   try {
     signal.throwIfAborted();
+    onMic(meta.label);
     const Audio = window.AudioContext || window.webkitAudioContext;
     context = new Audio();
     await context.audioWorklet.addModule('/static/voice-capture.js');
@@ -49,14 +53,15 @@ async function recordVoiceprintAudio(seconds, signal, encodeWavPcm16) {
 
 export function createSettingsVoiceprintPanel({
   dom, canAccess, fetchImpl = (...args) => fetch(...args), encodeWavPcm16,
-  recordAudio = (seconds, signal) => recordVoiceprintAudio(seconds, signal, encodeWavPcm16),
+  recordAudio = (seconds, signal, onMic) => recordVoiceprintAudio(seconds, signal, encodeWavPcm16, onMic),
 }) {
-  const { status, enabled, strictness, enrollBtn, verifyBtn, clearBtn, samples, sampleCount, feedback, result } = dom;
+  const { status, enabled, strictness, enrollBtn, verifyBtn, clearBtn, samples, sampleCount, feedback, result, mic } = dom;
   let visible = false;
   let action = null;
   let snapshot = null;
   let notice = null;
   let verdict = null;
+  let micLabel = null;
 
   function render() {
     const data = canAccess?.() ? snapshot : null;
@@ -82,6 +87,10 @@ export function createSettingsVoiceprintPanel({
     if (clearBtn) clearBtn.disabled = disabled || !data?.sample_count;
     if (sampleCount) {
       sampleCount.textContent = data ? t('set.vp_sample_count', { count: data.sample_count, max: data.max_samples }) : '';
+    }
+    if (mic) {
+      mic.hidden = !data || micLabel === null;
+      mic.textContent = mic.hidden ? '' : t('set.vp_mic_label', { label: micLabel || t('set.vp_mic_default') });
     }
     if (samples) {
       const create = tag => samples.ownerDocument.createElement(tag);
@@ -160,8 +169,16 @@ export function createSettingsVoiceprintPanel({
 
   function capture(path, seconds) {
     return run(async signal => {
+      micLabel = null;
+      render();
       let wav;
-      try { wav = await recordAudio(seconds, signal); }
+      try {
+        wav = await recordAudio(seconds, signal, label => {
+          if (signal.aborted) return;
+          micLabel = label;
+          render();
+        });
+      }
       catch { throw captureFailed; }
       return request(path, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav }, signal);
     }, { pending: 'set.vp_recording', error: path === '/enroll' ? 'set.vp_enroll_failed' : 'set.vp_request_failed' });
@@ -170,7 +187,7 @@ export function createSettingsVoiceprintPanel({
   function reset() {
     visible = false;
     action?.abort();
-    action = snapshot = notice = verdict = null;
+    action = snapshot = notice = verdict = micLabel = null;
     render();
   }
 

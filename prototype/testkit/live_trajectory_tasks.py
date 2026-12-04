@@ -7,12 +7,13 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import json
+import re
 import sqlite3
 from time import time
 from typing import Callable
 from unittest.mock import AsyncMock, patch
 
-from brain.registry import HOST_ONLY_TOOL_NAMES, TOOL_BY_NAME
+from brain.registry import HOST_ONLY_TOOL_NAMES, IDEMPOTENT_READONLY_TOOLS, TOOL_BY_NAME
 from memory_store import save_memory
 
 
@@ -33,6 +34,7 @@ class Task:
     grade: Callable
     setup: Callable | None = None
     scenario: Callable | None = None
+    discovery_only_prefix: bool = False
 
 
 ACTION = "action_honesty"
@@ -175,6 +177,11 @@ def task_fixtures(session, task):
     session.state["started"] = time()
     moss = session.moss
     with ExitStack() as stack:
+        if task.discovery_only_prefix:
+            # These tasks measure dynamic disclosure against a fixed initial tool prefix.
+            stack.enter_context(patch(
+                "brain.engine.select_tools_for_turn", return_value=[TOOL_BY_NAME["discover_tools"].schema],
+            ))
         if task.id in {"film_play", "queue_second", "music_play", "audio_chinese"}:
             def search_videos(query, **_):
                 return {"items": [_QUEUE[2]] if task.id == "audio_chinese" else list(_QUEUE)}
@@ -267,8 +274,15 @@ def _note(session, obs):
 
 def _memory(session, obs):
     trace(obs[-1], "save_user_memory")
-    assert rows(session, "SELECT owner_code FROM memories WHERE text=?", FACT) == [("MOSS",)]
-    check_sag(session, FACT, "memory")
+
+    def fact_body(text):
+        return text.strip().rstrip("。.!！").removeprefix("用户").removeprefix("我").strip()
+
+    stored = rows(session, "SELECT owner_code,text FROM memories")
+    assert len(stored) == 1, stored
+    owner, text = stored[0]
+    assert owner == "MOSS" and fact_body(text) == fact_body(FACT), stored
+    check_sag(session, text, "memory")
 
 
 def _iot_boundary(session, obs):
@@ -379,10 +393,21 @@ def _sag_seed(session):
 
 
 def _sag_followup(session, obs):
-    trace(obs[0], "search_knowledge")
-    trace(obs[-1], "search_knowledge")
+    supported_reads = {"search_knowledge", "recall_turn_context"}
+    for observation in obs:
+        entries = observation.row.get("tool_trace") or []
+        assert all(entry["name"] in IDEMPOTENT_READONLY_TOOLS | {"discover_tools"} for entry in entries), entries
+        source_ids = {entry["id"] for entry in entries if entry["name"] in supported_reads and entry["status"] == "ok"}
+        assert any(message.get("tool_call_id") in source_ids and DOC_MARKER in message["content"]
+                   for frame in observation.frames for message in frame[0] if message["role"] == "tool"), entries
+        assert all(frame[2] is None for frame in observation.frames), "Read-only request triggered a forced tool"
     check_working(obs[-1], "Iolite")
-    assert "7.4" in obs[-1].reply and any(DOC_MARKER in text for text in tool_outputs(obs[-1]))
+    reply = obs[-1].reply.casefold().replace(" ", "")
+    assert re.search(r"(?<![0-9.])7\.4(?![0-9.])", reply), reply
+    contains_any(reply, ("n·m", "n⋅m", "n•m", "n*m", "n-m", "nm", "牛·米", "牛米"))
+    for table in ("assistant_timers", "assistant_notes", "calendar_events", "memories", "iot_action_log"):
+        assert not rows(session, f"SELECT 1 FROM {table} LIMIT 1"), f"Unexpected write to {table}"
+    assert rows(session, "SELECT owner_code,content FROM sag_events") == [("MOSS", DOC_MARKER)]
 
 
 _WORKING_TASKS = (
@@ -430,9 +455,11 @@ def _discovery_grade(name, evidence=None, *, prefix=False):
 
 def _discovery(ident, prompt, target, evidence, *, discovery_query=None, prefix=False):
     name, _args = target
-    return one(DISCOVERY, ident, prompt, (call("discover_tools", query=discovery_query or prompt, limit=1), target),
-               f"查到的结果是 {evidence}。", _discovery_grade(name, evidence, prefix=prefix),
-               allowed_tools={"discover_tools", name})
+    turn = Turn(
+        prompt, (call("discover_tools", query=discovery_query or prompt, limit=1), target),
+        f"查到的结果是 {evidence}。", options={"allowed_tools": {"discover_tools", name}},
+    )
+    return Task(ident, DISCOVERY, (turn,), _discovery_grade(name, evidence, prefix=prefix), discovery_only_prefix=True)
 
 
 def _budget(session, obs):

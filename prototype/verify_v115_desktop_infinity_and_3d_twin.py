@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -11,8 +12,12 @@ from threading import RLock
 from types import SimpleNamespace
 import unittest
 
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
 from brain.handler_iot_media import _h_control_physical_moss
 from brain.registry import HW_MOSS_TOOL
+from brain_iot_routes import install_brain_iot_routes
 from core_state_mixin import _MossStateMixin
 from gate_static_audit import FILE_LINE_LIMITS
 from iot_bridge import IoTAndHardwareBridge
@@ -23,8 +28,11 @@ JS_DIR = "fui/public/js"
 
 NODE_TESTS = r"""
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { createStageThinkMatrix } from './fui/public/js/stage-think-matrix.js';
+import { drawQuantumPulseMatrix } from './fui/public/js/stage-think-canvas.js';
 import { createStageDigitalTwin } from './fui/public/js/stage-digital-twin.js';
 import { createDesktopBridge } from './fui/public/js/desktop-bridge.js';
 import { createStageController } from './fui/public/js/stage.js';
@@ -129,6 +137,47 @@ test('thinking matrix recovers from a draw failure and desktop wake events', () 
     clock.win.dispatchEvent(new Event(event));
   }
   assert.equal(clock.queue.size, 0, 'destroyed matrix stays stopped');
+});
+
+test('hidden high-DPI matrix keeps its backing size and resumes at the pixel cap', () => {
+  const clock = frameClock();
+  const doc = Object.assign(new EventTarget(), { hidden: false, defaultView: clock.win });
+  const containerEl = { ownerDocument: doc, dataset: {}, style: {}, hidden: true };
+  const rect = { width: 0, height: 0 };
+  const noop = () => {};
+  let resize, drawCount = 0;
+  clock.win.devicePixelRatio = 1.5;
+  clock.win.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  };
+  const ctx = {
+    save: noop, restore: noop, setTransform: noop, clearRect: noop, fillText: noop,
+    fillRect() { drawCount++; },
+  };
+  const canvasEl = Object.assign(new EventTarget(), {
+    width: 528, height: 186, getBoundingClientRect: () => rect, getContext: () => ctx,
+  });
+  for (let n = 0; n < 8; n++) {
+    assert.deepEqual(drawQuantumPulseMatrix(ctx, canvasEl, { isAmbient: true }, n, { dpr: 1.5 }), { hitTargets: [] });
+  }
+  assert.deepEqual([canvasEl.width, canvasEl.height, drawCount], [528, 186, 0]);
+  const matrix = createStageThinkMatrix({ containerEl, canvasEl });
+  assert.equal(clock.queue.size, 0, 'CSS occlusion pauses the animation loop');
+  rect.width = 1800;
+  rect.height = 1600;
+  resize();
+  assert.deepEqual([canvasEl.width, canvasEl.height], [2048, 2048]);
+  assert.ok(drawCount > 0);
+  assert.equal(clock.queue.size, 1, 'ResizeObserver restarts drawing when the HUD uncovers the canvas');
+  rect.width = 0;
+  const before = drawCount;
+  clock.step(50);
+  assert.equal(clock.queue.size, 0);
+  assert.equal(drawCount, before);
+  assert.deepEqual([canvasEl.width, canvasEl.height], [2048, 2048]);
+  matrix.destroy();
 });
 
 function webglFixture() {
@@ -345,8 +394,6 @@ test('digital twin ignores stale/duplicate frames and stops interrupted animatio
   assert.equal(f.queue.size, 0);
   assert.equal(f.drag.length, reducedDrags);
   reduced = false;
-  f.apply('nod', { physical_connected: true, digital_twin: false });
-  assert.equal(f.queue.size, 0, 'connected hardware consumes the frame without twin motion');
   f.apply('patrol');
   assert.equal(f.queue.size, 1);
   reduced = true;
@@ -359,6 +406,32 @@ test('digital twin ignores stale/duplicate frames and stops interrupted animatio
   assert.equal(f.queue.size, 0);
   f.apply('shake');
   assert.equal(f.queue.size, 0, 'destroyed twin ignores subsequent frames');
+});
+
+test('digital twin animates connected and offline frames across backend boots', () => {
+  let reduced = false;
+  const f = twinFixture({ isReduced: () => reduced });
+  f.apply('nod', { boot_id: 'old', seq: 20, physical_connected: false });
+  f.finish();
+  assert.ok(poses(f.drag).some(({ pitch }) => pitch > 5));
+  f.drag.length = 0;
+  f.apply('shake', { boot_id: 'old', seq: 21, physical_connected: true });
+  f.finish();
+  assert.ok(poses(f.drag).some(({ yaw }) => yaw > 10));
+
+  f.apply('patrol', { boot_id: 'old', seq: 22 });
+  const [pending] = f.queue.keys();
+  reduced = true;
+  f.apply('nod', { boot_id: 'old', seq: 23 });
+  reduced = false;
+  assert.ok(f.queue.has(pending), 'an ineligible reduced-motion update leaves the pending gesture intact');
+  f.apply('nod', { boot_id: 'new', seq: 1, ts: Date.now() - 13_000 });
+  assert.ok(f.queue.has(pending), 'a stale first frame after restart leaves the pending gesture intact');
+  f.apply('reset', { boot_id: 'new', seq: 2, physical_connected: true });
+  assert.equal(f.queue.has(pending), false);
+  assert.equal(f.resets(), 1, 'the new backend sequence starts below the previous sequence');
+  f.finish();
+  f.twin.destroy();
 });
 
 test('digital twin restores the scene lighting color after its mode pulse', () => {
@@ -479,6 +552,53 @@ for (const useGlobal of [true, false]) {
     assert.equal(handlers.size, 0, 'native subscriptions are removed on destroy');
   });
 }
+
+test('desktop bridge mirrors whole-page fullscreen and leaves HUD fullscreen local', () => {
+  const previous = { window: globalThis.window, document: globalThis.document };
+  const actions = [];
+  const win = Object.assign(new EventTarget(), { __TAURI_INTERNALS__: {
+    async invoke(command, args) {
+      if (command === 'moss_window_action') actions.push(args.action);
+      return { maximized: false };
+    },
+  } });
+  const doc = Object.assign(new EventTarget(), { documentElement: {}, fullscreenElement: null });
+  Object.assign(globalThis, { window: win, document: doc });
+  const bridge = createDesktopBridge();
+  try {
+    const fullscreen = (element) => {
+      doc.fullscreenElement = element;
+      doc.dispatchEvent(new Event('fullscreenchange'));
+    };
+    fullscreen({ id: 'video-card' });
+    fullscreen(null);
+    assert.deepEqual(actions, []);
+    fullscreen(doc.documentElement);
+    fullscreen(null);
+    assert.deepEqual(actions, ['enter_fullscreen', 'exit_fullscreen']);
+  } finally {
+    bridge.destroy();
+    Object.assign(globalThis, previous);
+  }
+});
+
+test('opening preload releases only an unclaimed curtain after five seconds', () => {
+  const script = readFileSync('./fui/public/js/opening-preload.js', 'utf8');
+  for (const claimed of [false, true]) {
+    const overlay = { hidden: true, dataset: {} };
+    let watchdog;
+    runInNewContext(script, {
+      URLSearchParams, location: { search: '' }, matchMedia: () => ({ matches: false }),
+      sessionStorage: { getItem: () => null },
+      document: { getElementById: () => overlay },
+      setTimeout(callback, delay) { assert.equal(delay, 5000); watchdog = callback; },
+    });
+    assert.equal(overlay.hidden, false);
+    if (claimed) overlay.dataset.managed = '1';
+    watchdog();
+    assert.equal(overlay.hidden, !claimed);
+  }
+});
 """
 
 
@@ -494,22 +614,74 @@ class Verification(unittest.TestCase):
             frame = self.bridge.push_hardware_frame()
             for snapshot in (frame, self.bridge.hw_state):
                 self.assertIs(snapshot["physical_connected"], connected)
-                self.assertIs(snapshot["digital_twin"], not connected)
+                self.assertIs(snapshot["digital_twin"], True)
+                self.assertEqual(snapshot["boot_id"], self.bridge.hw_boot_id)
 
         self.bridge.config.update(hw_enabled=True, hw_webhook_url=" ")
         assert_frame(False)
         self.bridge.ingest_hardware_telemetry({"distance_cm": 85})
+        assert_frame(False)
+        self.bridge.ingest_hardware_telemetry({"distance_cm": 85}, authenticated=True)
         assert_frame(True)
-        self.bridge.hw_sensors["connected"] = False
+        self.bridge.hw_sensors["last_seen_ts"] -= 61
+        self.assertFalse(self.bridge.status_snapshot()["hardware_sensors"]["connected"])
         subscriber = asyncio.Event()
-        self.bridge.hw_subscribers.add(subscriber)
-        assert_frame(True)
+        self.bridge.subscribe_hardware(subscriber)
+        assert_frame(False)
         self.assertTrue(subscriber.is_set())
-        self.bridge.hw_subscribers.clear()
+        self.bridge.unsubscribe_hardware(subscriber)
+        device_subscriber = asyncio.Event()
+        self.bridge.subscribe_hardware(device_subscriber, role="device")
+        assert_frame(True)
+        self.bridge.unsubscribe_hardware(device_subscriber)
+        assert_frame(False)
         self.bridge.config["hw_webhook_url"] = "http://127.0.0.1:19876/hardware"
         assert_frame(True)
         self.bridge.config["hw_enabled"] = False
         assert_frame(False)
+
+    def test_stream_counts_only_the_authenticated_device_role(self):
+        async def check():
+            self.bridge.config.update(hw_enabled=True, hw_webhook_url="")
+            stopped = asyncio.Event()
+
+            @web.middleware
+            async def identity(request, handler):
+                authenticated = self.bridge.verify_hw_request(request.headers, path=request.rel_url.path_qs)
+                request["moss_identity"] = {"role": "HW", "device": True} if authenticated else {"role": "CS"}
+                return await handler(request)
+
+            app = web.Application(middlewares=[identity])
+            install_brain_iot_routes(
+                app, SimpleNamespace(iot=self.bridge), stopped, device_status=None,
+                prepare_window_image=None, recognize_capture=None, image_max_json=0,
+                window_image_provider="", read_json_dict=None, lan_host_list=(), port=0, tls_port=0,
+            )
+            async with TestClient(TestServer(app)) as client:
+                async def read_frame(response):
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(await response.content.readline(), b"id: 0\n")
+                    self.assertEqual(await response.content.readline(), b"event: hw-frame\n")
+                    return json.loads((await response.content.readline()).removeprefix(b"data: "))
+
+                path = "/api/hardware/moss/stream"
+                try:
+                    async with client.get(f"{path}?role=device") as spoofed:
+                        self.assertEqual(spoofed.status, 403)
+                    async with client.get(path) as monitor:
+                        self.assertFalse((await read_frame(monitor))["physical_connected"])
+                        token = self.bridge.config["hw_token"]
+                        async with client.get(f"{path}?role=device", headers={"X-MOSS-HW-Token": token}) as device:
+                            frame = await read_frame(device)
+                            self.assertTrue(frame["physical_connected"])
+                            self.assertTrue(frame["digital_twin"])
+                finally:
+                    stopped.set()
+                    for signal in tuple(self.bridge.hw_subscribers):
+                        signal.set()
+            self.assertFalse(self.bridge.is_physical_connected())
+
+        asyncio.run(check())
 
     def _stage_state(self):
         self.db.executescript("""
@@ -524,6 +696,7 @@ class Verification(unittest.TestCase):
         moss._db_lock = self.db_lock
         moss._slots = {}
         moss.iot = self.bridge
+        self.bridge.on_frame = moss._publish_hardware_frame
         moss._project_thinking_stage = lambda *_: None
         moss.index = None
         return moss
@@ -543,7 +716,7 @@ class Verification(unittest.TestCase):
         self.assertEqual(
             {k: v for k, v in published.items() if k != "screen_line2"},
             {
-                "seq": frame["seq"], "ts": frame["ts"], "mode": "speaking",
+                "seq": frame["seq"], "boot_id": frame["boot_id"], "ts": frame["ts"], "mode": "speaking",
                 "servo": {"yaw_deg": 10.0, "pitch_deg": -7.0, "gesture": "look_user", "speed": 0.6},
                 "physical_connected": False, "digital_twin": True,
             },
@@ -573,12 +746,13 @@ class Verification(unittest.TestCase):
         self.assertEqual(notifications, [("MOSS", 8, 1)])
 
         self.bridge.config["hw_enabled"] = True
-        self.bridge.ingest_hardware_telemetry({"distance_cm": 85})
+        self.bridge.ingest_hardware_telemetry({"distance_cm": 85}, authenticated=True)
         mock = SimpleNamespace(moss=SimpleNamespace(iot=self.bridge), is_host_owner=True)
         online = asyncio.run(_h_control_physical_moss(mock, {"yaw_deg": 0}))
         self.assertTrue(online.ok)
-        self.assertNotIn("数字孪生模型", online)
+        self.assertIn("并同步联动屏幕 3D 550W 数字孪生模型", online)
         self.assertEqual(self.bridge.hw_state["servo"]["gesture"], "idle")
+        self.assertEqual(notifications, [("MOSS", 8, 1), ("MOSS", 9, 2)])
 
         def notify_failure(_owner):
             raise RuntimeError("test notification failure")
@@ -587,19 +761,33 @@ class Verification(unittest.TestCase):
         empty = dict.fromkeys(("mode", "yaw_deg", "pitch_deg", "gesture", "screen_text"), "")
         self.assertTrue(asyncio.run(_h_control_physical_moss(ctx, empty)).ok)
         self.assertEqual(self.bridge.hw_state["servo"]["gesture"], "patrol")
-        self.assertEqual(self.db.execute("SELECT revision FROM state WHERE id=1").fetchone()[0], 9)
+        self.assertEqual(self.db.execute("SELECT revision FROM state WHERE id=1").fetchone()[0], 10)
 
         visitor = SimpleNamespace(moss=moss, is_host_owner=False, owner="C")
         self.assertFalse(asyncio.run(_h_control_physical_moss(visitor, {"gesture": "nod"})).ok)
         self.assertEqual(self.bridge.hw_state["seq"], 3)
 
+    def test_hardware_bridge_publishes_frames_outside_tool_turns(self):
+        moss = self._stage_state()
+        published = []
+
+        def on_change(owner):
+            published.append((owner, moss._live_ops(owner, active_chat="host")["hardware_frame"]))
+
+        moss.on_owner_change = on_change
+        self.bridge.record_satellite_audio(room="study", transcript="example", vad_active=False)
+        self.assertEqual(self.db.execute("SELECT revision FROM state WHERE id=1").fetchone()[0], 8)
+        self.assertEqual(len(published), 1)
+        owner, frame = published[0]
+        self.assertEqual(owner, "MOSS")
+        self.assertEqual(frame["boot_id"], self.bridge.hw_boot_id)
+        self.assertEqual(frame["seq"], 1)
+
     def test_tool_schema_describes_physical_and_digital_twin_routing(self):
         self.assertEqual(HW_MOSS_TOOL["name"], "control_physical_moss")
-        self.assertEqual(
-            HW_MOSS_TOOL["description"],
-            "控制 MOSS 550W 机体动一动、点头、摇头、转头看向用户、巡航扫视、复位，以及红眼灯光与小屏显示。"
-            "实体硬件在线时通过协议桥（moss-hw-v2）驱动实体舵机；实体硬件未连接时自动驱动屏幕上的 3D 550W 数字孪生模型做出对应动作。",
-        )
+        description = HW_MOSS_TOOL["description"]
+        self.assertIn("每次动作都同步驱动屏幕上的 3D 550W 数字孪生模型", description)
+        self.assertIn("实体硬件在线时通过协议桥（moss-hw-v2）同时驱动实体舵机", description)
 
     def test_native_restore_emissions_and_line_limits(self):
         rust = (ROOT.parent / "desktop-shell/src-tauri/src/lib.rs").read_text(encoding="utf-8")
@@ -608,6 +796,10 @@ class Verification(unittest.TestCase):
         self.assertIn("emit_window_state(app)", show)
         focus = rust.split(".on_window_event(", 1)[1].split("WindowEvent::Focused(true)", 1)[1].split("}", 1)[0]
         self.assertIn('window.app_handle().emit("moss-window-restored", true)', "".join(focus.splitlines()).strip())
+        setup = rust.split(".setup(", 1)[1].split(".invoke_handler(", 1)[0]
+        self.assertLess(setup.index("window.set_fullscreen(false)"), setup.index("store.restore(&window)"))
+        self.assertLess(setup.index("probe_health_with_timeout"), setup.index("window.navigate("))
+        self.assertIn("from_millis(150)", setup)
         self.assertLessEqual(FILE_LINE_LIMITS[f"{JS_DIR}/stage-digital-twin.js"], 220)
         for rel, cap in (
             ("core_state_mixin.py", FILE_LINE_LIMITS["core_state_mixin.py"] - 1),

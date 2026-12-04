@@ -14,6 +14,7 @@ from voice_asr_correct import correct_asr_transcript
 
 
 UNUSED_WORKER_SECONDS = 45
+MAX_STREAM_CHUNK_BYTES = 640_000
 
 
 class LocalVoice:
@@ -140,7 +141,7 @@ class LocalVoice:
         """Append 16 kHz PCM16 frame bytes into an incremental recognizer session buffer."""
         if not isinstance(pcm_bytes, (bytes, bytearray)) or not pcm_bytes:
             return {"buffered_bytes": 0}
-        if len(pcm_bytes) > 640_000:
+        if len(pcm_bytes) > MAX_STREAM_CHUNK_BYTES:
             raise ValueError("音频分片过大")
         if len(pcm_bytes) % 2:
             pcm_bytes = bytes(pcm_bytes[:-1])

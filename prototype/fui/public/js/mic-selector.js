@@ -145,7 +145,7 @@ function isPermissionError(err) {
   ));
 }
 
-export async function openBestMicStream({ preferredId = '', baseAudio = {}, skipIds = [], onSelected } = {}) {
+export async function openBestMicStream({ preferredId = '', baseAudio = {}, skipIds = [], onSelected, signal } = {}) {
   if (!navigator.mediaDevices?.getUserMedia) {
     const err = new Error('Microphone API unavailable');
     err.name = 'NotSupportedError';
@@ -158,6 +158,17 @@ export async function openBestMicStream({ preferredId = '', baseAudio = {}, skip
     autoGainControl: true,
     ...baseAudio,
   };
+  function open(audio) {
+    signal?.throwIfAborted();
+    return navigator.mediaDevices.getUserMedia({ audio });
+  }
+  function checkStream(stream) {
+    if (signal?.aborted) {
+      stream.getTracks().forEach(t => t.stop());
+      signal.throwIfAborted();
+    }
+    return stream;
+  }
   let devices = [];
   try {
     devices = (await navigator.mediaDevices.enumerateDevices()) || [];
@@ -174,7 +185,7 @@ export async function openBestMicStream({ preferredId = '', baseAudio = {}, skip
 
   for (const cand of candidates) {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: cand.constraints });
+      const stream = checkStream(await open(cand.constraints));
       const track = stream.getAudioTracks()[0];
       if (!track || track.readyState !== 'live') {
         stream.getTracks().forEach((t) => t.stop());
@@ -193,6 +204,7 @@ export async function openBestMicStream({ preferredId = '', baseAudio = {}, skip
       };
       break;
     } catch (err) {
+      signal?.throwIfAborted();
       if (isPermissionError(err)) throw err;
       if (cand.deviceId) failedIds.push(cand.deviceId);
       lastErr = err;
@@ -203,46 +215,52 @@ export async function openBestMicStream({ preferredId = '', baseAudio = {}, skip
     throw lastErr || new Error('没有可用的麦克风输入设备。');
   }
 
-  // After first-time permission grant reveals real hardware labels, upgrade automatically
-  // if AUTO mode is active and a strictly better microphone exists than blind default.
+  const release = () => opened.getTracks().forEach(t => t.stop());
+  signal?.addEventListener('abort', release, { once: true });
   try {
-    devices = (await navigator.mediaDevices.enumerateDevices()) || devices;
-  } catch { /* ignore */ }
+    // First-time permission grants can reveal a better microphone in AUTO mode.
+    try {
+      devices = (await navigator.mediaDevices.enumerateDevices()) || devices;
+    } catch { /* ignore */ }
+    signal?.throwIfAborted();
 
-  const skipSet = new Set([...(skipIds || []), ...failedIds]);
-  if (!preferredId && hadBlankLabels && devices.length) {
-    const ranked = rankMicDevices(devices);
-    const cur = ranked.find((d) => d.id === pickedMeta.deviceId) || null;
-    const best = ranked.find((d) => !d.virtual && !skipSet.has(d.id)) || null;
-    if (best && best.id !== pickedMeta.deviceId && (!cur || cur.virtual || best.score >= cur.score + 8)) {
-      try {
-        const better = await navigator.mediaDevices.getUserMedia({ audio: { ...audioBase, deviceId: { exact: best.id } } });
-        const bTrack = better.getAudioTracks()[0];
-        if (bTrack && bTrack.readyState === 'live') {
-          opened.getTracks().forEach((t) => t.stop());
-          opened = better;
-          const bSet = typeof bTrack.getSettings === 'function' ? bTrack.getSettings() : {};
-          pickedMeta = {
-            deviceId: bSet.deviceId || best.id,
-            label: bTrack.label || best.label,
-            tier: best.tier,
-            score: best.score,
-            autoSelected: true,
-            fallbackFromPreferred: false,
-          };
-        } else {
-          better.getTracks().forEach((t) => t.stop());
+    const skipSet = new Set([...(skipIds || []), ...failedIds]);
+    if (!preferredId && hadBlankLabels && devices.length) {
+      const ranked = rankMicDevices(devices);
+      const cur = ranked.find((d) => d.id === pickedMeta.deviceId) || null;
+      const best = ranked.find((d) => !d.virtual && !skipSet.has(d.id)) || null;
+      if (best && best.id !== pickedMeta.deviceId && (!cur || cur.virtual || best.score >= cur.score + 8)) {
+        try {
+          const better = checkStream(await open({ ...audioBase, deviceId: { exact: best.id } }));
+          const bTrack = better.getAudioTracks()[0];
+          if (bTrack && bTrack.readyState === 'live') {
+            release();
+            opened = better;
+            const bSet = typeof bTrack.getSettings === 'function' ? bTrack.getSettings() : {};
+            pickedMeta = {
+              deviceId: bSet.deviceId || best.id,
+              label: bTrack.label || best.label,
+              tier: best.tier,
+              score: best.score,
+              autoSelected: true,
+              fallbackFromPreferred: false,
+            };
+          } else {
+            better.getTracks().forEach((t) => t.stop());
+            failedIds.push(best.id);
+          }
+        } catch {
+          signal?.throwIfAborted();
           failedIds.push(best.id);
         }
-      } catch {
-        failedIds.push(best.id);
       }
     }
+    const track = opened.getAudioTracks()[0];
+    onSelected?.({ ...pickedMeta, devices, failedIds });
+    return { stream: opened, track, meta: pickedMeta, devices, failedIds };
+  } finally {
+    signal?.removeEventListener('abort', release);
   }
-
-  const track = opened.getAudioTracks()[0];
-  onSelected?.({ ...pickedMeta, devices, failedIds });
-  return { stream: opened, track, meta: pickedMeta, devices, failedIds };
 }
 
 export function watchBestMicChange({

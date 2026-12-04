@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
+import numpy as np
 
 from brain.math_date_tools import _safe_int, world_clock_reply
 from brain.registry import HOST_ONLY_TOOL_NAMES, TOOL_BY_NAME
@@ -61,6 +62,62 @@ REALTIME_HOST_ONLY_TOOLS: frozenset[str] = frozenset({"query_calendar", "list_ti
 
 MAX_BINARY_CHUNK_BYTES = 640_000
 MAX_TOOL_OUTPUT_CHARS = 2000
+_PCM_BYTES_PER_MS = 32  # 16 kHz mono PCM16
+_VAD_FRAME_BYTES = 10 * _PCM_BYTES_PER_MS
+_VOICEPRINT_WINDOW_BYTES = 550 * _PCM_BYTES_PER_MS
+_VAD_SILENCE_MS = 500
+_VOICE_RMS_SQUARED = (0.004 * 32768) ** 2
+
+
+class _LiveVoiceprintUplink:
+    def __init__(self, voiceprint: Any) -> None:
+        self.voiceprint = voiceprint
+        self.tail = b""
+        self.candidate = bytearray()
+        self.voiced_bytes = 0
+        self.silent_bytes = 0
+        self.allowed: bool | None = None
+
+    def reset_burst(self) -> None:
+        self.candidate.clear()
+        self.voiced_bytes = 0
+        self.silent_bytes = 0
+        self.allowed = None
+
+    async def filter(self, pcm: bytes) -> tuple[bytearray, list[str]]:
+        pcm = self.tail + pcm
+        frame_end = len(pcm) - len(pcm) % _VAD_FRAME_BYTES
+        self.tail = pcm[frame_end:]
+        approved = bytearray()
+        rejected = []
+        for offset in range(0, frame_end, _VAD_FRAME_BYTES):
+            frame = pcm[offset:offset + _VAD_FRAME_BYTES]
+            samples = np.frombuffer(frame, dtype="<i2").astype(np.float32)
+            voiced = float(np.mean(samples ** 2)) >= _VOICE_RMS_SQUARED
+            if voiced:
+                self.silent_bytes = 0
+            elif self.candidate or self.allowed is not None:
+                self.silent_bytes += len(frame)
+            burst_ended = self.silent_bytes >= _VAD_SILENCE_MS * _PCM_BYTES_PER_MS
+            if self.allowed is None and (voiced or self.candidate):
+                self.candidate.extend(frame)
+                if voiced:
+                    self.voiced_bytes += len(frame)
+                if self.voiced_bytes >= _VOICEPRINT_WINDOW_BYTES or burst_ended:
+                    check = await asyncio.to_thread(
+                        self.voiceprint.verify_audio, bytes(self.candidate), is_pcm16=True,
+                    )
+                    self.allowed = bool(check["allowed"])
+                    if self.allowed:
+                        approved.extend(self.candidate)
+                    else:
+                        rejected.append(check["reason"])
+                    self.candidate.clear()
+            elif self.allowed:
+                approved.extend(frame)
+            if burst_ended:
+                self.reset_burst()
+        return approved, rejected
 
 
 def allowed_realtime_tools(role: str) -> frozenset[str]:
@@ -252,6 +309,7 @@ class RealtimeDuplexBridge:
         self,
         *,
         moss: Any = None,
+        voiceprint: Any = None,
         owner_code: str = "MOSS",
         role: str = "C",
         upstream_ws_factory: Callable[..., Any] | None = None,
@@ -262,6 +320,7 @@ class RealtimeDuplexBridge:
         instructions: str = DEFAULT_REALTIME_INSTRUCTIONS,
     ) -> None:
         self.moss = moss
+        self.voiceprint = voiceprint
         self.owner_code = normalize_owner_code(owner_code)
         self.role = str(role or "C").strip().upper()
         self.is_host_owner = self.role == "CS"
@@ -306,7 +365,7 @@ class RealtimeDuplexBridge:
                     "type": "server_vad",
                     "threshold": 0.5,
                     "prefix_padding_ms": 300,
-                    "silence_duration_ms": 500,
+                    "silence_duration_ms": _VAD_SILENCE_MS,
                 },
                 "tools": build_realtime_tool_schemas(self.role),
                 "tool_choice": "auto",
@@ -492,24 +551,50 @@ class RealtimeDuplexBridge:
                 )
 
     async def _pump_browser(self, browser_ws: web.WebSocketResponse, upstream_ws: Any) -> None:
+        voice_gate = None
+        sent_ungated_audio = False
+
+        async def sync_voice_gate():
+            nonlocal voice_gate, sent_ungated_audio
+            if self.voiceprint is None or not await asyncio.to_thread(self.voiceprint.is_active):
+                voice_gate = None
+            elif voice_gate is None:
+                if sent_ungated_audio:
+                    await self._send_upstream(upstream_ws, {"type": "input_audio_buffer.clear"})
+                    sent_ungated_audio = False
+                voice_gate = _LiveVoiceprintUplink(self.voiceprint)
+            return voice_gate
+
+        async def append_audio(audio):
+            nonlocal sent_ungated_audio
+            gate = await sync_voice_gate()
+            if gate is None and isinstance(audio, str):
+                sent_ungated_audio = True
+                await self._send_upstream(upstream_ws, {"type": "input_audio_buffer.append", "audio": audio})
+                return
+            try:
+                chunk = base64.b64decode(audio, validate=True) if isinstance(audio, str) else audio
+                if len(chunk) > MAX_BINARY_CHUNK_BYTES:
+                    raise ValueError("音频分片过大")
+            except ValueError as err:
+                await self._send_browser(browser_ws, {"type": "error", "epoch": self.output_epoch, "error": str(err)})
+                return
+            chunk = chunk[:len(chunk) - len(chunk) % 2]
+            if gate is not None:
+                chunk, rejected = await gate.filter(chunk)
+                for reason in rejected:
+                    await self._send_browser(browser_ws, {"type": "voiceprint_rejected", "reason": reason})
+            elif chunk:
+                sent_ungated_audio = True
+            for offset in range(0, len(chunk), MAX_BINARY_CHUNK_BYTES):
+                encoded = base64.b64encode(chunk[offset:offset + MAX_BINARY_CHUNK_BYTES]).decode("ascii")
+                await self._send_upstream(upstream_ws, {"type": "input_audio_buffer.append", "audio": encoded})
+
         async for msg in browser_ws:
             if msg.type == web.WSMsgType.BINARY:
                 chunk = bytes(msg.data)
-                if not chunk:
-                    continue
-                if len(chunk) > MAX_BINARY_CHUNK_BYTES:
-                    await self._send_browser(
-                        browser_ws, {"type": "error", "epoch": self.output_epoch, "error": "音频分片过大"}
-                    )
-                    continue
-                if len(chunk) % 2:
-                    chunk = chunk[:-1]
-                if not chunk:
-                    continue
-                await self._send_upstream(
-                    upstream_ws,
-                    {"type": "input_audio_buffer.append", "audio": base64.b64encode(chunk).decode("ascii")},
-                )
+                if chunk:
+                    await append_audio(chunk)
             elif msg.type == web.WSMsgType.TEXT:
                 try:
                     cmd = json.loads(msg.data)
@@ -531,8 +616,14 @@ class RealtimeDuplexBridge:
                 elif op == "audio":
                     b64 = cmd.get("audio")
                     if isinstance(b64, str) and b64:
-                        await self._send_upstream(upstream_ws, {"type": "input_audio_buffer.append", "audio": b64})
+                        await append_audio(b64)
                 elif op == "commit":
+                    gate = await sync_voice_gate()
+                    if gate is not None:
+                        if not gate.allowed:
+                            continue
+                        gate.reset_burst()
+                        gate.tail = b""
                     await self._send_upstream(upstream_ws, {"type": "input_audio_buffer.commit"})
                     await self._send_upstream(upstream_ws, {"type": "response.create"})
                 elif op == "text":

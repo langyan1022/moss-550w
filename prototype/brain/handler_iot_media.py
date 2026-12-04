@@ -82,22 +82,13 @@ async def _h_control_physical_moss(ctx: BrainTurnContext, args: dict) -> ToolRes
         gesture=gesture,
         screen_line2=screen_text,
     )
-    try:
-        db_lock = getattr(ctx.moss, "_db_lock", None)
-        db = getattr(ctx.moss, "db", None)
-        if db_lock is not None and db is not None:
-            with db_lock, db:
-                db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
-        notify = getattr(ctx.moss, "_notify", None)
-        if callable(notify):
-            notify(getattr(ctx, "owner", None))
-    except Exception:
-        pass
     message = (
         f"已向实体 550W 协议桥（{frame.get('protocol', 'moss-hw-v2')}）下发第 #{frame['seq']} 帧："
         f"灯态={frame['mode']}，舵机=({frame['servo']['yaw_deg']}°, {frame['servo']['pitch_deg']}°)，动作={frame['servo']['gesture']}。"
     )
-    if frame.get("digital_twin") is True:
+    if frame.get("physical_connected"):
+        message += "并同步联动屏幕 3D 550W 数字孪生模型。"
+    else:
         message += "当前未连接实体硬件，已同步驱动屏幕上的 3D 550W 数字孪生模型执行该动作。"
     return ToolResult.success(message, target="550W")
 
@@ -221,11 +212,18 @@ async def _h_perform_ui_action(ctx: BrainTurnContext, args: dict) -> ToolResult:
         som_id=args.get("som_id"),
         x=args.get("x"),
         y=args.get("y"),
-        confirmed=bool(args.get("confirmed")),
+        confirm_token=str(args.get("confirm_token") or ""),
     )
     if not res.get("ok"):
-        make_result = ToolResult.denied if res.get("requires_confirmation") else ToolResult.failed
-        return make_result(str(res.get("error") or "无法执行桌面 UI 动作。"), target=target)
+        error = str(res.get("error") or "无法执行桌面 UI 动作。")
+        if res.get("requires_confirmation"):
+            pending = res.get("pending_action") or {"action": args.get("action", "invoke"), "target_name": target}
+            return ToolResult.soft_error(
+                f"{error} 待确认操作 {json.dumps(pending, ensure_ascii=False)}。"
+                "请由 CS 管理员确认后使用服务端签发的令牌。",
+                target=str(pending.get("target_name") or target),
+            )
+        return ToolResult.failed(error, target=target)
     return ToolResult.success(f"已通过 {res.get('method')} 执行 `{res.get('action')}` → 「{res.get('target')}」 @ ({res['center'][0]}, {res['center'][1]})。", target=str(res.get("target") or target))
 
 

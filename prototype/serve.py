@@ -242,7 +242,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/soul/distill", "/api/routines", "/api/auth/config", "/api/auth/users",
         "/api/shutdown", "/api/approve", "/api/timer-dismiss", "/api/notes",
         "/api/context/ocr", "/api/context/jev-handoff", "/api/context/vision-to-sag", "/api/prepare-speech",
-        "/api/mcp/servers", "/api/mcp/test", "/api/desktop/uia/action",
+        "/api/mcp/servers", "/api/mcp/test", "/api/desktop/uia/action", "/api/desktop/ui/confirm",
         "/api/brain/hermes-interop/sync",
         "/api/brain/screen-companion/config", "/api/brain/heartbeat/rules",
     })

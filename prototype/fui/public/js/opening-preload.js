@@ -8,7 +8,12 @@
       || sessionStorage.getItem('moss-fui.opened') === '1';
     if (!skip) {
       const overlay = document.getElementById('opening-overlay');
-      if (overlay) overlay.hidden = false;
+      if (overlay) {
+        overlay.hidden = false;
+        setTimeout(() => { // fui-lint-ignore: R15 one-shot watchdog for an unclaimed boot overlay
+          if (!overlay.dataset.managed) overlay.hidden = true;
+        }, 5000);
+      }
     }
   } catch { /* fallback to opening.js */ }
 })();
