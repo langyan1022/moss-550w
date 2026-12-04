@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from importlib.util import find_spec
 from io import BytesIO
@@ -167,6 +168,31 @@ def cpu_onnx_readiness(config: CpuOnnxTtsConfig) -> dict:
     except CpuOnnxTtsError as exc:
         return {**status, **exc.as_dict()}
     return {**status, "ok": True}
+
+
+class CpuOnnxAdmission:
+    """Admit one native call at a time, even when its awaiting request is canceled."""
+
+    def __init__(self):
+        self._lock = asyncio.Lock()
+        self._native_job = None
+
+    async def run(self, submit, disconnected):
+        async def run_native():
+            if disconnected is not None and disconnected():
+                raise ConnectionAbortedError()
+            return await submit()
+
+        await self._lock.acquire()
+        self._native_job = job = asyncio.create_task(run_native())
+        job.add_done_callback(self._finish)
+        return await asyncio.shield(job)
+
+    def _finish(self, job):
+        self._native_job = None
+        self._lock.release()
+        if not job.cancelled():
+            job.exception()
 
 
 class CpuOnnxTtsEngine:

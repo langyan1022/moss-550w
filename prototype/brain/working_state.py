@@ -236,7 +236,11 @@ def build_working_state(
 _CONTINUATION_RE = re.compile(r"换|再|改|取消|删|推迟|延后|提前|第[一二三四五六七八九十\d]|刚才|那个|展开|调|暗|亮|低|高|停|继续")
 
 
+def has_working_continuation_marker(text: str) -> bool:
+    return bool(_CONTINUATION_RE.search(text))
+
+
 def resolve_working_keepalive(plain: str, working_state: WorkingState, *, is_farewell: bool = False) -> tuple[bool, frozenset[str]]:
     """Return whether the turn continues an active working domain and its keepalive tool names."""
-    continuation = bool(working_state.active_domains and not is_farewell and (len(plain) <= 28 or _CONTINUATION_RE.search(plain)))
+    continuation = bool(working_state.active_domains and not is_farewell and (len(plain) <= 28 or has_working_continuation_marker(plain)))
     return continuation, (working_state.keepalive_tool_names if continuation else frozenset())

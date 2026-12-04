@@ -1,4 +1,4 @@
-"""Offline regression checks for Chinese music routing and the inline SAG manager."""
+"""Offline regression checks for Chinese music routing and the FUI API."""
 
 from __future__ import annotations
 
@@ -276,9 +276,246 @@ deepEqual(calls, [
     print("  [OK] SAG DOM placement, factory, seven API routes, CSS tokens and line limits")
 
 
+def test_fui_reconnect_respects_mode() -> None:
+    script = r"""
+import assert from 'node:assert/strict';
+import { createMossApi } from './fui/public/js/api.js';
+
+const timers = new Map();
+const healthResponses = [];
+const streamPaths = [];
+let nextTimer = 0;
+const location = {search: '?paused=1', host: 'fixture'};
+const offline = {ok: false};
+const healthy = {ok: true, json: async () => ({ok: true, status: 'ok'})};
+Object.assign(globalThis, {
+  location,
+  window: {location, clearInterval() {}},
+  document: {hidden: true, body: {dataset: {}}, addEventListener() {}},
+  EventSource: class {
+    constructor(path) { streamPaths.push(path); }
+    addEventListener() {}
+  },
+  async fetch(path) {
+    if (path !== '/api/health') return offline;
+    assert.ok(healthResponses.length, 'unexpected health request');
+    return healthResponses.shift();
+  },
+  setTimeout(callback, delay) {
+    timers.set(++nextTimer, {callback, delay});
+    return nextTimer;
+  },
+  clearTimeout(id) { timers.delete(id); },
+  setInterval() { return 0; },
+});
+
+function runRetry() {
+  assert.equal(timers.size, 1);
+  const [[id, {callback, delay}]] = timers;
+  assert.equal(delay, 12000);
+  timers.delete(id);
+  return callback();
+}
+
+const api = createMossApi({});
+for (const staleResult of [healthy, offline]) {
+  healthResponses.push(offline);
+  await api.reconnect();
+  assert.equal(api.getMode(), 'offline');
+  let resolveProbe;
+  healthResponses.push(new Promise((resolve) => { resolveProbe = resolve; }));
+  const probing = runRetry();
+  api.forceSimulated(true);
+  resolveProbe(staleResult);
+  await probing;
+  assert.equal(api.getMode(), 'simulated');
+  assert.equal(timers.size, 0, 'retired probe scheduled a retry');
+}
+
+// A manual retry still leaves simulation, and an active automatic retry can restore SSE.
+healthResponses.push(offline, healthy, healthy);
+await api.reconnect();
+assert.equal(api.getMode(), 'offline');
+await runRetry();
+await new Promise(setImmediate);
+assert.equal(api.getMode(), 'live');
+assert.deepEqual(streamPaths, ['/api/events?wake=1']);
+assert.equal(healthResponses.length, 0);
+"""
+    run_cmd(["node", "--input-type=module", "-e", script], label="FUI reconnect mode ownership")
+
+
+def test_mobile_reconnect_respects_session() -> None:
+    script = r"""
+import assert from 'node:assert/strict';
+import { createMobileEventStream } from './fui/public/js/mobile/event-stream.js';
+
+const sources = [];
+const timers = new Map();
+const authDeadlines = [];
+let nextTimer = 0;
+let ownerGeneration = 0;
+let authPrompts = 0;
+const linkEl = {dataset: {}};
+const authorized = {ok: true, json: async () => ({enabled: true, authorized: true})};
+const unauthorized = {ok: true, json: async () => ({enabled: true, authorized: false})};
+let authResponse = authorized;
+AbortSignal.timeout = (delay) => {
+  const controller = new AbortController();
+  authDeadlines.push({delay, controller});
+  return controller.signal;
+};
+Object.assign(globalThis, {
+  EventSource: class {
+    static CONNECTING = 0;
+    static CLOSED = 2;
+    readyState = EventSource.CONNECTING;
+    constructor() { sources.push(this); }
+    addEventListener() {}
+    close() { this.readyState = EventSource.CLOSED; }
+  },
+  async fetch(path, {signal} = {}) {
+    assert.equal(path, '/api/auth/status');
+    if (authResponse) return authResponse;
+    assert.ok(signal, 'terminal reconnect must bound the auth probe');
+    return new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+    });
+  },
+  setTimeout(callback) {
+    timers.set(++nextTimer, callback);
+    return nextTimer;
+  },
+  clearTimeout(id) { timers.delete(id); },
+});
+
+const stream = createMobileEventStream({
+  linkEl,
+  getOwnerGeneration: () => ownerGeneration,
+  onAuthRequired() { authPrompts++; stream.close(); },
+});
+const failTerminally = (source) => {
+  source.readyState = EventSource.CLOSED;
+  return source.onerror();
+};
+
+stream.connect();
+const initial = sources[0];
+await initial.onerror();
+assert.equal(timers.size, 0, 'leave native retry to a connecting EventSource');
+await failTerminally(initial);
+await initial.onerror();
+assert.equal(linkEl.textContent, 'RETRY');
+assert.equal(timers.size, 1);
+[...timers.values()][0]();
+assert.equal(sources.length, 2);
+assert.equal(timers.size, 0);
+
+let releaseOldAuth;
+authResponse = new Promise((resolve) => { releaseOldAuth = resolve; });
+const oldFailure = failTerminally(sources.at(-1));
+ownerGeneration++;
+stream.connect();
+releaseOldAuth(unauthorized);
+await oldFailure;
+assert.equal(authPrompts, 0, 'ignore auth from a previous operator');
+assert.equal(timers.size, 0);
+
+authResponse = authorized;
+await failTerminally(sources.at(-1));
+assert.equal(timers.size, 1);
+stream.close();
+assert.equal(timers.size, 0, 'close cancels queued retry');
+
+stream.connect();
+authResponse = null;
+const hungAuth = failTerminally(sources.at(-1));
+const deadline = authDeadlines.at(-1);
+assert.equal(deadline?.delay, 2500);
+assert.equal(timers.size, 0);
+deadline.controller.abort();
+await hungAuth;
+assert.equal(timers.size, 1, 'auth deadline allows terminal recovery');
+
+stream.connect();
+authResponse = unauthorized;
+await failTerminally(sources.at(-1));
+assert.equal(authPrompts, 1, 'renew authorization for the active operator');
+assert.equal(timers.size, 0);
+"""
+    run_cmd(["node", "--input-type=module", "-e", script], label="Mobile SSE reconnect and owner scope")
+
+
+def test_mobile_auth_dismissal_restores_focus() -> None:
+    script = r"""
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+const source = await readFile('./fui/public/js/mobile/auth-session.js', 'utf8');
+const translations = 'data:text/javascript,export const t = (key) => key';
+const moduleUrl = 'data:text/javascript,' + encodeURIComponent(source.replace('/js/i18n.js', translations));
+const { createMobileAuth } = await import(moduleUrl);
+
+function target(properties = {}) {
+  const handlers = new Map();
+  return {
+    ...properties,
+    addEventListener(type, handler) { handlers.set(type, handler); },
+    emit(type, event) { return handlers.get(type)(event); },
+  };
+}
+
+const focus = [];
+const calls = [];
+const shellEl = {inert: false};
+const popup = target({hidden: true});
+const authChip = target({
+  focus() {
+    assert.equal(shellEl.inert, false, 'restore focus after clearing the shell inert state');
+    assert.equal(popup.hidden, true);
+    focus.push('chip');
+  },
+});
+const doc = target();
+const form = target({elements: {namedItem: () => ({})}, querySelector: () => ({})});
+const authInput = {focus: () => focus.push('input')};
+const controller = createMobileAuth({
+  doc, authOverlay: popup, authForm: form, authInput, authErr: {}, authChip, shellEl,
+  applyRole: () => calls.push('applyRole'), connectLive: () => calls.push('connectLive'), closeLive() {},
+});
+
+authChip.emit('click');
+assert.deepEqual(focus, ['input']);
+doc.emit('keydown', {key: 'Escape'});
+assert.deepEqual(focus, ['input', 'chip']);
+
+authChip.emit('click');
+popup.emit('click', {target: form});
+assert.equal(popup.hidden, false);
+popup.emit('click', {target: popup});
+assert.deepEqual(focus, ['input', 'chip', 'input', 'chip']);
+
+controller.openAuthPrompt('authorization required');
+doc.emit('keydown', {key: 'Escape'});
+popup.emit('click', {target: popup});
+assert.equal(popup.hidden, false);
+assert.equal(shellEl.inert, true);
+globalThis.fetch = async () => ({ok: true, json: async () => ({})});
+await form.emit('submit', {preventDefault() {}});
+assert.deepEqual(calls, ['applyRole', 'connectLive']);
+assert.equal(popup.hidden, true);
+assert.equal(shellEl.inert, false);
+assert.deepEqual(focus, ['input', 'chip', 'input', 'chip', 'input']);
+"""
+    run_cmd(["node", "--input-type=module", "-e", script], label="Mobile auth dismissal focus")
+
+
 async def main() -> None:
     await test_music_resources()
     test_sag_ui_contract()
+    test_fui_reconnect_respects_mode()
+    test_mobile_reconnect_respects_session()
+    test_mobile_auth_dismissal_restores_focus()
     print("V1023_RESOURCES_AND_UI_OK")
 
 

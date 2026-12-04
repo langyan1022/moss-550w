@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import py_compile
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -219,6 +221,35 @@ async def verify_read_only_trace() -> None:
     print("  [OK] read-only evaluation catches a write alongside a valid read")
 
 
+async def verify_background_job_lifecycle() -> None:
+    from background_jobs import BackgroundJobManager
+
+    entered = asyncio.Event()
+
+    async def slow_search(_query):
+        entered.set()
+        await asyncio.Event().wait()
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        jobs = BackgroundJobManager(db, None)
+        running = jobs.submit_job(kind="web_research", title="Inventory check", params={}, search_fn=slow_search)
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        queued = [jobs.submit_job(kind="folder_digest", title="Pending digest", params={}) for _ in range(52)]
+        await jobs.close()
+        try:
+            jobs.submit_job(kind="folder_digest", title="Late digest", params={})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Closed job queue accepted a task")
+
+        history = BackgroundJobManager(db, None)
+        assert history.get_job(running["id"])["status"] == "cancelled"
+        assert all(history.get_job(job["id"])["status"] == "cancelled" for job in queued)
+        assert history.get_job(queued[-1]["id"] + 1) is None
+    print("  [OK] background job shutdown persists cancellation and older job IDs stay addressable")
+
+
 def verify_eval() -> None:
     runs = ROOT / "runs"
     start = perf_counter()
@@ -262,4 +293,5 @@ if __name__ == "__main__":
     print("  [OK] CS/C HTTP routes, key encryption and redaction, SSRF, SAG, and skill lifecycle")
     verify_eval()
     asyncio.run(verify_read_only_trace())
+    asyncio.run(verify_background_job_lifecycle())
     print("V111_HERMES_BRIDGE_AND_EVAL_OK")

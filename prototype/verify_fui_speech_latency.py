@@ -27,6 +27,7 @@ from testkit.domain_verifiers import SPEECH_SUITES, dispatch_domain_suite
 from verify_context_reply import free_port
 from testkit.speech_checks.chat_prepare import first_audible
 from testkit.speech_checks.prepare_ab import free_gpu
+from voice_backends import SpeechBackendRegistry
 from voice_output import MossSpeech
 
 
@@ -473,13 +474,14 @@ async def run_parity_suite(out_dir: Path, tag: str):
         batch_capable = True
         def __init__(self):
             self.prepared_imports = 0
+            self.backends = SpeechBackendRegistry(data_dir, profiles_fn=dict)
         async def prepare_imports(self):
             self.prepared_imports += 1
         async def prepare_microphone(self, *args, **kwargs):
             return False
         async def release_microphone(self, *args, **kwargs):
             return None
-        async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100):
+        async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100, emotion=None):
             speak_log.append({"kind": "single", "text": text, "category": category, "cached_only": cached_only,
                               "room_amount": room_amount, "at": time.monotonic()})
             await asyncio.sleep(0.06)
@@ -490,7 +492,7 @@ async def run_parity_suite(out_dir: Path, tag: str):
             if category == "media" and cached_only:
                 return None
             return wav_long if len(text) > 35 else wav_reply
-        async def render_batch(self, texts, disconnected, category="reply", *, room_amount=100):
+        async def render_batch(self, texts, disconnected, category="reply", *, room_amount=100, emotion=None):
             speak_log.append({"kind": "batch", "texts": list(texts), "category": category, "room_amount": room_amount,
                               "at": time.monotonic()})
             if batch_fail_once["armed"]:
@@ -678,6 +680,9 @@ async def run_parity_suite(out_dir: Path, tag: str):
 
                         # --- Check 5 (F38): Mid-generation correction (typed & spoken replyTurn) ---
                         print("[parity] check 5 midgen correction", flush=True)
+                        previous_state = moss.state()
+                        assert any(t["status"] == "replied" and t.get("weather") for t in previous_state["turns"])
+                        assert any(t["status"] == "replied" and t.get("media") for t in previous_state["turns"])
                         await page.evaluate("window.resetFuiSpeechQA()")
                         await composer.fill("请解释为什么秋天树叶会变黄。")
                         await send_btn.click()
@@ -701,6 +706,7 @@ async def run_parity_suite(out_dir: Path, tag: str):
                         f38_ok = (
                             scoped_cancel_sent
                             and prev_turn_f38 is not None and prev_turn_f38["status"] == "cancelled"
+                            and prev_turn_f38["chat_id"] == last_turn_f38["chat_id"] == previous_state["chat_id"]
                             and last_turn_f38["user"] == "现在几点" and last_turn_f38["status"] == "replied"
                             and "19:45:00" in (last_turn_f38.get("reply") or "")
                         )

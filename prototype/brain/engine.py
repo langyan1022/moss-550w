@@ -62,7 +62,7 @@ from brain.weather_flow import (
     weather_result,
     weather_retry_intent,
 )
-from brain.working_state import build_working_state, resolve_working_keepalive
+from brain.working_state import build_working_state, has_working_continuation_marker, resolve_working_keepalive
 from cognitive_utils import redact_secrets
 from colloquial_zh import normalize_colloquial_erhua, normalize_weather_erhua
 from holo_kernel import run_holo
@@ -303,7 +303,10 @@ async def answer(
     has_topic = has_any_tool_topic(colloquial_text, weather_text, text, earlier if isinstance(earlier, dict) else None)
     farewell = not (required or has_topic) and is_farewell(plain)
     continuation, keepalive = resolve_working_keepalive(plain, working_state, is_farewell=farewell)
-    plain_prose = not (required or has_topic or day_follow or (previous_weather and short_follow) or continuation)
+    prose_candidate = not (required or has_topic or day_follow or (previous_weather and short_follow))
+    plain_prose = prose_candidate and not continuation
+    # Length alone can keep recent tools available while the user starts a new conversation topic.
+    stream_prose = prose_candidate and not (continuation and has_working_continuation_marker(plain))
     one_action = plain_prose and wants_one_action(text)
     length = reply_length(text) if not required else None
 
@@ -561,7 +564,7 @@ async def answer(
 
     system = _assemble_prompt_for(moss.model_id, tools)
 
-    if plain_prose and not song_requested:
+    if stream_prose and not song_requested:
         moss._update(current(), conversation_replaceable=True)
     terminal = set()
     if not compound_request:
@@ -606,7 +609,7 @@ async def answer(
     run_kwargs = dict(
         client=client, provider_id=moss.model_id, model=moss.model_name,
         system=system, history=history, text=text, tools=tools, dispatch=dispatch,
-        on_text=on_text, stream_prose=plain_prose,
+        on_text=on_text, stream_prose=stream_prose,
         required_tool=required["name"] if required else None,
         terminal_tools=terminal, finish_after_tool=finish_after_tool,
         parallel_tools=PARALLEL_SAFE_TOOLS, idempotent_tools=IDEMPOTENT_READONLY_TOOLS,

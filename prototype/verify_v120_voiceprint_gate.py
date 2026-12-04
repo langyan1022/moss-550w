@@ -581,8 +581,12 @@ globalThis.AudioContext = class {
 };
 let socket;
 globalThis.WebSocket = class {
+  static OPEN = 1;
+  readyState = 1;
+  sent = [];
   constructor() { socket = this; }
   close() { this.closed = true; }
+  send(data) { this.sent.push(JSON.parse(data)); }
 };
 let getUserMediaCalls = 0;
 let resolvePermission;
@@ -597,9 +601,11 @@ globalThis.navigator.mediaDevices = {
 
 const states = [];
 const rejected = [];
+const toolEvents = [];
 const client = createRealtimeLiveClient({
   getMicDeviceId: () => 'usb', onState: info => states.push(info.state),
   onVoiceprintRejected: reason => rejected.push(reason),
+  onTool: event => toolEvents.push(event.call_id),
 });
 const connecting = client.start();
 const pendingSocket = socket;
@@ -614,6 +620,17 @@ await flush();
 assert.equal(getUserMediaCalls, 1);
 socket.onmessage({ data: JSON.stringify({ type: 'voiceprint_rejected', reason: 'mismatch' }) });
 assert.deepEqual(rejected, ['mismatch']);
+const deliver = event => socket.onmessage({ data: JSON.stringify(event) });
+deliver({ type: 'ready', epoch: 1 });
+deliver({ type: 'response_started', epoch: 1, response_id: 'original' });
+deliver({ type: 'tool', epoch: 1, response_id: 'original', call_id: 'current-start' });
+assert.equal(client.interrupt(), true);
+assert.equal(socket.sent.at(-1).epoch, 2);
+deliver({ type: 'tool', epoch: 1, response_id: 'original', call_id: 'old-epoch' });
+deliver({ type: 'response_started', epoch: 2, response_id: 'next' });
+deliver({ type: 'tool', epoch: 2, response_id: 'original', call_id: 'wrong-response' });
+deliver({ type: 'tool', epoch: 2, response_id: 'next', call_id: 'next-start' });
+assert.deepEqual(toolEvents, ['current-start', 'next-start'], 'only the current response can publish tool events');
 client.stop({ reason: 'meeting_mute' });
 assert.equal(await openingMic, false, 'cancellation settles even while permission is pending');
 const restarted = client.start();
@@ -625,12 +642,12 @@ assert.equal(stoppedTracks, 1, 'a late microphone stream is released');
 assert.ok(!newSocket.closed && client.isActive(), 'old cancellation leaves the new generation alone');
 client.dispose();
 assert.equal(await restarted, false);
-assert.deepEqual(states, ['connecting', 'idle', 'connecting', 'idle', 'connecting', 'idle']);
+assert.deepEqual(states, ['connecting', 'idle', 'connecting', 'live', 'live', 'idle', 'connecting', 'idle']);
 """
     subprocess.run(
         ["node", "--input-type=module", "-"], input=script, cwd=ROOT, text=True, encoding="utf-8", check=True, timeout=20,
     )
-    print("  [OK] Meeting Mute closes a pending LIVE socket, settles microphone startup, and stops late tracks")
+    print("  [OK] Meeting Mute cancels microphone startup and LIVE ignores interrupted tool events")
 
 
 async def verify_ui_confirmation(request, visitor):

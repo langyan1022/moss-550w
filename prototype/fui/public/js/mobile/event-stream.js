@@ -1,8 +1,11 @@
 export function createMobileEventStream({ linkEl, getOwnerGeneration, onState, onAlert, onDismissedAlerts, onAuthRequired }) {
   let eventSource = null;
+  let reconnectTimer = 0;
   let sseDisconnected = false;
 
   function close() {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = 0;
     if (eventSource) {
       eventSource.close();
       eventSource = null;
@@ -10,7 +13,7 @@ export function createMobileEventStream({ linkEl, getOwnerGeneration, onState, o
   }
 
   function connect() {
-    if (eventSource) eventSource.close();
+    close();
     const source = eventSource = new EventSource('/api/events');
     const generation = getOwnerGeneration();
     const current = () => eventSource === source && generation === getOwnerGeneration();
@@ -53,14 +56,26 @@ export function createMobileEventStream({ linkEl, getOwnerGeneration, onState, o
       if (authChecking) return;
       authChecking = true;
       try {
-        const r = await fetch('/api/auth/status', { cache: 'no-store' });
+        const r = await fetch('/api/auth/status', {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(2500),
+        });
         if (r.ok) {
           const info = await r.json();
-          if (current() && info.enabled && !info.authorized) onAuthRequired('需要验证 4 位授权码');
+          if (!current()) return;
+          if (info.enabled && !info.authorized) {
+            onAuthRequired('需要验证 4 位授权码');
+            return;
+          }
         }
       } catch { /* ignore */ } finally {
         authChecking = false;
       }
+      // CONNECTING already retries in the browser. A closed source needs a replacement.
+      if (!current() || source.readyState !== EventSource.CLOSED || reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        if (current() && source.readyState === EventSource.CLOSED) connect();
+      }, 4000);
     };
   }
 

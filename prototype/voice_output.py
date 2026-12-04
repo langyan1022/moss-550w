@@ -16,7 +16,7 @@ from emotion_tags import resolve_voice_prosody
 from voice import pronunciation as _pronunciation
 from voice.pronunciation import apply_pronunciations, inspect_pronunciations
 from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
-from voice_backends import NON_OMNIVOICE_BACKENDS, SpeechBackendRegistry
+from voice_backends import LOCAL_GPU_BACKENDS, NON_OMNIVOICE_BACKENDS, SpeechBackendRegistry
 from voice_cache_utils import (
     ANNOUNCEMENT_CACHE_LIMIT,
     RECORDED_LINES,
@@ -67,6 +67,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
         self._status_fingerprint = None
         self._status_worker_stamp = None
         self.lock = asyncio.Lock()
+        self._gpu_route_lock = asyncio.Lock()
         self.worker = None
         self.worker_group = None
         self._batch_capable = False
@@ -164,14 +165,15 @@ class MossSpeech(OmniVoiceWorkerMixin):
 
     async def _load_for_microphone(self, key, eligible, prime):
         async with self.lock:
-            if self._mic_key != key or self.closing:
+            if (self._mic_key != key or self.closing or not eligible() or self._gpu_route_lock.locked()
+                    or not self.backends.reserve_omnivoice_warmup()):
+                if self._mic_key == key:
+                    self._forget_microphone()
                 return False
             ready = False
             imports_only = False
             yielded = False
             try:
-                if not eligible():
-                    return False
                 self._cancel_release()
                 await self._start()
                 with tempfile.TemporaryDirectory(prefix="moss-mic-warm-") as folder:
@@ -190,14 +192,17 @@ class MossSpeech(OmniVoiceWorkerMixin):
             except (RuntimeError, OSError, TimeoutError):
                 pass
             finally:
-                self._mic_cancel = None
-                if not ready:
-                    if self._mic_key == key:
-                        self._forget_microphone()
-                    if imports_only and not self.closing:
-                        self._release_after(IMPORT_PREPARE_SECONDS)
-                    elif not yielded:
-                        await self._stop()
+                try:
+                    self._mic_cancel = None
+                    if not ready:
+                        if self._mic_key == key:
+                            self._forget_microphone()
+                        if imports_only and not self.closing:
+                            self._release_after(IMPORT_PREPARE_SECONDS)
+                        elif not yielded:
+                            await self._stop()
+                finally:
+                    self.backends.finish_omnivoice_warmup(ready or yielded)
             return ready
 
     @staticmethod
@@ -267,7 +272,8 @@ class MossSpeech(OmniVoiceWorkerMixin):
 
     async def _load_for_session(self, key, eligible, ttl_seconds, prime):
         async with self.lock:
-            if self._session_key != key or self.closing or not eligible():
+            if (self._session_key != key or self.closing or not eligible() or self._gpu_route_lock.locked()
+                    or not self.backends.reserve_omnivoice_warmup()):
                 if self._session_key == key:
                     self._forget_session()
                 return False
@@ -295,13 +301,16 @@ class MossSpeech(OmniVoiceWorkerMixin):
             except (RuntimeError, OSError, TimeoutError, ConnectionAbortedError):
                 pass
             finally:
-                self._session_cancel = None
-                if self._session_task is asyncio.current_task():
-                    self._session_task = None
-                if not ready and not yielded:
-                    if self._session_key == key:
-                        self._forget_session()
-                    await self._stop()
+                try:
+                    self._session_cancel = None
+                    if self._session_task is asyncio.current_task():
+                        self._session_task = None
+                    if not ready and not yielded:
+                        if self._session_key == key:
+                            self._forget_session()
+                        await self._stop()
+                finally:
+                    self.backends.finish_omnivoice_warmup(ready or yielded)
             return ready
 
     async def release_session(self, key=None, *, force_stop=False):
@@ -529,6 +538,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
             if target_backend == "cpu_onnx":
                 wav_bytes = await self.backends.synthesize_cpu_onnx(
                     segment, category=category, speed=prosody["speed"], permit_zipvoice=permit_zipvoice,
+                    disconnected=lambda: self.closing or disconnected(),
                 )
             elif target_backend == "streaming_local":
                 wav_bytes = await self.backends.synthesize_streaming_local(
@@ -542,12 +552,6 @@ class MossSpeech(OmniVoiceWorkerMixin):
         self._last_rendered_backend = target_backend
         return waves
 
-    async def _ensure_omnivoice_gpu(self):
-        if self.backends.resident_gpu_backend not in (None, "omnivoice"):
-            await self.backends.ensure_gpu_exclusive("omnivoice")
-        else:
-            self.backends.mark_gpu_resident("omnivoice")
-
     async def _render_routed_segments(self, texts, segments, category, disconnected,
                                      cached_only, timings, room_amount, prosody):
         full_text = "".join(segments)
@@ -557,32 +561,31 @@ class MossSpeech(OmniVoiceWorkerMixin):
         excluded = set()
         while target != "unavailable":
             try:
-                if target in NON_OMNIVOICE_BACKENDS:
-                    if cached_only:
-                        if self.closing or disconnected():
-                            raise ConnectionAbortedError()
-                        self._last_rendered_backend = target
-                        return [None], "cached"
-                    waves = await self._render_backend_segments(
-                        target, segments, category, prosody, room_amount, disconnected, permit_zipvoice,
+                async with self._gpu_route_lock if target in LOCAL_GPU_BACKENDS else nullcontext():
+                    if self.closing or disconnected() or self.backends.active != active:
+                        raise ConnectionAbortedError()
+                    if target in NON_OMNIVOICE_BACKENDS:
+                        if cached_only:
+                            self._last_rendered_backend = target
+                            return [None], "cached"
+                        waves = await self._render_backend_segments(
+                            target, segments, category, prosody, room_amount, disconnected, permit_zipvoice,
+                        )
+                        return waves, target
+                    device = "cpu" if target == "omnivoice_cpu" else "auto"
+                    if target == "omnivoice" and not cached_only:
+                        await self.backends.ensure_gpu_exclusive("omnivoice")
+                        if active == "auto":
+                            alternate = self.backends.resolve_backend_for(full_text, category, excluded=excluded | {target})
+                            if alternate in NON_OMNIVOICE_BACKENDS:
+                                device = "cuda"
+                    options = {"synthesis_device": device} if device != "auto" else {}
+                    result = await self._render_many(
+                        [self._spoken(text, category) for text in texts], category, disconnected, cached_only, timings,
+                        room_amount=room_amount, emotion=prosody["emotion_id"], **options,
                     )
-                    return waves, target
-                device = "cpu" if target == "omnivoice_cpu" else "auto"
-                if target == "omnivoice":
-                    await self._ensure_omnivoice_gpu()
-                    if active == "auto" and not cached_only:
-                        alternate = self.backends.resolve_backend_for(full_text, category, excluded=excluded | {target})
-                        if alternate in NON_OMNIVOICE_BACKENDS:
-                            device = "cuda"
-                options = {"synthesis_device": device} if device != "auto" else {}
-                result = await self._render_many(
-                    [self._spoken(text, category) for text in texts], category, disconnected, cached_only, timings,
-                    room_amount=room_amount, emotion=prosody["emotion_id"], **options,
-                )
-                if device == "cpu" and result[1] != "cached" and self.backends.resident_gpu_backend == "omnivoice":
-                    self.backends.mark_gpu_resident(None)
-                self._last_rendered_backend = "omnivoice"
-                return result
+                    self._last_rendered_backend = "omnivoice"
+                    return result
             except ConnectionAbortedError:
                 raise
             except (RuntimeError, OSError, aiohttp.ClientError):
@@ -707,6 +710,8 @@ class MossSpeech(OmniVoiceWorkerMixin):
                         raise ConnectionAbortedError()
                     if reply["code"] != 0:
                         raise RuntimeError("本机 MOSS 音色合成失败，请重新播放")
+                    if reply["info"].get("device") == "cpu" and self.backends.resident_gpu_backend == "omnivoice":
+                        self.backends.mark_gpu_resident(None)
                     if timings is not None:
                         record_worker_timings(timings, reply["info"], (perf_counter() - started) * 1000)
                     if isinstance(reply.get("audios_b64"), list):
@@ -759,6 +764,13 @@ class MossSpeech(OmniVoiceWorkerMixin):
     async def idle(self):
         async with self.lock:
             await self._stop()
+
+    async def _stop(self):
+        try:
+            await super()._stop()
+        finally:
+            if self.backends.resident_gpu_backend == "omnivoice":
+                self.backends.mark_gpu_resident(None)
 
     async def close(self):
         self.closing = True

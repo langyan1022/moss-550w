@@ -27,16 +27,21 @@ export function createMobileAuth({
     setAuthPasswordRequired(false);
     if (authInput) { authInput.value = ''; authInput.focus(); }
   }
+
+  function closeAuthPrompt({ restoreFocus = false } = {}) {
+    authOverlay.hidden = true;
+    if (shellEl) shellEl.inert = false;
+    if (restoreFocus) authChip?.focus({ preventScroll: true });
+  }
+
   authOverlay?.addEventListener('click', (ev) => {
     if (!authRequiredMode && ev.target === authOverlay) {
-      authOverlay.hidden = true;
-      if (shellEl) shellEl.inert = false;
+      closeAuthPrompt({ restoreFocus: true });
     }
   });
   doc.addEventListener('keydown', (ev) => {
     if (!authRequiredMode && ev.key === 'Escape' && !authOverlay.hidden) {
-      authOverlay.hidden = true;
-      if (shellEl) shellEl.inert = false;
+      closeAuthPrompt({ restoreFocus: true });
     }
   });
 
@@ -58,8 +63,7 @@ export function createMobileAuth({
       const data = await resp.json().catch(() => ({}));
       if (resp.ok) {
         applyRole(data);
-        authOverlay.hidden = true;
-        if (shellEl) shellEl.inert = false;
+        closeAuthPrompt();
         authInput.value = '';
         setAuthPasswordRequired(false);
         connectLive();

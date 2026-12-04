@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from cognitive_utils import redact_secrets
-from cpu_onnx_tts_engine import CpuOnnxTtsEngine, CpuOnnxTtsError
+from cpu_onnx_tts_engine import CpuOnnxAdmission, CpuOnnxTtsEngine, CpuOnnxTtsError
 from cpu_tts_router import AUTO_SHORT_REPLY_MAX_CHARS, ESTIMATED_TTFA_MS, cpu_onnx_status, read_cpu_onnx_config, select_speech_engine
 import model_catalog
 from voice.pronunciation import PINYIN, apply_pronunciations, inspect_pronunciations
@@ -151,11 +151,13 @@ class SpeechBackendRegistry:
         self._active: str = DEFAULT_BACKEND_ID
         self._streaming_url: str = ""
         self._resident_gpu_backend: str | None = None
+        self._omnivoice_warming = False
         self._release_callbacks: dict[str, Callable[[], Any]] = {}
         self._status_callbacks: dict[str, Callable[[], Any]] = {}
         self._cache_clear_callbacks: list[Callable[[], Any]] = []
         self._cpu_engine: CpuOnnxTtsEngine | None = None
         self._cpu_config = None
+        self._cpu_admission = CpuOnnxAdmission()
         self._load_persisted()
 
     @property
@@ -189,6 +191,18 @@ class SpeechBackendRegistry:
             self._resident_gpu_backend = backend_id
         else:
             self._resident_gpu_backend = None
+
+    def reserve_omnivoice_warmup(self) -> bool:
+        """Reserve the managed CUDA worker without waiting while its worker lock is held."""
+        if self._lock.locked() or self._omnivoice_warming or self._resident_gpu_backend not in (None, "omnivoice"):
+            return False
+        self._omnivoice_warming = True
+        return True
+
+    def finish_omnivoice_warmup(self, may_hold_cuda: bool) -> None:
+        self._omnivoice_warming = False
+        if may_hold_cuda:
+            self.mark_gpu_resident("omnivoice")
 
     def _load_persisted(self) -> None:
         if not self.config_path.is_file():
@@ -255,7 +269,7 @@ class SpeechBackendRegistry:
         """Guarantee at most one GPU speech engine is loaded before rendering on target_backend."""
         target = str(target_backend or DEFAULT_BACKEND_ID).strip().lower()
         async with self._lock:
-            prev = self._resident_gpu_backend
+            prev = "omnivoice" if self._omnivoice_warming else self._resident_gpu_backend
             if prev is not None and prev != target:
                 await self._release_backend(prev)
             if target in LOCAL_GPU_BACKENDS:
@@ -293,15 +307,16 @@ class SpeechBackendRegistry:
         )["engine"]
         return "streaming_local" if decision == "streaming" else decision
 
-    async def synthesize_cpu_onnx(self, text: str, *, category: str, speed: float, permit_zipvoice: bool = True) -> bytes:
-        config = read_cpu_onnx_config(self.data_dir)
-        if config.model_type == "zipvoice" and not permit_zipvoice:
-            raise CpuOnnxTtsError("cpu_onnx_route_changed", "自动短答的 CPU 模型配置已切换。")
-        if self._cpu_engine is None or self._cpu_config != config:
-            self._cpu_engine = CpuOnnxTtsEngine(config)
-            self._cpu_config = config
-        spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
-        return await asyncio.to_thread(self._cpu_engine.synthesize, spoken, speed=speed)
+    async def synthesize_cpu_onnx(self, text, *, category, speed, permit_zipvoice=True, disconnected=None) -> bytes:
+        def submit():
+            config = read_cpu_onnx_config(self.data_dir)
+            if config.model_type == "zipvoice" and not permit_zipvoice:
+                raise CpuOnnxTtsError("cpu_onnx_route_changed", "自动短答的 CPU 模型配置已切换。")
+            if self._cpu_engine is None or self._cpu_config != config:
+                self._cpu_engine, self._cpu_config = CpuOnnxTtsEngine(config), config
+            spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
+            return asyncio.to_thread(self._cpu_engine.synthesize, spoken, speed=speed)
+        return await self._cpu_admission.run(submit, disconnected)
 
     async def switch_backend(
         self,
@@ -347,8 +362,9 @@ class SpeechBackendRegistry:
             if changed:
                 # Release any currently resident / previous GPU backend that is not kept exclusively active
                 to_release: list[str] = []
-                if self._resident_gpu_backend and self._resident_gpu_backend != new_active:
-                    to_release.append(self._resident_gpu_backend)
+                resident = "omnivoice" if self._omnivoice_warming else self._resident_gpu_backend
+                if resident and resident != new_active:
+                    to_release.append(resident)
                 if prev_active in LOCAL_GPU_BACKENDS and prev_active != new_active and prev_active not in to_release:
                     to_release.append(prev_active)
                 for bid in to_release:

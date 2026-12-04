@@ -540,17 +540,18 @@ export function createMossApi({
 
   async function tryProbeLive() {
     if (mode !== 'offline') return;
+    const connection = connectionVersion;
+    let reachable = false;
     try {
       const r = await fetch('/api/health', { cache: 'no-store' });
       if (r.ok) {
         const h = await r.json();
-        if (h.ok === true && h.status === 'ok') {
-          connectLive();
-          return;
-        }
+        reachable = h.ok === true && h.status === 'ok';
       }
     } catch { /* still offline */ }
-    reconnectTimer = setTimeout(tryProbeLive, 15000);
+    if (connection !== connectionVersion || mode !== 'offline') return;
+    if (reachable) void connectLive();
+    else reconnectTimer = setTimeout(tryProbeLive, 15000);
   }
 
   async function postAction(verb, body = {}, {signal} = {}) {

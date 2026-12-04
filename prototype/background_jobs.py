@@ -40,6 +40,20 @@ DEFAULT_SKILLS = (
     ("hw_check", "全机硬件体检", "读取 CPU/GPU 负载温度、内存、电量与磁盘并给出诊断", "帮我全面体检一下电脑当前的硬件状态", "system", ["get_device_status"]),
 )
 
+_JOB_FIELDS = (
+    "id", "kind", "title", "status", "progress", "step_text", "result_text", "sag_event_ids", "created_at", "updated_at",
+)
+_JOB_SELECT = f"SELECT {', '.join(_JOB_FIELDS)} FROM bg_jobs"
+
+
+def _job_record(row) -> dict:
+    item = dict(zip(_JOB_FIELDS, row))
+    try:
+        item["sag_event_ids"] = json.loads(item["sag_event_ids"])
+    except json.JSONDecodeError:
+        item["sag_event_ids"] = []
+    return item
+
 
 class BackgroundJobManager:
     """Async multi-step worker, log watcher, and custom skill store for MOSS."""
@@ -51,6 +65,7 @@ class BackgroundJobManager:
         self.on_log = on_log
         self.on_alert = on_alert
         self._tasks: dict[int, asyncio.Task] = {}
+        self._closing = False
         self._watcher_offsets: dict[int, int] = {}
         self._init_schema()
         hermes_bridge.init_schema(self.db, db_lock=self._db_lock)
@@ -153,25 +168,13 @@ class BackgroundJobManager:
 
     def list_jobs(self, limit: int = 16) -> list[dict]:
         with self._db_lock:
-            rows = self.db.execute(
-                """SELECT id, kind, title, status, progress, step_text, result_text, sag_event_ids, created_at, updated_at
-                   FROM bg_jobs ORDER BY id DESC LIMIT ?""",
-                (limit,),
-            ).fetchall()
-        keys = ("id", "kind", "title", "status", "progress", "step_text", "result_text", "sag_event_ids", "created_at", "updated_at")
-        out = []
-        for r in rows:
-            item = dict(zip(keys, r))
-            try:
-                item["sag_event_ids"] = json.loads(item["sag_event_ids"])
-            except json.JSONDecodeError:
-                item["sag_event_ids"] = []
-            out.append(item)
-        return out
+            rows = self.db.execute(f"{_JOB_SELECT} ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [_job_record(row) for row in rows]
 
     def get_job(self, job_id: int) -> dict | None:
-        rows = self.list_jobs(limit=50)
-        return next((j for j in rows if j["id"] == job_id), None)
+        with self._db_lock:
+            row = self.db.execute(f"{_JOB_SELECT} WHERE id = ?", (job_id,)).fetchone()
+        return _job_record(row) if row is not None else None
 
     async def delegate_hermes(
         self, prompt: str, *, owner_code: str, data_dir: Path,
@@ -234,6 +237,9 @@ class BackgroundJobManager:
     ) -> dict:
         if kind not in {"web_research", "folder_digest"}:
             raise ValueError("后台任务类型仅支持 web_research 或 folder_digest。")
+        if self._closing:
+            raise ValueError("服务正在退出")
+        loop = asyncio.get_running_loop()
         now = _now_iso()
         with self._db_lock, self.db:
             cur = self.db.execute(
@@ -243,7 +249,7 @@ class BackgroundJobManager:
             )
             job_id = cur.lastrowid
         self._log(f"Queued J#{job_id} [{kind}] {title[:50]}", level="info")
-        task = asyncio.create_task(
+        task = loop.create_task(
             self._run_job(job_id, kind, title, params, search_fn=search_fn, llm_client=llm_client, llm_model=llm_model)
         )
         self._tasks[job_id] = task
@@ -682,9 +688,19 @@ class BackgroundJobManager:
             self.db.execute("UPDATE custom_skills SET use_count=use_count+1 WHERE id=?", (skill_id,))
 
     async def close(self):
-        for task in list(self._tasks.values()):
+        self._closing = True
+        tasks = tuple(self._tasks.items())
+        if not tasks:
+            return
+        # A queued coroutine may be cancelled before its own exception handler ever runs.
+        now = _now_iso()
+        with self._db_lock, self.db:
+            self.db.executemany(
+                "UPDATE bg_jobs SET status='cancelled', step_text='任务已取消', updated_at=? WHERE id=? AND status='queued'",
+                [(now, job_id) for job_id, _ in tasks],
+            )
+        for _, task in tasks:
             if not task.done():
                 task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        await asyncio.gather(*(task for _, task in tasks), return_exceptions=True)
         self._tasks.clear()

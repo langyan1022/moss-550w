@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import deque
 from contextlib import suppress
+from dataclasses import dataclass, field
 from datetime import date, datetime, time as dt_time, timedelta
 import inspect
 import json
@@ -62,6 +64,7 @@ REALTIME_HOST_ONLY_TOOLS: frozenset[str] = frozenset({"query_calendar", "list_ti
 
 MAX_BINARY_CHUNK_BYTES = 640_000
 MAX_TOOL_OUTPUT_CHARS = 2000
+_MAX_PENDING_TOOL_CALLS = 8
 _PCM_BYTES_PER_MS = 32  # 16 kHz mono PCM16
 _VAD_FRAME_BYTES = 10 * _PCM_BYTES_PER_MS
 _VOICEPRINT_WINDOW_BYTES = 550 * _PCM_BYTES_PER_MS
@@ -302,6 +305,16 @@ def _decode_upstream_event(msg: Any) -> dict[str, Any] | None:
     return None
 
 
+@dataclass
+class _LiveResponse:
+    response_id: str
+    epoch: int
+    tool_calls: deque[dict[str, Any]] = field(default_factory=deque)
+    pending_tools: int = 0
+    has_tool_output: bool = False
+    provider_done: bool = False
+
+
 class RealtimeDuplexBridge:
     """Full-duplex gateway bridging /ws/realtime-duplex to qwen-audio-3.0-realtime-plus."""
 
@@ -333,9 +346,10 @@ class RealtimeDuplexBridge:
         self.voice_name = str(voice_name or DEFAULT_REALTIME_VOICE).strip() or DEFAULT_REALTIME_VOICE
         self.instructions = str(instructions or DEFAULT_REALTIME_INSTRUCTIONS)
         self.output_epoch: int = 1
-        self._response_id: str | None = None
+        self._response: _LiveResponse | None = None
         self._seen_responses: set[str] = set()
         self._epoch_lock = asyncio.Lock()
+        self._tool_work_ready = asyncio.Event()
 
     async def _send_browser(self, browser_ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
         if browser_ws.closed or await self._close_revoked(browser_ws):
@@ -364,7 +378,7 @@ class RealtimeDuplexBridge:
         """Monotonically increment session output_epoch and notify browser immediately."""
         async with self._epoch_lock:
             self.output_epoch += 1
-            self._response_id = None
+            self._response = None
             epoch = self.output_epoch
         await self._send_browser(browser_ws, {"type": "epoch", "epoch": epoch, "reason": reason})
         return epoch
@@ -394,30 +408,32 @@ class RealtimeDuplexBridge:
         self,
         upstream_ws: Any,
         browser_ws: web.WebSocketResponse,
+        response: _LiveResponse,
         event: dict[str, Any],
-    ) -> None:
+    ) -> bool:
         call_id = str(event.get("call_id") or "").strip()
         name = str(event.get("name") or "").strip()
         raw_args = event.get("arguments")
-        epoch = self.output_epoch
 
-        if not call_id or not name:
-            return
-        if await self._close_revoked(browser_ws):
-            return
+        def response_active() -> bool:
+            return not browser_ws.closed and self._response is response
+
+        if not call_id or not name or not response_active() or await self._close_revoked(browser_ws):
+            return False
+
+        async def report(status: str, **fields) -> None:
+            if response_active():
+                await self._send_browser(browser_ws, {
+                    "type": "tool", "epoch": response.epoch, "response_id": response.response_id,
+                    "name": name, "call_id": call_id, "status": status, **fields,
+                })
 
         if name not in REALTIME_SAFE_TOOLS:
             output_text = "工具未在实时语音安全白名单中，已拒绝执行。"
-            await self._send_browser(
-                browser_ws,
-                {"type": "tool", "epoch": epoch, "name": name, "call_id": call_id, "status": "blocked", "reason": "not_whitelisted"},
-            )
+            await report("blocked", reason="not_whitelisted")
         elif not self.is_host_owner and name in REALTIME_HOST_ONLY_TOOLS:
             output_text = "当前为 C 级普通权限，禁止调用主机个人数据或系统工具。"
-            await self._send_browser(
-                browser_ws,
-                {"type": "tool", "epoch": epoch, "name": name, "call_id": call_id, "status": "blocked", "reason": "rbac_denied"},
-            )
+            await report("blocked", reason="rbac_denied")
         else:
             parsed_args: dict[str, Any] = {}
             if isinstance(raw_args, dict):
@@ -430,12 +446,9 @@ class RealtimeDuplexBridge:
                 except ValueError:
                     parsed_args = {}
 
-            await self._send_browser(
-                browser_ws,
-                {"type": "tool", "epoch": epoch, "name": name, "call_id": call_id, "status": "running"},
-            )
-            if await self._close_revoked(browser_ws):
-                return
+            await report("running")
+            if not response_active() or await self._close_revoked(browser_ws):
+                return False
             try:
                 if self._tool_executor is not None:
                     res = self._tool_executor(name, parsed_args, role=self.role, owner_code=self.owner_code)
@@ -451,35 +464,14 @@ class RealtimeDuplexBridge:
                         is_host_owner=self.is_host_owner,
                     )
                 output_text = redact_secrets(raw_out)[:MAX_TOOL_OUTPUT_CHARS]
-                await self._send_browser(
-                    browser_ws,
-                    {
-                        "type": "tool",
-                        "epoch": self.output_epoch,
-                        "name": name,
-                        "call_id": call_id,
-                        "status": "done",
-                        "summary": output_text[:240],
-                    },
-                )
+                await report("done", summary=output_text[:240])
             except (ValueError, RuntimeError, OSError, TimeoutError, aiohttp.ClientError) as exc:
                 safe_err = redact_secrets(str(exc) or type(exc).__name__)[:240]
                 output_text = f"工具调用失败：{safe_err}"
-                await self._send_browser(
-                    browser_ws,
-                    {
-                        "type": "tool",
-                        "epoch": self.output_epoch,
-                        "name": name,
-                        "call_id": call_id,
-                        "status": "error",
-                        "error": safe_err,
-                    },
-                )
+                await report("error", error=safe_err)
 
-        if await self._close_revoked(browser_ws):
-            return
-        # Feed sanitized tool output back into the live session and continue answering without dropping stream
+        if not response_active() or await self._close_revoked(browser_ws):
+            return False
         await self._send_upstream(
             upstream_ws,
             {
@@ -491,9 +483,46 @@ class RealtimeDuplexBridge:
                 },
             },
         )
-        await self._send_upstream(upstream_ws, {"type": "response.create"})
+        return True
+
+    async def _process_tool_calls(self, upstream_ws: Any, browser_ws: web.WebSocketResponse) -> None:
+        while not browser_ws.closed:
+            await self._tool_work_ready.wait()
+            self._tool_work_ready.clear()
+            response = self._response
+            if response is None:
+                continue
+            while self._response is response and response.tool_calls and not browser_ws.closed:
+                call = response.tool_calls.popleft()
+                if await self._handle_function_call(upstream_ws, browser_ws, response, call):
+                    response.has_tool_output = True
+                response.pending_tools -= 1
+            if self._response is not response or not response.provider_done or browser_ws.closed:
+                continue
+            await self._send_browser(browser_ws, {
+                "type": "response_ended", "epoch": response.epoch, "response_id": response.response_id,
+            })
+            if self._response is response:
+                self._response = None
+                if response.has_tool_output and not browser_ws.closed and not await self._close_revoked(browser_ws):
+                    await self._send_upstream(upstream_ws, {"type": "response.create"})
 
     async def _pump_upstream(self, upstream_ws: Any, browser_ws: web.WebSocketResponse) -> None:
+        tasks = (
+            asyncio.create_task(self._read_upstream(upstream_ws, browser_ws)),
+            asyncio.create_task(self._process_tool_calls(upstream_ws, browser_ws)),
+        )
+        try:
+            done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            self._response = None
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _read_upstream(self, upstream_ws: Any, browser_ws: web.WebSocketResponse) -> None:
         async for raw_msg in upstream_ws:
             if await self._close_revoked(browser_ws):
                 return
@@ -510,9 +539,13 @@ class RealtimeDuplexBridge:
             ev_type = str(event.get("type") or "").strip()
             if not ev_type:
                 continue
-            response = event.get("response")
-            response_id = event.get("response_id") or (response.get("id") if isinstance(response, dict) else None)
-            current_response = isinstance(response_id, str) and response_id == self._response_id
+            payload_response = event.get("response")
+            if not isinstance(payload_response, dict):
+                payload_response = {}
+            response_id = event.get("response_id") or payload_response.get("id")
+            response = self._response
+            if response is not None and (response_id != response.response_id or response.provider_done):
+                response = None
             scope = {"epoch": self.output_epoch, "response_id": response_id}
 
             if ev_type == "input_audio_buffer.speech_started":
@@ -521,14 +554,19 @@ class RealtimeDuplexBridge:
                 if not isinstance(response_id, str) or not response_id or response_id in self._seen_responses:
                     continue
                 self._seen_responses.add(response_id)
-                self._response_id = response_id
+                self._response = _LiveResponse(response_id, self.output_epoch)
                 await self._send_browser(browser_ws, {"type": "response_started", **scope})
-            elif ev_type == "response.done" and current_response:
-                self._response_id = None
-                await self._send_browser(browser_ws, {"type": "response_ended", **scope})
+            elif ev_type == "response.done" and response is not None:
+                if payload_response.get("status") in (None, "completed") and (response.pending_tools or response.has_tool_output):
+                    # Keep the browser scope open until all results can be published and the provider can continue.
+                    response.provider_done = True
+                    self._tool_work_ready.set()
+                else:
+                    self._response = None
+                    await self._send_browser(browser_ws, {"type": "response_ended", **scope})
             elif ev_type in ("response.audio.delta", "response.output_audio.delta"):
                 delta = event.get("delta")
-                if current_response and isinstance(delta, str) and delta:
+                if response is not None and isinstance(delta, str) and delta:
                     await self._send_browser(
                         browser_ws,
                         {"type": "audio", **scope, "audio": delta, "sample_rate": 24000},
@@ -539,7 +577,7 @@ class RealtimeDuplexBridge:
                 "response.text.delta",
             ):
                 delta = event.get("delta")
-                if current_response and isinstance(delta, str) and delta:
+                if response is not None and isinstance(delta, str) and delta:
                     await self._send_browser(
                         browser_ws,
                         {
@@ -555,7 +593,7 @@ class RealtimeDuplexBridge:
                 "response.output_audio_transcript.done",
                 "response.text.done",
             ):
-                if not current_response:
+                if response is None:
                     continue
                 text = str(event.get("transcript") or event.get("text") or "")
                 await self._send_browser(
@@ -581,8 +619,12 @@ class RealtimeDuplexBridge:
                             "final": True,
                         },
                     )
-            elif ev_type == "response.function_call_arguments.done" and current_response:
-                await self._handle_function_call(upstream_ws, browser_ws, event)
+            elif ev_type == "response.function_call_arguments.done" and response is not None:
+                if response.pending_tools >= _MAX_PENDING_TOOL_CALLS:
+                    raise RuntimeError("Too many pending realtime tool calls")
+                response.tool_calls.append(event)
+                response.pending_tools += 1
+                self._tool_work_ready.set()
             elif ev_type == "error":
                 err_obj = event.get("error")
                 raw_err = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj or "云端实时通道异常")

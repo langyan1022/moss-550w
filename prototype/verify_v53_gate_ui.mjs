@@ -1124,8 +1124,15 @@ try {
   const v8MobCtx = await browser.newContext({ viewport: { width: 360, height: 640 } });
   const v8MobPage = await v8MobCtx.newPage();
   v8MobPage.on('pageerror', (err) => pageErrors.push(`mobile: ${err?.stack || err}`));
-  await v8MobCtx.request.post(`${BASE}/api/auth/verify`, { data: { code: 'MOSS' }, headers: { Origin: BASE } });
+  const mobAuthResp = await v8MobCtx.request.post(`${BASE}/api/auth/verify`, {
+    data: { code: 'MOSS' }, headers: { Origin: BASE },
+  });
+  assert(mobAuthResp.ok(), `Mobile UI gate auth failed with HTTP ${mobAuthResp.status()}`);
+  const mobAuth = await mobAuthResp.json();
+  assert(mobAuth.authorized && mobAuth.role === 'CS' && mobAuth.code === 'MOSS', 'Mobile UI gate expected the CS operator');
   const mobStatePayload = {
+    owner_code: mobAuth.code,
+    revision: 1,
     chat_id: 'mob-ui-gate',
     chats: [{ id: 'mob-ui-gate', title: 'Mobile UI Gate', created_at: '2026-11-27T00:00:00Z' }],
     turns: [],

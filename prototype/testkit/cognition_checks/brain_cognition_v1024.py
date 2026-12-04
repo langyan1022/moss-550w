@@ -476,6 +476,26 @@ async def _continuation(moss, user, prior, wanted, snippet):
     assert set(wanted) <= set(_names(frames[0][1])), _names(frames[0][1])
 
 
+async def _weak_continuation_keeps_tool(moss):
+    prior = {"holo_tools": ["list_timers"], "reply": "准备茶水的提醒还有五分钟。"}
+    expected = "目前还有一条整理讲义的提醒。"
+
+    async def list_timers(ctx, _args):
+        assert ctx.current_row()["conversation_replaceable"] is False
+        return ToolResult.success(expected)
+
+    with (
+        patch.object(moss, "_update", wraps=moss._update) as updates,
+        patch.dict(TOOL_HANDLERS, {"list_timers": list_timers}),
+    ):
+        reply, row, frames = await moss.turn("还有别的吗？", [Call("list_timers", {}), expected], prior=[prior])
+    replaceability = [call.kwargs["conversation_replaceable"] for call in updates.call_args_list
+                      if "conversation_replaceable" in call.kwargs]
+    assert replaceability == [True, False], replaceability
+    assert "list_timers" in _names(frames[0][1]) and row["holo_tools"] == ["list_timers"], row
+    assert reply == expected, reply
+
+
 async def _private_continuation(moss, user, owner, forbidden, private):
     visible = {"holo_tools": ["get_news_headlines"], "reply": "公共新闻：研究船回港"}
     reply, row, frames = await moss.turn(
@@ -713,6 +733,7 @@ async def run_group13_v1020_v1023_cognition() -> list[tuple[str, bool, str]]:
                      {"read_local_file", "list_local_directory"}, "采购比价清单"),
                 ):
                     await rows.run(f"working_{key}", _continuation, moss, user, prior, wanted, snippet)
+                await rows.run("working_weak_continuation_tool", _weak_continuation_keeps_tool, moss)
                 private_names = {s.name for s in ALL_TOOL_SPECS if s.domain in {"notes", "memory", "sag", "dream"}}
                 private_rows = [
                     {"holo_tools": ["save_note"], "reply": "便签私密标记",

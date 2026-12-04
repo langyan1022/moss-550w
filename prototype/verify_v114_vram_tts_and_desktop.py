@@ -12,8 +12,9 @@ from pathlib import Path
 import re
 import sys
 from tempfile import TemporaryDirectory
+import threading
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import numpy as np
 import soundfile as sf
@@ -219,6 +220,158 @@ def verify_routing() -> None:
     print("  [OK] VRAM exclusivity, explicit mode safety, character boundary, and fallback policy")
 
 
+async def verify_gpu_warmup_handoff(root: Path) -> None:
+    from voice_output import GIB, MossSpeech
+
+    async def exercise(prepare, warm_result):
+        speech = MossSpeech(root / f"{prepare}-{warm_result}")
+        registry = speech.backends
+        await registry.switch_backend(active="auto", streaming_url="http://127.0.0.1:18114/tts")
+        warm_started = asyncio.Event()
+        stream_started = asyncio.Event()
+        finish_stream = asyncio.Event()
+        warmed_cuda = False
+
+        async def worker_reply(request, *args, **kwargs):
+            nonlocal warmed_cuda
+            assert request["device"] == "cuda" and request["prepare"]
+            warmed_cuda = True
+            warm_started.set()
+            if warm_result == "pending":
+                await asyncio.Future()  # The streaming handoff must cancel this warmup.
+            if warm_result == "yielded":
+                return {"code": 130}  # Priming can yield after the CUDA weights load.
+            return {"code": 0, "info": {"device": "cuda", "batch_capable": True}}
+
+        stop_worker = speech._stop
+
+        async def stop():
+            nonlocal warmed_cuda
+            await stop_worker()
+            warmed_cuda = False
+
+        async def stream(*args, **kwargs):
+            assert not warmed_cuda
+            assert registry.resident_gpu_backend == "streaming_local"
+            stream_started.set()
+            await finish_stream.wait()
+            return b"stream-wav"
+
+        with (
+            patch("voice_output.memory_sample", return_value=SimpleNamespace(available=16 * GIB, available_pagefile=16 * GIB)),
+            patch.object(speech, "_start", new_callable=AsyncMock),
+            patch.object(speech, "_stop", side_effect=stop),
+            patch.object(speech, "_worker_reply", side_effect=worker_reply) as worker,
+            patch.object(registry, "synthesize_streaming_local", side_effect=stream),
+            patch.object(speech, "_render_many", return_value=([b"omni-wav"], "single")) as render_omni,
+        ):
+            try:
+                warm = asyncio.create_task(getattr(speech, prepare)("first", eligible=lambda: True))
+                await asyncio.wait_for(warm_started.wait(), 2)
+                if warm_result == "pending":
+                    assert registry.resident_gpu_backend is None
+                else:
+                    assert await warm == (warm_result == "ready")
+                    assert registry.resident_gpu_backend == "omnivoice"
+
+                short = asyncio.create_task(speech.render("Short reply.", lambda: False))
+                await asyncio.wait_for(stream_started.wait(), 2)
+                assert await warm == (warm_result == "ready")
+                if warm_result == "pending":
+                    # Selecting OmniVoice does not wait for the external HTTP request.
+                    # Its opportunistic warmups must still stay out of the active stream.
+                    await registry.switch_backend(active="omnivoice")
+                    assert registry.resident_gpu_backend is None
+                assert not await getattr(speech, prepare)("second", eligible=lambda: True)
+                assert worker.await_count == 1
+
+                queued = asyncio.Event()
+
+                async def narration():
+                    queued.set()
+                    return await speech.render("Read this sample.", lambda: False, category="verse")
+
+                long = asyncio.create_task(narration())
+                await asyncio.wait_for(queued.wait(), 2)
+                render_omni.assert_not_awaited()
+                finish_stream.set()
+                assert await short == b"stream-wav"
+                assert await long == b"omni-wav"
+                render_omni.assert_awaited_once()
+            finally:
+                finish_stream.set()
+                await speech.close()
+        assert registry.resident_gpu_backend is None
+
+    for prepare in ("prepare_microphone", "prepare_session"):
+        for warm_result in ("ready", "yielded", "pending"):
+            await exercise(prepare, warm_result)
+    print("  [OK] Pending, yielded and completed OmniVoice CUDA warmups hand off safely to streaming")
+
+
+async def verify_cpu_admission(root: Path) -> None:
+    from voice_output import MossSpeech
+
+    speech = MossSpeech(root / "cpu-admission")
+    registry = speech.backends
+    await registry.switch_backend(active="cpu_onnx")
+    loop = asyncio.get_running_loop()
+    native_started = asyncio.Event()
+    second_queued, third_queued = asyncio.Event(), asyncio.Event()
+    disconnect_second = threading.Event()
+    finish_first = threading.Event()
+    calls = []
+
+    def synthesize(engine, text, *, speed):
+        calls.append(text)
+        if text == "First fixture":
+            loop.call_soon_threadsafe(native_started.set)
+            if not finish_first.wait(4):
+                raise RuntimeError("CPU test synchronization timed out")
+            raise RuntimeError("Canceled native job failed")
+        if text == "Third fixture":
+            raise RuntimeError("Expected synthesis error")
+        return b"cpu-wav"
+
+    async def render(text, disconnected, queued):
+        queued.set()
+        return await speech.render(text, disconnected)
+
+    config = CpuOnnxTtsConfig("vits", root)
+    tasks = []
+    with (
+        patch("voice_backends.read_cpu_onnx_config", return_value=config),
+        patch("voice_backends.pronunciation_for_backend", side_effect=lambda text, *args, **kwargs: text),
+        patch.object(CpuOnnxTtsEngine, "synthesize", autospec=True, side_effect=synthesize),
+    ):
+        try:
+            first = asyncio.create_task(speech.render("First fixture", lambda: False))
+            tasks.append(first)
+            await asyncio.wait_for(native_started.wait(), 2)
+            first.cancel()
+            first.cancel()
+            assert isinstance((await asyncio.gather(first, return_exceptions=True))[0], asyncio.CancelledError)
+
+            second = asyncio.create_task(render("Second fixture", disconnect_second.is_set, second_queued))
+            third = asyncio.create_task(render("Third fixture", lambda: False, third_queued))
+            tasks.extend((second, third))
+            await asyncio.wait_for(second_queued.wait(), 2)
+            await asyncio.wait_for(third_queued.wait(), 2)
+            assert calls == ["First fixture"] and not second.done() and not third.done()
+            disconnect_second.set()
+            finish_first.set()
+            rejected, error = await asyncio.gather(second, third, return_exceptions=True)
+            assert isinstance(rejected, ConnectionAbortedError)
+            assert isinstance(error, RuntimeError) and str(error) == "Expected synthesis error"
+            assert calls == ["First fixture", "Third fixture"]
+            assert await registry.synthesize_cpu_onnx("Later fixture", category="reply", speed=1) == b"cpu-wav"
+        finally:
+            finish_first.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await speech.close()
+    print("  [OK] Disconnected CPU queue entries never enter native synthesis")
+
+
 async def verify_http(root: Path, model_dir: Path) -> None:
     from core import Moss
     from serve import application
@@ -286,6 +439,8 @@ def main() -> None:
         root = Path(work)
         model_dir = verify_discovery(root)
         verify_cpu_synthesis(root, model_dir)
+        asyncio.run(verify_gpu_warmup_handoff(root))
+        asyncio.run(verify_cpu_admission(root))
         with patch.dict(os.environ, {
             "MOSS_CONFIG_DIR": str(root / "config"), "MOSS_DATA_DIR": str(root / "runtime"),
             "MOSS_CPU_TTS_DIR": str(model_dir), "MOSS_SAG_NEURAL_EMBED": "0", "MOSS_SAG_RERANKER_DIR": "",

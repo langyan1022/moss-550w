@@ -32,6 +32,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 import wave
 
@@ -453,6 +454,13 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
                         "name": "perform_ui_action",
                         "arguments": json.dumps({"action": "invoke", "target_name": "Delete"}),
                     })
+                    ws.push_event({
+                        "type": "response.done", "response": {"id": "response-current", "status": "completed"},
+                    })
+            elif t == "response.create":
+                ws.push_event({"type": "response.created", "response": {"id": "response-continued"}})
+                ws.push_event({"type": "response.text.done", "response_id": "response-continued", "text": "查证完毕。"})
+                ws.push_event({"type": "response.done", "response": {"id": "response-continued", "status": "completed"}})
 
         async def mock_upstream_factory(ws_url: str, headers: dict):
             captured_ws_urls.append((ws_url, dict(headers)))
@@ -554,7 +562,7 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
                         await ws.send_bytes(b"\x10\x00" * 320)
 
                         collected: list[dict] = []
-                        while len(collected) < 10:
+                        while not collected or collected[-1]["type"] != "response_ended":
                             collected.append(await ws.receive_json(timeout=5))
 
                         # Verify audio & first caption at epoch 1, then speech_started -> epoch 2, then second caption at epoch 2
@@ -574,11 +582,17 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
                         _check(any(m["name"] == "perform_ui_action" and m["status"] == "blocked" and m.get("reason") == "not_whitelisted" for m in tool_msgs), f"Must block write tool: {tool_msgs}")
                         _check([n for n, _, _ in tool_invocations] == ["get_time"], f"Only get_time should execute for C, got {tool_invocations}")
 
-                        # Verify upstream received conversation.item.create (redacted!) + response.create
+                        # Verify upstream received all tool outputs and continued in the same live session.
+                        later = [await ws.receive_json(timeout=5) for _ in range(3)]
+                        _check([(m["type"], m["response_id"], m["epoch"]) for m in later] == [
+                            ("response_started", "response-continued", 2), ("caption", "response-continued", 2),
+                            ("response_ended", "response-continued", 2),
+                        ], f"Bad tool continuation: {later}")
                         up_sent = upstream_box["last"].sent
                         item_creates = [p for p in up_sent if p.get("type") == "conversation.item.create"]
                         resp_creates = [p for p in up_sent if p.get("type") == "response.create"]
-                        _check(len(item_creates) == 3 and len(resp_creates) == 3, f"Expected 3 tool continuations, got items={len(item_creates)}, resp={len(resp_creates)}")
+                        _check(len(item_creates) == 3 and len(resp_creates) == 1 and up_sent[-1] == resp_creates[0],
+                               f"One response must follow all three tool results: {up_sent}")
                         _check(FAKE_SECRET not in json.dumps(item_creates, ensure_ascii=False), "Secret leaked to upstream tool output!")
 
                         # Client interrupt increments epoch -> 3 and sends response.cancel upstream
@@ -597,7 +611,9 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
                         ready_cs = await ws_cs.receive_json(timeout=5)
                         _check(ready_cs["type"] == "ready" and "query_calendar" in ready_cs["tools"] and "list_timers" in ready_cs["tools"], f"CS missing host safe tools: {ready_cs}")
                         await ws_cs.send_bytes(b"\x20\x00" * 160)
-                        cs_msgs = [await ws_cs.receive_json(timeout=5) for _ in range(11)]
+                        cs_msgs = []
+                        while not cs_msgs or cs_msgs[-1]["type"] != "response_ended":
+                            cs_msgs.append(await ws_cs.receive_json(timeout=5))
                         _check(
                             [n for n, _, _ in tool_invocations] == ["get_time", "query_calendar"],
                             f"CS should execute get_time + query_calendar only, got {tool_invocations}",
@@ -659,11 +675,163 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
             await speech.close()
 
 
+async def test_realtime_tool_continuation_is_cancelled() -> None:
+    for pause_at in ("handler", "upstream_send"):
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def pause():
+            entered.set()
+            await release.wait()
+
+        async def execute(_name, _args, **_identity):
+            if pause_at == "handler":
+                await pause()
+            return "verified time"
+
+        async def send_upstream(_ws, message):
+            if pause_at == "upstream_send" and message["type"] == "conversation.item.create":
+                await pause()
+
+        bridge = RealtimeDuplexBridge(moss=object(), tool_executor=execute)
+        browser = SimpleNamespace(closed=False, send_json=AsyncMock())
+        upstream = _FakeUpstreamWS(send_upstream)
+        upstream.push_event({"type": "response.created", "response": {"id": "old-response"}})
+        upstream.push_event({
+            "type": "response.function_call_arguments.done", "response_id": "old-response",
+            "call_id": "slow-read", "name": "get_time", "arguments": "{}",
+        })
+        upstream.push_event({"type": "response.done", "response": {"id": "old-response", "status": "completed"}})
+        pump = asyncio.create_task(bridge._pump_upstream(upstream, browser))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            await bridge.bump_epoch(browser, reason="client_interrupt")
+        finally:
+            release.set()
+            upstream.end_stream()
+            await asyncio.wait_for(pump, timeout=5)
+
+        events = [call.args[0] for call in browser.send_json.await_args_list]
+        tool_events = [event for event in events if event["type"] == "tool"]
+        expected = ["running"] if pause_at == "handler" else ["running", "done"]
+        _check([event["status"] for event in tool_events] == expected, f"Late tool event at {pause_at}: {events}")
+        _check(all(event["epoch"] == 1 and event["response_id"] == "old-response" for event in tool_events),
+               "Tool events lost their original response scope")
+        _check(events[-1]["type"] == "epoch" and events[-1]["epoch"] == 2, "Interrupt did not advance the epoch")
+        upstream_types = [event["type"] for event in upstream.sent]
+        _check(upstream_types == ([] if pause_at == "handler" else ["conversation.item.create"]),
+               f"Interrupted tool resumed the old response: {upstream_types}")
+
+
+async def test_realtime_tool_provider_event_order() -> None:
+    for provider_status, interrupted in (("completed", False), (None, True), ("completed", True), ("cancelled", False)):
+        entered, release, marker, epoch_bumped, continued = (asyncio.Event() for _ in range(5))
+        browser_events: list[dict] = []
+        executed: list[str] = []
+        invalidated = interrupted or provider_status == "cancelled"
+
+        async def execute(name, _args, **_identity):
+            executed.append(name)
+            entered.set()
+            await release.wait()
+            return "verified time"
+
+        async def record_browser(message):
+            browser_events.append(message)
+            if message["type"] == "transcript":
+                marker.set()
+            if message["type"] == "epoch":
+                epoch_bumped.set()
+
+        def record_upstream(_ws, message):
+            if message["type"] == "response.create":
+                continued.set()
+
+        bridge = RealtimeDuplexBridge(tool_executor=execute)
+        browser = SimpleNamespace(closed=False, send_json=record_browser)
+        upstream = _FakeUpstreamWS(record_upstream)
+        upstream.push_event({"type": "response.created", "response": {"id": "old-response"}})
+        upstream.push_event({
+            "type": "response.function_call_arguments.done", "response_id": "old-response",
+            "call_id": "slow-read", "name": "get_time", "arguments": "{}",
+        })
+        pump = asyncio.create_task(bridge._pump_upstream(upstream, browser))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            if invalidated:
+                upstream.push_event({
+                    "type": "response.function_call_arguments.done", "response_id": "old-response",
+                    "call_id": "queued-read", "name": "get_time", "arguments": "{}",
+                })
+            if provider_status is not None:
+                upstream.push_event({
+                    "type": "response.done", "response": {"id": "old-response", "status": provider_status},
+                })
+                upstream.push_event({"type": "conversation.item.input_audio_transcription.completed", "transcript": "provider marker"})
+                await asyncio.wait_for(marker.wait(), timeout=5)
+                ended = any(event["type"] == "response_ended" for event in browser_events)
+                _check(ended == (provider_status == "cancelled"), f"Wrong browser scope for provider status {provider_status}")
+            if interrupted:
+                upstream.push_event({"type": "input_audio_buffer.speech_started"})
+                await asyncio.wait_for(epoch_bumped.wait(), timeout=5)
+            _check(not upstream.sent and executed == ["get_time"], "Tools did not stay serialized")
+            release.set()
+            if not invalidated:
+                await asyncio.wait_for(continued.wait(), timeout=5)
+        finally:
+            release.set()
+            upstream.end_stream()
+            await asyncio.wait_for(pump, timeout=5)
+
+        tool_events = [event for event in browser_events if event["type"] == "tool"]
+        _check([event["status"] for event in tool_events] == (["running"] if invalidated else ["running", "done"]),
+               f"Wrong tool events after provider completion or interruption: {browser_events}")
+        _check(all(event["epoch"] == 1 and event["response_id"] == "old-response" for event in tool_events),
+               "Provider completion changed the original tool response scope")
+        browser_types = [event["type"] for event in browser_events]
+        upstream_types = [event["type"] for event in upstream.sent]
+        if invalidated:
+            _check(executed == ["get_time"] and upstream_types == [] and ("epoch" in browser_types) == interrupted,
+                   f"Interrupted provider response published stale work: {executed}, {upstream_types}, {browser_types}")
+        else:
+            _check(upstream_types == ["conversation.item.create", "response.create"] and browser_types[-1] == "response_ended",
+                   f"Normally completed provider response lost its tool continuation: {upstream_types}, {browser_types}")
+
+
+async def test_realtime_tool_worker_stops_on_close() -> None:
+    entered, stopped = asyncio.Event(), asyncio.Event()
+
+    async def execute(_name, _args, **_identity):
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    bridge = RealtimeDuplexBridge(tool_executor=execute)
+    browser = SimpleNamespace(closed=False, send_json=AsyncMock())
+    upstream = _FakeUpstreamWS(None)
+    upstream.push_event({"type": "response.created", "response": {"id": "closing"}})
+    upstream.push_event({
+        "type": "response.function_call_arguments.done", "response_id": "closing",
+        "call_id": "pending-read", "name": "get_time", "arguments": "{}",
+    })
+    pump = asyncio.create_task(bridge._pump_upstream(upstream, browser))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+    finally:
+        upstream.end_stream()
+        await asyncio.wait_for(pump, timeout=5)
+    _check(stopped.is_set() and not upstream.sent, "Closing the session leaked a live tool worker")
+
+
 def main() -> None:
     test_static_architecture_and_gates()
     test_ssrf_and_pronunciation_adapter()
     asyncio.run(test_registry_vram_mutex_auto_and_persistence())
     asyncio.run(test_http_backends_and_realtime_ws_e2e())
+    asyncio.run(test_realtime_tool_continuation_is_cancelled())
+    asyncio.run(test_realtime_tool_provider_event_order())
+    asyncio.run(test_realtime_tool_worker_stops_on_close())
     _check("query_calendar" in allowed_realtime_tools("CS") and "query_calendar" not in allowed_realtime_tools("C"), "RBAC helper drift")
     print("V91_DUPLEX_AND_REALTIME_OK")
 

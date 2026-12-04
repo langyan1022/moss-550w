@@ -303,7 +303,7 @@ export function createRealtimeLiveClient({
       return;
     }
     if (type === 'tool') {
-      onTool?.(msg);
+      if (belongsToResponse) onTool?.(msg);
       return;
     }
     if (type === 'voiceprint_rejected') {
