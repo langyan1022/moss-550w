@@ -6,13 +6,12 @@
  *  - 6-position Camera Matrix presets + live AZ/EL telemetry + reset
  *  - Honest WebGL standby notice ONLY when 3D is disabled or unavailable
  *  - Dynamic Headline Plate (.fui-plate) strictly for active stage beats
- *  - Bottom Voice Orbit / Spectrum visualiser via vendor/fui-audio.js (with freeze!)
- *  - Audio element FFT tap bridge for contextual HUD media playback
+ *  - Bottom audio visualiser and media FFT tap via stage-audio-viz.js
  */
-import { createOrbit, drawOrbit, drawSpectrum, toBands } from '../vendor/fui-audio.js';
 import { escapeHtml } from './hud/utils.js';
 import { t } from './i18n.js';
 import { createStageDigitalTwin } from './stage-digital-twin.js';
+import { createStageAudioViz } from './stage-audio-viz.js';
 
 export const CAMERAS = [
   { id: 'interview',   code: '01 · MAIN',   short: 'MAIN',   key: 'cam.interview' },
@@ -72,16 +71,6 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   const captionEl = document.getElementById('stage-caption');
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  const orbit = createOrbit(44);
-  const silentBands = new Float32Array(44);
-  let activeBands = silentBands;
-  let audioVisualStyle = (() => {
-    try {
-      const saved = localStorage.getItem('moss-fui.stage-wave');
-      if (['orbit', 'spectrum', 'bars'].includes(saved)) return saved;
-    } catch { /* ignore */ }
-    return 'spectrum';
-  })();
   let frozen = qs.get('paused') === '1';
   let sceneEnabled = qs.get('scene') !== 'off';
   const digitalTwin = createStageDigitalTwin({
@@ -98,10 +87,6 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   let emotionResonance = null;
   let lastResonanceTheme = '';
   const CLOSEUP_CAMERAS = new Set(['instruments', 'optics', 'right']);
-  let orbitRaf = 0;
-  let lastOrbitTick = performance.now();
-  let lastOrbitDrawAt = 0;
-  let lastOrbitLabel = '';
   let lastLensSignalAt = 0;
 
   function syncChronoVisibility() {
@@ -110,17 +95,12 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     stageChrono.hidden = showPlate || CLOSEUP_CAMERAS.has(activeCamera);
   }
 
-  let activeMediaEl = null;
-  let mediaAudioCtx = null;
-  let mediaAnalyser = null;
-  let mediaFrameRaf = 0;
   let loadWatchTimer = 0;
   let loadEpoch = 0;
   let canvasTransferred = false;
   let mountMossViewFn = null;
   let unmountScene = null;
   let canvasObserver = null;
-  let orbitObserver = null;
 
   /* ── Build 6-position Rounded Key Matrix + Top-of-Stage Dashed Column Headings ── */
   function buildCameraMatrix() {
@@ -370,9 +350,9 @@ export function createStageController({ onPose, onStatusChange } = {}) {
       }
     }
 
-    updateOrbitLabel();
-    syncOrbitLoop();
-    drawOrbitFrame(0);
+    audioViz.refreshLabel();
+    audioViz.sync();
+    audioViz.drawFrame();
     dispatchLensSignal(currentPhase, null);
   }
 
@@ -398,7 +378,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     lastLiveOpsSig = sig;
     currentLiveOps = nextOps;
     if (sceneEnabled && canvas?.dataset.ready === 'true') digitalTwin.update(nextOps?.hardware_frame);
-    if (activeBands === silentBands) {
+    if (!audioViz.hasAudioSignal()) {
       dispatchLensSignal(currentPhase, null);
     }
   }
@@ -469,201 +449,10 @@ export function createStageController({ onPose, onStatusChange } = {}) {
         window.dispatchEvent(new CustomEvent('moss-theme', { detail: { color: themeColor, family: emotionResonance?.family || null, intensity: emotionResonance?.intensity || 0 } }));
       }
     }
-    drawOrbitFrame(0);
-    if (activeBands === silentBands) dispatchLensSignal(currentPhase, null);
+    audioViz.drawFrame();
+    if (!audioViz.hasAudioSignal()) dispatchLensSignal(currentPhase, null);
   }
   const getEmotionResonance = () => (emotionResonance ? { ...emotionResonance } : null);
-
-  /* ── Stage Glowing Sine-Wave Orbit Audio Visualiser (fui-audio.js) ── */
-  function updateOrbitLabel() {
-    if (!orbitStateEl) return;
-    let nextLabel;
-    if (frozen) {
-      nextLabel = t('stage.orbit_frozen');
-    } else {
-      const key = {
-        standby: 'stage.orbit_standby',
-        listening: 'stage.orbit_listening',
-        thinking: 'stage.orbit_thinking',
-        speaking: 'stage.orbit_speaking',
-      }[currentPhase] || 'stage.orbit_standby';
-      nextLabel = activeMediaEl && !activeMediaEl.paused ? t('stage.orbit_media') : t(key);
-    }
-    if (nextLabel !== lastOrbitLabel) {
-      lastOrbitLabel = nextLabel;
-      orbitStateEl.textContent = nextLabel;
-    }
-  }
-
-  function syntheticActiveBands(now) {
-    const out = new Float32Array(44);
-    const emoCfg = emotionResonance ? EMOTION_RESONANCE[emotionResonance.family] : null;
-    const cadence = (!frozen && !reduced.matches && emoCfg) ? emoCfg.cadence * (0.85 + emotionResonance.intensity * 0.3) : 1;
-    const amp = (currentPhase === 'speaking' ? 0.58 : currentPhase === 'listening' ? 0.45 : currentPhase === 'thinking' ? 0.24 : 0.12)
-      * (emoCfg && !reduced.matches ? 0.88 + emotionResonance.intensity * 0.22 : 1);
-    for (let i = 0; i < 44; i++) {
-      const wave = 0.5 + 0.5 * Math.sin(now * (currentPhase === 'standby' ? 0.0024 : 0.0062) * cadence + i * 0.36);
-      const bell = Math.exp(-((i - 20) ** 2) / 220);
-      out[i] = Math.min(1, amp * bell * (0.35 + 0.65 * wave));
-    }
-    return out;
-  }
-
-  function drawOrbitFrame(dt) {
-    if (!orbitCanvas) return;
-    const isMediaLive = Boolean(activeMediaEl && !activeMediaEl.paused && !activeMediaEl.ended);
-    const hasRealSignal = activeBands !== silentBands;
-    const isAnimated = !frozen && !reduced.matches;
-    const isIdle = !hasRealSignal && currentPhase === 'standby' && !isMediaLive;
-
-    // Official Wandering Earth FUI audio idle rule (fui-audio.js drawOrbit):
-    // When idle, feed silentBands with ambient: true so waves settle into the softer, wider
-    // stepped halo with a slow living shallow swell and drifting particles.
-    const bands = hasRealSignal
-      ? activeBands
-      : (isIdle ? silentBands : syntheticActiveBands(performance.now()));
-
-    const emoCfg = emotionResonance ? EMOTION_RESONANCE[emotionResonance.family] : null;
-    const orbitState = currentPhase === 'listening' ? 'crit' : currentPhase === 'thinking' ? 'warn' : emoCfg?.orbitState;
-    const orbitDt = isAnimated && emoCfg ? dt * emoCfg.cadence * (0.85 + emotionResonance.intensity * 0.3) : dt;
-
-    if (audioVisualStyle === 'spectrum' || audioVisualStyle === 'bars') {
-      const specBands = isIdle && isAnimated ? syntheticActiveBands(performance.now()) : bands;
-      drawSpectrum(orbitCanvas, specBands, {
-        style: audioVisualStyle === 'bars' ? 'bars' : 'lines',
-        ink: 'data',
-        state: orbitState,
-        segments: audioVisualStyle === 'bars' ? 10 : 12,
-      });
-    } else {
-      drawOrbit(orbitCanvas, orbit, {
-        bands,
-        dt: isAnimated ? (isIdle ? orbitDt * 2.1 : orbitDt) : 0,
-        layout: 'line',
-        waves: 3,
-        glow: true,
-        particles: true,
-        ambient: true,
-        ink: 'data',
-        state: orbitState,
-      });
-    }
-  }
-
-  function syncOrbitLoop(event) {
-    if (event?.currentTarget === window) {
-      cancelAnimationFrame(orbitRaf);
-      orbitRaf = 0;
-    }
-    const needsAnimation = !frozen && !reduced.matches && !document.hidden && !document.fullscreenElement;
-
-    if (!needsAnimation) {
-      cancelAnimationFrame(orbitRaf);
-      orbitRaf = 0;
-      if (!document.hidden && !document.fullscreenElement) drawOrbitFrame(0);
-      return;
-    }
-    if (orbitRaf) return;
-    lastOrbitTick = performance.now();
-    lastOrbitDrawAt = 0;
-    const tick = (now) => {
-      if (frozen || reduced.matches || document.hidden || document.fullscreenElement) {
-        orbitRaf = 0;
-        return;
-      }
-      const hasLiveSignal = activeBands !== silentBands || currentPhase !== 'standby' || Boolean(activeMediaEl && !activeMediaEl.paused);
-      const minInterval = hasLiveSignal ? 33 : 66; // 30fps active audio, 15fps ambient standby
-      if (now - lastOrbitDrawAt >= minInterval) {
-        const dt = Math.min(0.1, Math.max(0.001, (now - lastOrbitTick) / 1000));
-        lastOrbitTick = now;
-        lastOrbitDrawAt = now;
-        drawOrbitFrame(dt);
-      }
-      orbitRaf = requestAnimationFrame(tick); // fui-lint-ignore: R15 user-requested live ambient acoustic carrier wave; pauses when frozen, hidden, fullscreen, or reduced-motion
-    };
-    orbitRaf = requestAnimationFrame(tick); // fui-lint-ignore: R15 user-requested live ambient acoustic carrier wave; pauses when frozen, hidden, fullscreen, or reduced-motion
-  }
-
-  function pushAudioFrame(sourcePhase, frame) {
-    if (!frame) {
-      activeBands = silentBands;
-      dispatchLensSignal(currentPhase, null);
-      updateOrbitLabel();
-      syncOrbitLoop();
-      return;
-    }
-    const raw = toBands(frame.freq, frame.sampleRate || 48000, 44, { fMin: 70, fMax: 9000 });
-    for (let i = 0; i < raw.length; i++) raw[i] = Math.min(1, raw[i] > 0.01 ? Math.pow(raw[i], 0.72) : raw[i]);
-    activeBands = raw;
-    dispatchLensSignal(sourcePhase, frame);
-    if (!frozen && !orbitRaf && !document.hidden && !document.fullscreenElement) drawOrbitFrame(0.033);
-    updateOrbitLabel();
-    syncOrbitLoop();
-  }
-
-  /* ── Media Element FFT Tap Bridge (used by hud-popups.js) ── */
-  function stopMediaTap() {
-    cancelAnimationFrame(mediaFrameRaf);
-    mediaFrameRaf = 0;
-    if (activeMediaEl?._fuiSource && activeMediaEl._fuiSourceConnected) {
-      try { activeMediaEl._fuiSource.disconnect(); } catch { /* ignore */ }
-      activeMediaEl._fuiSourceConnected = false;
-    }
-    activeMediaEl = null;
-    activeBands = silentBands;
-    updateOrbitLabel();
-    syncOrbitLoop();
-  }
-
-  function attachMediaElement(el, onFrame) {
-    cancelAnimationFrame(mediaFrameRaf);
-    activeMediaEl = el;
-    updateOrbitLabel();
-    syncOrbitLoop();
-    try {
-      if (!mediaAudioCtx) {
-        mediaAudioCtx = new AudioContext();
-        mediaAnalyser = mediaAudioCtx.createAnalyser();
-        mediaAnalyser.fftSize = 512;
-        mediaAnalyser.connect(mediaAudioCtx.destination);
-      }
-      if (!el._fuiSource) {
-        const src = el.currentSrc || el.getAttribute('src') || '';
-        if (src && !src.startsWith('blob:') && !src.startsWith('data:')) {
-          const parsed = new URL(src, location.href);
-          if (parsed.origin !== location.origin) return;
-        }
-        el._fuiSource = mediaAudioCtx.createMediaElementSource(el);
-      }
-      if (el._fuiSource && !el._fuiSourceConnected) {
-        el._fuiSource.connect(mediaAnalyser);
-        el._fuiSourceConnected = true;
-      }
-      if (mediaAudioCtx.state === 'suspended') {
-        void mediaAudioCtx.resume().catch(() => {});
-        const unlockOnce = () => {
-          if (mediaAudioCtx?.state === 'suspended') void mediaAudioCtx.resume().catch(() => {});
-        };
-        window.addEventListener('pointerdown', unlockOnce, { once: true, capture: true });
-        window.addEventListener('keydown', unlockOnce, { once: true, capture: true });
-      }
-      const freq = new Uint8Array(mediaAnalyser.frequencyBinCount);
-      const time = new Float32Array(mediaAnalyser.fftSize);
-      const pump = () => {
-        if (activeMediaEl !== el || el.paused || el.ended) {
-          stopMediaTap();
-          return;
-        }
-        mediaAnalyser.getByteFrequencyData(freq);
-        mediaAnalyser.getFloatTimeDomainData(time);
-        const frame = { freq, time, sampleRate: mediaAudioCtx.sampleRate };
-        onFrame?.(frame);
-        if (!el.muted && el.volume > 0) pushAudioFrame('speaking', frame);
-        mediaFrameRaf = requestAnimationFrame(pump); // fui-lint-ignore: R15 runs strictly while media element plays
-      };
-      pump();
-    } catch { /* element already connected or unsupported */ }
-  }
 
   let activeVoxCaption = null;
   let activeMusicLyric = null;
@@ -802,17 +591,8 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   function setFrozen(next) {
     frozen = Boolean(next);
     digitalTwin.setFrozen(frozen);
-    updateOrbitLabel();
-    syncOrbitLoop();
-  }
-
-  function setAudioStyle(style) {
-    audioVisualStyle = ['orbit', 'spectrum', 'bars'].includes(style) ? style : 'orbit';
-    try { localStorage.setItem('moss-fui.stage-wave', audioVisualStyle); } catch { /* ignore */ }
-    drawOrbitFrame(0);
-  }
-  function getAudioStyle() {
-    return audioVisualStyle;
+    audioViz.refreshLabel();
+    audioViz.sync();
   }
 
   function setSceneEnabled(enabled) {
@@ -831,22 +611,18 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     }
   }
 
-  if (orbitCanvas) {
-    orbitObserver = new ResizeObserver(() => drawOrbitFrame(0));
-    orbitObserver.observe(orbitCanvas);
-  }
-  document.addEventListener('visibilitychange', syncOrbitLoop);
-  document.addEventListener('fullscreenchange', syncOrbitLoop);
-  window.addEventListener('focus', syncOrbitLoop);
-  window.addEventListener('pageshow', syncOrbitLoop);
-  window.addEventListener('moss-window-restored', syncOrbitLoop);
-  reduced.addEventListener('change', syncOrbitLoop);
-
   buildCameraMatrix();
   if (sceneEnabled) load3DScene();
   else showStandbyNotice(true);
-  drawOrbitFrame(0);
-  syncOrbitLoop();
+  const audioViz = createStageAudioViz({
+    canvas: orbitCanvas, label: orbitStateEl, reduced, t,
+    getPhase: () => currentPhase,
+    getEmotion: () => emotionResonance && {
+      intensity: emotionResonance.intensity, ...EMOTION_RESONANCE[emotionResonance.family],
+    },
+    isFrozen: () => frozen,
+    onLensSignal: dispatchLensSignal,
+  });
 
   return {
     selectCamera,
@@ -854,28 +630,21 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     updateLiveOps,
     setEmotionResonance,
     getEmotionResonance,
-    pushAudioFrame,
-    attachMediaElement,
-    stopMediaTap,
+    pushAudioFrame: audioViz.pushAudioFrame,
+    attachMediaElement: audioViz.attachMediaElement,
+    stopMediaTap: audioViz.stopMediaTap,
     setCaption,
     setMusicLyric,
     setMediaCardVisible,
     setFrozen,
-    setAudioStyle,
-    getAudioStyle,
+    setAudioStyle: audioViz.setAudioStyle,
+    getAudioStyle: audioViz.getAudioStyle,
     setSceneEnabled,
     destroy() {
       digitalTwin.destroy();
       loadEpoch += 1; unmountScene?.(); unmountScene = null; clearLoadWatch();
-      cancelAnimationFrame(orbitRaf); cancelAnimationFrame(mediaFrameRaf);
-      bindStageCanvas(null); orbitObserver?.disconnect();
-      document.removeEventListener('visibilitychange', syncOrbitLoop);
-      document.removeEventListener('fullscreenchange', syncOrbitLoop);
-      window.removeEventListener('focus', syncOrbitLoop);
-      window.removeEventListener('pageshow', syncOrbitLoop);
-      window.removeEventListener('moss-window-restored', syncOrbitLoop);
-      reduced.removeEventListener('change', syncOrbitLoop);
-      mediaAudioCtx?.close?.().catch(() => {}); mediaAudioCtx = null; mediaAnalyser = null;
+      audioViz.destroy();
+      bindStageCanvas(null);
     },
     getStatus() {
       const idx = Math.max(0, CAMERAS.findIndex((c) => c.id === activeCamera));
@@ -900,7 +669,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     },
     refreshI18n() {
       updatePhase(currentPhase);
-      updateOrbitLabel();
+      audioViz.refreshLabel();
       renderStageCaption();
       if (tagSceneChipEl) tagSceneChipEl.textContent = t(standbyNotice?.hidden === false ? 'tag.paused' : 'tag.active');
     },

@@ -9,13 +9,14 @@ export function createSettingsVoicePanel({
   dom, requestApi, feedback, canAccess, isLiveBackend, isDialogOpen, onPreviewEmotion,
 }) {
   const {
-    vbCard, vbRefresh, vbActiveBadge, vbRealtimeBadge, vbSmartTurnBadge, vbList,
+    vbCard, vbRefresh, vbActiveBadge, vbRealtimeBadge, vbSmartTurnBadge, vbRouting, vbList,
     vbForm, vbFields, vbSelect, vbUrl, vbProbeBtn, vbProbeResult, vbFeedback,
     emoCard, emoCountEl, emoPaletteEl, emoPreviewEl, emoAuditionBtn,
   } = dom || {};
 
   let vbData = null, vbLoading = false, vbSaving = false, vbProbing = false;
   let vbLoaded = false, vbDirty = false, lastProbeResult = null;
+  let routingData = null, routingRequest = null;
   let emoItems = [], emoSelectedId = '', emoLoading = false, emoLoaded = false, emoErrorMsg = '';
   let auditionState = 'idle', auditionSeq = 0, auditionAbort = null, auditionAudio = null, auditionAudioUrl = '';
 
@@ -129,6 +130,42 @@ export function createSettingsVoicePanel({
     }
   }
 
+  function renderVoiceRouting() {
+    if (!vbRouting) return;
+    vbRouting.hidden = !canAccess?.() || !isLiveBackend?.() || !routingData;
+    if (vbRouting.hidden) { vbRouting.replaceChildren(); return; }
+    const badge = (label, state) => `<span class="fui-badge" data-state="${state}">${escapeHtml(label)}</span>`;
+    const heading = `<span class="moss-card__meta">${escapeHtml(t('set.voice_routing_title'))}</span>`;
+    if (!routingData.ok) {
+      vbRouting.innerHTML = heading + badge(t('set.voice_routing_unavailable'), 'warn');
+      return;
+    }
+    const engines = [...new Set((routingData.cpu_onnx?.candidates || []).map(({ backend }) => backend))];
+    const cpu = engines.length
+      ? engines.map((engine) => badge(t('set.voice_routing_cpu', { engine: engine.toUpperCase() }), 'ok')).join('')
+      : badge(t('set.voice_routing_no_cpu'), 'idle');
+    const short = badge(t('set.voice_routing_short', { engine: routingData.short?.engine }), 'data');
+    const long = badge(t('set.voice_routing_long', { engine: routingData.long?.engine }), 'data');
+    vbRouting.innerHTML = heading + cpu + short + long;
+  }
+
+  async function loadVoiceRouting({ force = false } = {}) {
+    if (!vbRouting || !canAccess?.() || !isLiveBackend?.() || routingRequest || (!force && routingData)) return;
+    const request = new AbortController();
+    routingRequest = request;
+    try {
+      const result = await requestApi('/api/voice/vram-routing', undefined, request.signal);
+      if (routingRequest === request) routingData = result;
+    } catch {
+      if (routingRequest === request) routingData = { ok: false };
+    } finally {
+      if (routingRequest === request) {
+        routingRequest = null;
+        renderVoiceRouting();
+      }
+    }
+  }
+
   async function loadVoiceBackends() {
     if (!vbCard || vbLoading || vbSaving || vbProbing) return;
     if (vbFields) vbFields.disabled = true;
@@ -192,7 +229,11 @@ export function createSettingsVoicePanel({
     }
   }
 
-  vbRefresh?.addEventListener('click', () => { vbDirty = false; void loadVoiceBackends(); });
+  vbRefresh?.addEventListener('click', () => {
+    vbDirty = false;
+    void loadVoiceBackends();
+    void loadVoiceRouting({ force: true });
+  });
   vbProbeBtn?.addEventListener('click', () => { void probeVoiceBackend(); });
   vbSmartTurnBadge?.addEventListener('click', () => {
     if (canAccess?.() && isLiveBackend?.()) void probeVoiceBackend('smart_turn');
@@ -402,6 +443,9 @@ export function createSettingsVoicePanel({
 
   function resetOnAuthSwitch() {
     vbLoaded = false; vbDirty = false; lastProbeResult = null;
+    routingRequest?.abort();
+    routingRequest = routingData = null;
+    renderVoiceRouting();
     renderProbeResult(null);
     stopAudition();
   }
@@ -410,13 +454,15 @@ export function createSettingsVoicePanel({
     syncVisibility({ showVoiceBackend, showEmotionPalette, dialogOpen }) {
       if (!dialogOpen) resetOnAuthSwitch();
       if (showVoiceBackend && !vbLoaded && !vbDirty) void loadVoiceBackends();
+      if (showVoiceBackend) void loadVoiceRouting();
       if (showEmotionPalette && !emoLoaded) void loadEmotionPalette();
+      renderVoiceRouting();
       syncVoiceFormState();
       syncAuditionButton();
     },
     resetOnAuthSwitch,
     stopAudition,
-    refreshI18n() { renderVoiceBackends(); renderProbeResult(lastProbeResult); renderEmotionPalette(); },
+    refreshI18n() { renderVoiceBackends(); renderVoiceRouting(); renderProbeResult(lastProbeResult); renderEmotionPalette(); },
     refreshEmotions: () => loadEmotionPalette({ force: true }),
   };
 }

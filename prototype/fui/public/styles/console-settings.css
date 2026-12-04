@@ -1006,3 +1006,13 @@ body[data-frozen="true"] .moss-id-photo__img--reveal { clip-path: inset(0 0 0 0)
 @media (max-width: 680px) {
   .moss-personality-grid { grid-template-columns: 1fr; }
 }
+.moss-voice-vram-routing:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fui-space-1) var(--fui-space-2);
+  padding-block: var(--fui-space-2);
+  border-top: 1px solid var(--fui-line-1);
+  background: var(--fui-void);
+}
+.moss-voice-vram-routing .fui-badge { text-transform: none; }

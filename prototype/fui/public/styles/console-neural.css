@@ -197,6 +197,28 @@ button.moss-lex-cell:hover {
   justify-content: space-between;
   align-items: center;
 }
+.moss-brain-autonomy { background: var(--fui-void); }
+.moss-brain-autonomy .moss-modal-row {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.moss-brain-autonomy .moss-modal-row__main { overflow-wrap: anywhere; }
+.moss-v11-distill {
+  padding-top: var(--fui-space-2);
+  border-top: 1px solid var(--fui-line-2);
+}
+.moss-v11-status:empty { display: none; }
+.moss-v11-status[data-state="warn"] { color: var(--fui-warn); }
+.moss-v11-skill-doc {
+  margin: var(--fui-space-2) 0 0;
+  padding: var(--fui-space-2);
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  border: 1px solid var(--fui-line-2);
+  background: var(--fui-void);
+  font: var(--fui-num-sm) var(--fui-font-mono);
+}
 .moss-soul-audit {
   display: flex;
   flex-wrap: wrap;

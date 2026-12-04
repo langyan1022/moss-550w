@@ -151,8 +151,11 @@ def select_speech_engine(
         return _decision(mode, "explicit_mode")
     if mode != "auto":
         raise ValueError("Unsupported speech engine mode")
-    if cpu_tts_available and len(text.strip()) <= short_char_limit:
-        return _decision("cpu_onnx", "short_utterance")
+    if len(text.strip()) <= short_char_limit:
+        if cpu_tts_available:
+            return _decision("cpu_onnx", "short_utterance")
+        if streaming_available:
+            return _decision("streaming", "short_utterance")
     if omnivoice_available:
         return _decision("omnivoice", "high_fidelity")
     if streaming_available:

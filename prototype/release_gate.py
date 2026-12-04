@@ -447,6 +447,10 @@ def run_stage_unit():
 
     results["duplex_policy"] = run_cmd(["node", "fui/scripts/verify-duplex-policy.cjs"], label="verify-duplex-policy.cjs")
     print(f"  [PASS] verify-duplex-policy ({results['duplex_policy']['seconds']}s, {results['duplex_policy']['tail']})")
+
+    suite = "v116_subtraction_and_fui_v11"
+    results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
+    print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
     return results
 
 

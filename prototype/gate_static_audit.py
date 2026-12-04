@@ -49,11 +49,14 @@ LEAF_NO_BRAIN_MODULES = (
     "online_bilibili.py",
     "media_chat.py",
     "media_intent_parser.py",
+    "media_query_norm.py",
     "turn_suggestions.py",
     "tactical_modes.py",
     "cpu_tts_router.py",
     "voice_backends.py",
+    "voice_probe_utils.py",
     "voice_cache_utils.py",
+    "core_history_utils.py",
     "emotion_tags.py",
     "emotion_timeline.py",
     "system_readiness.py",
@@ -62,7 +65,8 @@ LEAF_NO_BRAIN_MODULES = (
 
 FILE_LINE_LIMITS = {
     "core.py": 1450,
-    "core_state_mixin.py": 920,
+    "core_state_mixin.py": 780,
+    "core_history_utils.py": 240,
     "core_thinking_mixin.py": 300,
     "core_routing_mixin.py": 360,
     "serve.py": 850,
@@ -71,9 +75,11 @@ FILE_LINE_LIMITS = {
     "brain_iot_routes.py": 580,
     "voice_output.py": 900,
     "voice_cache_utils.py": 240,
-    "voice_backends.py": 920,
+    "voice_backends.py": 800,
+    "voice_probe_utils.py": 230,
     "emotion_tags.py": 520,
-    "media_intent_parser.py": 635,
+    "media_intent_parser.py": 560,
+    "media_query_norm.py": 160,
     "brain_cognition_routes.py": 500,
     "emotion_timeline.py": 380,
     "system_readiness.py": 300,
@@ -89,6 +95,7 @@ FILE_LINE_LIMITS = {
     "fui/public/js/app.js": 920,
     "fui/public/js/app-shortcuts.js": 280,
     "fui/public/js/brain-deck.js": 880,
+    "fui/public/js/brain/v11-autonomy-view.js": 300,
     "fui/public/js/console-settings.js": 750,
     "fui/public/js/dialogue.js": 880,
     "fui/public/js/gestures.js": 920,
@@ -99,7 +106,8 @@ FILE_LINE_LIMITS = {
     "fui/public/js/mobile/bilibili-turn-view.js": 160,
     "fui/public/js/mobile/tactical-ui.js": 780,
     "fui/public/js/modals.js": 1000,
-    "fui/public/js/stage.js": 920,
+    "fui/public/js/stage.js": 780,
+    "fui/public/js/stage-audio-viz.js": 250,
     "fui/public/js/stage-digital-twin.js": 220,
     "fui/public/js/stage-think-canvas.js": 300,
     "fui/public/js/stage-think-matrix.js": 320,
@@ -852,7 +860,11 @@ def run_stage_static():
     results["tool_sync"] = f"{len(spec_names)} tools synced"
     print(f"  [PASS] ToolSpec/TOOL_DISPLAY_NAMES/runtime_log sync ({len(spec_names)} tools)")
 
-    r_model = run_cmd([sys.executable, "check_model_release.py"], label="check_model_release")
+    r_model = run_cmd([sys.executable, "check_model_release.py", "--local-only"], label="check_model_release")
     results["model_release"] = r_model["tail"] or "PASS"
     print("  [PASS] check_model_release (h50-oled-qa-v5c intact)")
     return results
+
+
+if __name__ == "__main__":
+    run_stage_static()

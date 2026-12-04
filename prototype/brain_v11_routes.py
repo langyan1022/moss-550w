@@ -77,18 +77,23 @@ def install_brain_v11_routes(app, moss, *, read_dict, device_status):
     @owner_only
     async def heartbeat_run(request, owner):
         body = await read_dict(request) if request.can_read_body else {}
-        force = body.get("force", False)
-        if not isinstance(force, bool):
-            raise ValueError("force 必须为布尔值。")
+        force, dry_run = body.get("force", False), body.get("dry_run", False)
+        if not isinstance(force, bool) or not isinstance(dry_run, bool):
+            raise ValueError("force 和 dry_run 必须为布尔值。")
         rule_id = int(request.match_info["rule_id"])
         rules = heartbeat_rules.list_heartbeat_rules(moss.db, owner, db_lock=moss._db_lock)
-        hardware = await device_status.read() if any(
-            rule["id"] == rule_id and rule["kind"] == "hardware_guard" for rule in rules
-        ) else None
+        rule = next((item for item in rules if item["id"] == rule_id), None)
+        if rule is None:
+            return respond({"error": "未找到心跳规则。"}, 404)
+        hardware = await device_status.read() if rule["kind"] == "hardware_guard" else None
+        inputs = dict(sag=moss.sag, watcher=moss.sag_folder_watcher, pulse_config=moss.pulse.config,
+                      force=force, readiness=partial(build_system_readiness, moss), hardware=hardware)
+        if dry_run:
+            result = await asyncio.to_thread(heartbeat_rules.evaluate_heartbeat_rule, rule, db=moss.db, **inputs)
+            return respond({**result, "rule": rule})
         result = await asyncio.to_thread(
             heartbeat_rules.run_heartbeat_rule, moss.db, owner, rule_id, db_lock=moss._db_lock,
-            sag=moss.sag, watcher=moss.sag_folder_watcher, pulse_config=moss.pulse.config,
-            force=force, readiness=partial(build_system_readiness, moss), hardware=hardware,
+            **inputs,
         )
         if result is None:
             return respond({"error": "未找到心跳规则。"}, 404)

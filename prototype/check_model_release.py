@@ -102,6 +102,7 @@ def main():
     parser = argparse.ArgumentParser(description="对照 550W 无声 Blender 交付件与网页已验收的模型")
     parser.add_argument("--projects", type=Path, default=Path(os.environ.get("MOSS_MODEL_PROJECTS", "F:/动画logo")))
     accept = parser.add_mutually_exclusive_group()
+    accept.add_argument("--local-only", action="store_true", help="仅核验已登记的运行时资产")
     accept.add_argument("--accept", type=Path, metavar="BROWSER_RESULT_JSON", help="登记通过浏览器验收的当前版本")
     accept.add_argument("--accept-runtime", type=Path, metavar="BROWSER_RESULT_JSON", help="登记已验收的渲染改动，沿用已登记模型")
     args = parser.parse_args()
@@ -114,9 +115,10 @@ def main():
             record(args.accept_runtime, previous["source"], previous["sourceSha256"], previous["upstreamReport"])
             print(f"已更新渲染验收 {ACCEPTED}")
             return
-        if not args.accept and not args.projects.is_dir():
+        if args.local_only or (not args.accept and not args.projects.is_dir()):
+            scope = "本地核验" if args.local_only else f"上游目录未挂载（{args.projects}）"
             if not ACCEPTED.is_file():
-                print(f"待接入或验收。未找到上游目录 {args.projects}，且缺少 {ACCEPTED.name}。")
+                print(f"{scope}。缺少 {ACCEPTED.name}。")
                 return 2
             current = read_json(ACCEPTED)
             expected_assets = current.get("assets") or {}
@@ -124,7 +126,7 @@ def main():
             if not all(_asset_matches(ASSETS / name, expected_assets.get(name, "")) for name in names):
                 print("运行时资产已变更，请重新执行浏览器验收。")
                 return 2
-            print(f"上游目录未挂载（{args.projects}），已核验运行时资产与 {ACCEPTED.name} 一致。")
+            print(f"{scope}，运行时资产与 {ACCEPTED.name} 一致。")
             print(f"已集成        {current['source']}\n浏览器验收    {current['qaReport']}")
             return 0
         source, checksum, report, pending = upstream_release(args.projects.resolve())

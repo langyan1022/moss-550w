@@ -12,6 +12,7 @@ import { createTracePulseView } from './brain/trace-pulse-view.js';
 import { createNeuralVisualizer } from './brain/neural-visualizer.js';
 import { createEmotionArcView } from './brain/emotion-arc-view.js';
 import { createReadinessMatrixView } from './brain/readiness-matrix-view.js';
+import { createV11AutonomyView } from './brain/v11-autonomy-view.js';
 export { renderGenerativeWidget } from './brain/gen-widget.js';
 
 /* ── Brain Control Deck Controller (#dlg-brain) + Proactive Toast ── */
@@ -283,6 +284,8 @@ export function createBrainDeckController({
     refreshBtn: document.getElementById('brain-readiness-refresh'),
     onRefresh: () => refreshReadiness(),
   });
+  const isAdmin = () => getMode?.() === 'live' && document.body?.dataset?.authRole === 'CS';
+  const autonomyView = createV11AutonomyView({ root: dlg, apiJson, isAdmin, t, onSkillApproved: () => void refresh() });
 
   function setTab(name) {
     activeTab = name || 'rsi';
@@ -291,6 +294,7 @@ export function createBrainDeckController({
     soulMemoryView.syncHwStream();
     syncNeuralViz();
     if (activeTab === 'sag') void sagSourcesView.refresh();
+    if (dlg?.open) void autonomyView.refresh(activeTab);
   }
   for (const tab of tabs) {
     tab.addEventListener('click', () => setTab(tab.dataset.brainTab));
@@ -494,7 +498,7 @@ export function createBrainDeckController({
     try {
       const [data, soulSnapshot, timeline, readiness] = await Promise.all([
         apiJson('/api/brain/overview'),
-        apiJson('/api/soul').catch(() => null),
+        isAdmin() ? apiJson('/api/soul').catch(() => null) : null,
         apiJson('/api/brain/emotions/timeline').catch(() => null),
         apiJson('/api/system/readiness').catch(() => null),
       ]);
@@ -550,15 +554,15 @@ export function createBrainDeckController({
   }
 
   // Event bindings
-  openBtn?.addEventListener('click', () => {
+  function openBrain(tab = activeTab) {
     if (!dlg || document.body.dataset.authRole === 'C') return;
     if (!dlg.open) dlg.showModal();
-    syncNeuralViz();
-    if (activeTab === 'sag') void sagSourcesView.refresh();
+    setTab(tab);
     void refresh();
     void soulMemoryView.refreshHaDevices();
     void refreshMcpServers();
-  });
+  }
+  openBtn?.addEventListener('click', () => openBrain());
   toastOpenBtn?.addEventListener('click', () => {
     if (document.body.dataset.authRole === 'C') return;
     openBtn?.click();
@@ -839,19 +843,17 @@ export function createBrainDeckController({
     if (dlg?.open && ids.length) void refresh();
   });
 
-  window.addEventListener('moss-open-brain', (ev) => {
-    if (!dlg || document.body.dataset.authRole === 'C') return;
-    if (!dlg.open) dlg.showModal();
-    setTab(ev.detail?.tab || 'rsi');
-    void refresh();
-    void soulMemoryView.refreshHaDevices();
-    void refreshMcpServers();
+  window.addEventListener('moss-open-brain', (ev) => openBrain(ev.detail?.tab || 'rsi'));
+  window.addEventListener('moss-auth-switched', () => {
+    autonomyView.reset();
+    if (document.body?.dataset?.authRole === 'C') dlg?.close(); else if (dlg?.open) void autonomyView.refresh(activeTab);
   });
   onLocaleChange(() => {
     tracePulseView.refreshI18n();
     emotionArcView.refreshI18n();
     readinessView.refreshI18n();
     sagSourcesView.refreshI18n();
+    autonomyView.refreshI18n();
   });
 
   // Gentle 20s poll while Brain Deck dialog is open (alerts arrive immediately via SSE moss-brain-alert)

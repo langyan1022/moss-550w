@@ -16,23 +16,17 @@ from urllib.parse import parse_qs, urlsplit
 from colloquial_zh import normalize_colloquial_erhua
 from local_media.library import SOURCE_ISSUES, browser_audio_supported, compact, describe_sources, track_key, version_label
 from local_media.subtitles import subtitle_time
+from media_query_norm import (
+    BILI_SITE_RE, BILI_VERBS, DISCOURSE_LEADIN, FILTER, KINDS, NEGATION, NUMBER, ORDINAL, QUESTION,
+    SUBTITLE_SEARCH, TRACK_LABEL, _MediaTerms, _parse_bili_time, audio_reference, cue_list,
+    normalize_bilibili_query, normalize_local_search, normalize_media_text, ordinal_number,
+    reference_position, same_media_choice, selection_intent, subtitle_query, track_label,
+)
 from media_transport import DIRECT_PLAY, PLAY_CLAIM, followup_song, recover_artist_request as _recover_artist, verified_media_answer
 
-KINDS = {"音频": "audio", "歌曲": "audio", "音乐": "audio", "歌": "audio",
-         "视频": "video", "影片": "video", "电影": "video", "图片": "image", "照片": "image", "图像": "image"}
 LABELS = {"audio": "音频", "video": "视频", "image": "图片"}
 
 
-class _MediaTerms(tuple):
-    """Match media metadata labels and keep the legacy search interface."""
-
-    def search(self, text):
-        return next((term for term in self if term in text), None)
-
-
-FILTER = "|".join(KINDS)
-NUMBER = "零一二三四五六七八九十"
-ORDINAL = r"(?:第\s*)?(?P<number>\d{1,3}|[零一二两三四五六七八九十]{1,3})\s*(?P<unit>首|个|条|段)?"
 REFERENCE = re.compile(r"(?:(?:那就|就|请|帮我|给我|麻烦)\s*)*"
                        r"(?P<verb>切换到|换成|换到|切到|换|播放|试听|预览|选择|选|我想听|我要听|我听|想听|听|放|播)?\s*(?:一下)?"
                        r"(?P<target>上一首|下一首|上首|下首|上一个找到的|上一个|上一段|这个|这首|那首|刚才的|上次的|"
@@ -41,8 +35,6 @@ SONG_CORRECTION = re.compile(r"(?:(?:先|暂时)\s*)?(?:不是|不要|别|不用
 SONG_DENIAL = re.compile(r"(?:(?:还是|那就|先|暂时|请)\s*)*(?:别|不要|不用|不准|不必|请勿)\s*(?:再|自动)?(.+)")
 PLAY_REFERENCE_VERBS = {"切换到", "换成", "换到", "切到", "换", "播放", "试听", "我想听", "我要听", "我听", "想听", "听", "放", "播"}
 MEDIA_REF = _MediaTerms(("歌", "曲", "音轨", "专辑", "采样率", "片段", "版本", "选中", "候选", "刚才听"))
-QUESTION = re.compile(r"[？?]|吗[。!！]?$|能否|可不可以|能不能|是否|如何|怎么|为什么")
-NEGATION = re.compile(r"不(?:要|用|必|许|需要|想|准|再)|别|禁止|先不|暂不")
 DELEGATED_PICK = r"随便|随意|任意|随机"
 PLAY_PREFIX = rf"(?:(?:请|那就|那|先|再|顺便|赶紧|帮我|给我|麻烦|直接|{DELEGATED_PICK})\s*)*"
 POLITE_AUDIO_REQUEST = re.compile(
@@ -96,11 +88,6 @@ ARTIST_PICK = re.compile(
     + r"(?P<play>(?:再)?(?:来|放|播(?:放)?|(?:我想|我要|想|要)?听|选|挑)\s*(?:一[首手]|首)\s*)?"
     r"(?P<artist>[^《》“”‘’「」『』\n，,；;。！？?]{1,64}?)的(?:吧|呗|呀|啊|就行|也行)?"
 )
-TRACK_LABEL = re.compile(r"(?:(?:请|帮我)?(?P<verb>播放|试听|我想听|我听|搜索|查找)\s*)?"
-                         r"(?P<title>[^·•\n，,。！？?]{1,72}?)\s+[·•]\s+(?P<artist>[^·•\n，,。！？?]{1,48})")
-DISCOURSE_LEADIN = re.compile(
-    r"^(?:(?:算了|好吧|行吧|那好吧|没事|没关系|对了|顺便|嗯|哎|唉|我说|我是说|我想说|那就|那)\s*[，,、。！!：:\s]*)+"
-)
 CATALOG_QUERY = re.compile(
     r"(?:(?:请问|那(?:么)?|顺便|帮我|给我)?\s*)?"
     r"(?:看看|查一下|查查看|列出|告诉我|说说|介绍一下)?\s*"
@@ -135,10 +122,6 @@ def _mood_category(match):
 
 MOOD_SONG_REQUEST = _SongForm(_mood_category)
 
-SUBTITLE_SEARCH = re.compile(
-    r"^(?:(?:请|帮我|麻烦|给我)\s*)*(?:(?:在|从)(?:本地|我的)?(?:视频库|媒体库|视频|电影)(?:里|中)?\s*)?"
-    r"(?:搜(?:索|一下)?|检索|查找|查一下|找(?:一下|一找|找)?)(?:这句|这段|一句|一段)?"
-    r"(?:视频|电影)?(?:字幕|台词)(?:里|中)?(?:的)?\s*[：:]?\s*(.+)$")
 CUE_REFERENCE = re.compile(
     r"(?:(?:那就|就|再|请|帮我|给我|麻烦)\s*)*"
     r"(?P<verb>切换到|换成|换到|播放|打开|看|放|播|预览|选择|选中|选)?\s*"
@@ -152,69 +135,8 @@ FRAME_SEARCH = re.compile(
     r"(?:里(?:面)?|上|中)?(?:的)?\s*(?:(?:查找|查|找|搜索|出现过)?(?:的)?(?:文字|字样)|(?:查找|找|搜索)(?=[“‘「『'\"]))\s*[：:]?\s*"
     r"(?P<query>[^\n]{0,120})")
 
-def subtitle_query(text):
-    match = (SUBTITLE_SEARCH.fullmatch(text) or re.fullmatch(r"(?:字幕|台词)\s*[：:]\s*(.+)", text)
-             or re.fullmatch(r"(?:哪部|哪个)(?:视频|电影)(?:里|中)?(?:出现过|说过|提到过|有)\s*[“‘「《'\"](.+)[”’」》'\"](?:这句台词)?", text)
-             or re.fullmatch(r"[“‘「《'\"](.+)[”’」》'\"](?:这句)?(?:台词)?(?:出自|出现在哪|是哪|在哪)(?:哪)?(?:一)?(?:部|个)?(?:视频|电影|片段)(?:里|中|里的台词)?", text))
-    return match[1].strip(" \t“”‘’「」《》'\"") if match else ""
-
-
-def same_media_choice(item, selected):
-    return bool(item.get("media_id")) and item["media_id"] == selected.get("media_id") and item.get("subtitle") == selected.get("subtitle")
-
-
-def cue_list(items):
-    return bool(items and all(item.get("kind") == "video" and item.get("subtitle") for item in items))
-
-
-def track_label(text, context):
-    value = unicodedata.normalize("NFKC", text).strip().rstrip("。!").strip()
-    match = TRACK_LABEL.fullmatch(value)
-    if not match or NEGATION.search(value) or QUESTION.search(value) or re.search(r"草稿|保存|写入", value):
-        return None
-    title, artist = match["title"].strip(" 《》“”"), match["artist"].strip()
-    if not title or not artist:
-        return None
-    verb = match["verb"]
-    return {"action": "track_label", "title": title, "artist": artist, "mode": "excerpt" if verb == "试听" else "track",
-            "play": verb in {"播放", "试听", "我想听", "我听"} or (not verb and bool(context and context.get("items")))}
-
-
 def recover_artist_request(text, turns, chat_id, latest_start=None):
     return _recover_artist(text, turns, chat_id, latest_start, classify=classify)
-
-
-def ordinal_number(value):
-    if value.isdigit():
-        return int(value)
-    value = value.replace("两", "二")
-    if "十" in value:
-        tens, _, ones = value.partition("十")
-        if len(tens) > 1 or len(ones) > 1 or "十" in ones:
-            return 0
-        return (NUMBER.index(tens) if tens else 1) * 10 + (NUMBER.index(ones) if ones else 0)
-    return NUMBER.index(value) if len(value) == 1 else 0
-
-
-def reference_position(match):
-    if match["number"]:
-        return {"index": ordinal_number(match["number"])}
-    if match["target"] in {"上一首", "上首", "下一首", "下首"}:
-        return {"offset": -1 if match["target"].startswith("上") else 1}
-    return {"current": True}
-
-
-def audio_reference(match):
-    return "首" in match["target"] or match["tail"] in {"歌曲", "音频", "歌"} or match["verb"] == "试听"
-
-
-def selection_intent(match):
-    verb, target, unit, tail = (match[key] for key in ("verb", "target", "unit", "tail"))
-    mode = "excerpt" if tail == "片段" or unit == "段" or target == "上一段" or verb == "试听" else "track"
-    intent = {"action": "select", "play": verb not in {"预览", "选择", "选"}, "mode": mode, **reference_position(match)}
-    if audio_reference(match):
-        intent["kind"] = "audio"
-    return intent
 
 
 def corrected_song_reference(value, context, focused):
@@ -259,7 +181,7 @@ def corrected_song_reference(value, context, focused):
 
 
 def media_reference(text, context, focused):
-    value = unicodedata.normalize("NFKC", text).strip().rstrip("。!").strip()
+    value = normalize_media_text(text)
     items = (context or {}).get("items") or []
     cue = CUE_REFERENCE.fullmatch(value)
     if cue and cue_list(items):
@@ -333,7 +255,7 @@ def media_reference(text, context, focused):
 
 
 def music_guess(text, previous, context):
-    value = unicodedata.normalize("NFKC", text).strip().rstrip("。!?").strip()
+    value = normalize_media_text(text, "。!?")
     if not re.fullmatch(r"(?:你(?:来)?猜(?:猜|一下|看)?(?:呢)?|猜猜(?:看)?)", value) or not previous or not context:
         return None
     items = context.get("items") or []
@@ -363,8 +285,7 @@ def context_summary(text, context, focused=True):
     if not context or not (MEDIA_REF.search(text) or (focused and re.search(r"刚才|第.+个|哪个|这几个|这些|其中", text))):
         return ""
     items = context.get("items") or []
-    if not focused and cue_list(items) and CUE_REFERENCE.fullmatch(
-            unicodedata.normalize("NFKC", text).strip().rstrip("。!?").strip()):
+    if not focused and cue_list(items) and CUE_REFERENCE.fullmatch(normalize_media_text(text, "。!?")):
         return ""
     selected = context.get("selected") or {}
     rows = [{"序号": n, "名称": str(item.get("title") or "")[:32], "作者": str(item.get("artist") or "")[:24],
@@ -387,30 +308,6 @@ BILI_REFERENCE = re.compile(
     rf"(?P<url>(?i:https?://(?:www\.|m\.)?bilibili\.com/video/)(?P<url_id>{BILI_ID})(?![0-9A-Za-z])[^\s<>]*)"
     rf"|(?<![0-9A-Za-z/])(?P<bvid>{BILI_ID})(?![0-9A-Za-z])"
 )
-BILI_SITE_RE = re.compile(
-    r"(?:(?:去|在|到|从)\s*)?(?:(?<![A-Za-z])[Bb]站|哔哩哔哩|(?<![A-Za-z])bilibili(?![A-Za-z]))(?:上|里(?:面)?|中)?(?:的)?",
-    re.IGNORECASE,
-)
-BILI_VERBS = ("搜索", "搜一下", "检索", "找一下", "找找", "查一下", "查找", "看一下", "看看",
-              "播放", "播一下", "放一下", "打开", "搜", "找", "查", "看", "播", "放", "来")
-
-
-def _parse_bili_time(raw: str) -> int:
-    s = str(raw or "").strip().lower()
-    try:
-        return max(0, int(float(s)))
-    except (ValueError, OverflowError):
-        seconds = 0
-        for unit, scale in (("h", 3600), ("m", 60)):
-            if unit in s:
-                amount, _, s = s.partition(unit)
-                if not amount.isdecimal():
-                    return 0
-                seconds += int(amount) * scale
-        remainder = s.removesuffix("s")
-        return seconds + int(remainder or "0") if not s or remainder.isdecimal() else 0
-
-
 def parse_bilibili_request(text: str) -> dict | None:
     raw = unicodedata.normalize("NFKC", str(text or "")).strip()
     if not raw or len(raw) > 240:
@@ -432,21 +329,9 @@ def parse_bilibili_request(text: str) -> dict | None:
     value = raw.rstrip("。！!").strip()
     if NEGATION.search(value) or QUESTION.search(value) or not BILI_SITE_RE.search(value):
         return None
-    command = BILI_SITE_RE.sub(" ", value, count=1).strip()
-    command = re.sub(r"^(?:(?:请(?:你|您)?|帮我|麻烦(?:你)?|给我|替我|我想|我要|想|要|去|在|到|从)\s*)*", "", command)
-    search_only = command.startswith("只")
-    command = command.removeprefix("只").strip()
-    verb = next((verb for verb in BILI_VERBS if command.startswith(verb)), None)
-    if not verb:
-        return None
-    query = re.sub(r"^(?:一?[个条部段]|关于|有关)\s*", "", command[len(verb):].strip())
-    query = re.sub(r"(?:放一下|播一下|播放一下|播放|看看|看一下|只看看)?(?:好了|吧|呗|啊|呀)?$", "", query)
-    query = re.sub(r"(?:相关的?|的)?(?:短视频|视频|影片)$", "", query.strip())
-    quoted = query.startswith("《") and query.endswith("》")
-    query = query.strip(" ：:、，,\"'《》")
-    if not query or (not quoted and (query in BILI_VERBS or any(mark in query for mark in "，,；;。"))):
-        return None
-    return {**base, "action": "bilibili_search", "query": query, "play": not search_only}
+    if query := normalize_bilibili_query(value):
+        return {**base, "action": "bilibili_search", **query}
+    return None
 
 
 def polite_audio_request(value, *, asked=False):
@@ -574,25 +459,8 @@ def _classify(text, value, context, focused):
     if context and not (QUESTION.search(text) or NEGATION.search(text)) and re.search(
             r"(?:检索|查|找)(?:得到|到了|到|着).*(?:直接|就)(?:播|放)", value):
         return {"action": "play_match", "query": context.get("query", "")}
-    segment = re.sub(r"^(?:(?:请|麻烦|帮我|替我|只查本地|仅查本地|只在本地|只搜本地|不要联网|不联网|本地|允许联网|联网)[\s，,、]*)+", "", value)
-    search = re.match(r"^(?:搜索|检索|查找|找找|找一下|找|搜|查)\s*(.*)$", segment)
-    local_only = any(token in value for token in ("别联网", "不要联网", "不联网", "只查本地", "只搜本地", "只在本地", "仅查本地"))
-    if (search or local_only) and not any(mark in segment for mark in "，,；;。"):
-        segment = search[1].strip() if search else segment
-        kind = next((kind for name, kind in KINDS.items() if name in segment), None)
-        if kind or "媒体" in segment or "多媒体" in segment:
-            play_tail = kind == "video" and bool(re.search(r"(?:放一下|播一下|播放一下|播放|看看|看一下)$", segment))
-            if play_tail:
-                segment = re.sub(r"(?:放一下|播一下|播放一下|播放|看看|看一下)$", "", segment).strip()
-            segment = re.sub(r"^(?:(?:一下|本地|库里|关于|我的|有没有|与|一?个)\s*)+", "", segment)
-            segment = re.sub(r"^(?:多媒体|媒体|" + FILTER + r")\s*[：:、，,]?\s*", "", segment)
-            segment = re.sub(r"(?:相关的|相关|的)?(?:多媒体|媒体|" + FILTER + r")$", "", segment)
-            segment = segment.strip(" ：:、，,《》「」“”")
-            online = bool(re.match(r"^(?:(?:请|麻烦|帮我|替我)\s*)*(?:允许联网|联网)(?:搜索|检索|查找|搜|找)", value)) and not local_only
-            out = {"action": "search", "query": segment, "kind": kind, "online": online}
-            if play_tail:
-                out["play"] = True
-            return out
+    if query := normalize_local_search(value):
+        return {"action": "search", **query}
     return None
 
 
