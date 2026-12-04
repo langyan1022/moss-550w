@@ -69,16 +69,25 @@ impl QuitState {
 
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        // Windows 11 blocks SetForegroundWindow from background processes;
-        // brief topmost toggle guarantees raising the window on double-click / tray / hotkey.
-        let _ = window.set_always_on_top(true);
-        let _ = window.set_focus();
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        if !window.is_visible().unwrap_or(false) {
+            let _ = window.show();
+        }
+        let is_fs = window.is_fullscreen().unwrap_or(false);
         let pinned = app
             .try_state::<PinnedState>()
             .is_some_and(|state| state.0.load(Ordering::SeqCst));
-        let _ = window.set_always_on_top(pinned);
+        if !is_fs {
+            // Windows 11 blocks SetForegroundWindow from background processes;
+            // brief topmost toggle guarantees raising windowed mode on tray/hotkey.
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_focus();
+            let _ = window.set_always_on_top(pinned);
+        } else {
+            let _ = window.set_focus();
+        }
         let _ = app.emit("moss-window-restored", true);
         emit_window_state(app);
     }
@@ -298,9 +307,26 @@ pub fn run() {
             let state_dir = app.path().app_local_data_dir()?;
             let store = window_state::WindowStateStore::new(state_dir.join("window_state.json"));
             let pinned = store.pinned();
+            let start_fullscreen = std::env::var("MOSS_START_WINDOWED").as_deref() != Ok("1");
             app.manage(PinnedState(AtomicBool::new(pinned)));
             if let Some(window) = app.get_webview_window("main") {
-                store.restore(&window).map_err(std::io::Error::other)?;
+                if start_fullscreen {
+                    let _ = window.set_always_on_top(pinned);
+                    let _ = window.set_fullscreen(true);
+                } else {
+                    store.restore(&window).map_err(std::io::Error::other)?;
+                }
+                // Skip bootloader flash when backend is already listening on loopback.
+                if std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], 18221)),
+                    std::time::Duration::from_millis(80),
+                )
+                .is_ok()
+                {
+                    if let Ok(url) = "http://127.0.0.1:18221/".parse() {
+                        let _ = window.navigate(url);
+                    }
+                }
             }
             app.manage(store);
             emit_window_state(app.handle());
@@ -321,12 +347,6 @@ pub fn run() {
             });
 
             show_main_window(app.handle());
-            if std::env::var("MOSS_START_WINDOWED").as_deref() != Ok("1") {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.set_fullscreen(true);
-                }
-            }
-            emit_window_state(app.handle());
             save_main_state(app.handle(), true);
             Ok(())
         })
