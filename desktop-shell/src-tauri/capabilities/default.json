@@ -25,6 +25,7 @@
     "allow-moss-window-action",
     "allow-moss-window-state",
     "allow-moss-open-logs-dir",
-    "allow-moss-quit-app"
+    "allow-moss-quit-app",
+    "allow-get-wake-hotkey"
   ]
 }

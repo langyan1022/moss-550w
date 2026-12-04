@@ -434,6 +434,10 @@ def run_stage_unit():
     results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
     print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
 
+    suite = "v114_vram_tts_and_desktop"
+    results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
+    print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
+
     results["asr_comprehensive"] = run_cmd([sys.executable, "verify_asr_comprehensive_200.py"], label="verify_asr_comprehensive_200.py (>=400 samples)")
     print(f"  [PASS] verify_asr_comprehensive_200 ({results['asr_comprehensive']['seconds']}s, {results['asr_comprehensive']['tail']})")
 

@@ -1,4 +1,5 @@
 mod backend;
+mod hotkey;
 mod tray;
 mod window_state;
 
@@ -9,7 +10,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, State, WindowEvent};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 pub struct QuitState(AtomicBool);
 pub struct PinnedState(AtomicBool);
@@ -305,19 +305,7 @@ pub fn run() {
                 eprintln!("[moss-desktop] failed to initialize system tray: {err}");
             }
 
-            let shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyM);
-            let shortcut_plugin = tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |app_handle, received, event| {
-                    if event.state() == ShortcutState::Pressed && received == &shortcut {
-                        toggle_main_window(app_handle);
-                    }
-                })
-                .build();
-            if let Err(err) = app.handle().plugin(shortcut_plugin) {
-                eprintln!("[moss-desktop] failed to register global shortcut plugin: {err}");
-            } else if let Err(err) = app.global_shortcut().register(shortcut) {
-                eprintln!("[moss-desktop] failed to bind Alt+Shift+M shortcut: {err}");
-            }
+            app.manage(hotkey::HotkeyState::start(app.handle()));
 
             let startup_handle = app.handle().clone();
             thread::spawn(move || {
@@ -336,6 +324,7 @@ pub fn run() {
             moss_window_state,
             moss_open_logs_dir,
             moss_quit_app,
+            hotkey::get_wake_hotkey,
         ]);
 
     let app = match builder.build(tauri::generate_context!()) {
@@ -348,6 +337,10 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            #[cfg(windows)]
+            if let Some(hotkey) = app_handle.try_state::<hotkey::HotkeyState>() {
+                hotkey.stop();
+            }
             save_main_state(app_handle, true);
             if let Some(store) = app_handle.try_state::<window_state::WindowStateStore>() {
                 store.flush();

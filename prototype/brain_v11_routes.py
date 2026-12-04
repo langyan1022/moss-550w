@@ -1,4 +1,4 @@
-"""Host-owner HTTP routes for screen companion settings and heartbeat rules."""
+"""Host-owner HTTP routes for screen companion, heartbeat and voice routing."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from aiohttp import web
 import heartbeat_rules
 import screen_companion
 from cognitive_utils import redact_secrets
+from cpu_tts_router import vram_routing_snapshot
 from system_readiness import build_system_readiness
 
 
@@ -32,6 +33,11 @@ def install_brain_v11_routes(app, moss, *, read_dict, device_status):
             except OSError:
                 return respond({"error": "无法更新心跳规则镜像。"}, 500)
         return authorized
+
+    @owner_only
+    async def voice_vram_routing(request, owner):
+        snapshot = await asyncio.to_thread(vram_routing_snapshot)
+        return respond({"ok": True, **snapshot})
 
     @owner_only
     async def screen_status(request, owner):
@@ -89,6 +95,7 @@ def install_brain_v11_routes(app, moss, *, read_dict, device_status):
         return respond(result)
 
     app.add_routes([
+        web.get("/api/voice/vram-routing", voice_vram_routing),
         web.get("/api/brain/screen-companion", screen_status),
         web.post("/api/brain/screen-companion/config", screen_config),
         web.get("/api/brain/heartbeat", heartbeat_status),

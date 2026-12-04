@@ -51,6 +51,7 @@ LEAF_NO_BRAIN_MODULES = (
     "media_intent_parser.py",
     "turn_suggestions.py",
     "tactical_modes.py",
+    "cpu_tts_router.py",
     "voice_backends.py",
     "voice_cache_utils.py",
     "emotion_tags.py",

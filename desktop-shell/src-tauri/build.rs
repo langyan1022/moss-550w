@@ -7,6 +7,7 @@ fn main() {
             "moss_window_state",
             "moss_open_logs_dir",
             "moss_quit_app",
+            "get_wake_hotkey",
         ]),
     ))
     .expect("failed to run tauri-build");
