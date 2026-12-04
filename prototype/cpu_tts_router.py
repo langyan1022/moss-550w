@@ -55,7 +55,7 @@ def _model_files(files: dict[str, Path]) -> tuple[str, list[Path]] | None:
     return None
 
 
-def _scan_model_dir(model_dir: Path) -> tuple[dict | None, list[Path]]:
+def _scan_model_dir(model_dir: Path, *, redact_paths: bool) -> tuple[dict | None, list[Path]]:
     try:
         entries = sorted(model_dir.iterdir(), key=lambda path: path.name.casefold())
         files = {path.name.casefold(): path for path in entries if path.is_file()}
@@ -70,17 +70,18 @@ def _scan_model_dir(model_dir: Path) -> tuple[dict | None, list[Path]]:
     except (OSError, ValueError):
         return None, []
 
+    format_path = redact_secrets if redact_paths else str
     return {
         "backend": backend,
-        "model_dir": redact_secrets(str(model_dir)),
-        "files": [redact_secrets(str(path)) for path in model_files],
+        "model_dir": format_path(str(model_dir)),
+        "files": [format_path(str(path)) for path in model_files],
         "vram_mib": 0,
         "estimated_ttfa_ms": ESTIMATED_TTFA_MS[backend],
     }, []
 
 
-def discover_cpu_onnx_tts(search_roots=None) -> dict:
-    """List recognized model assets without loading weights or an inference runtime."""
+def discover_cpu_onnx_tts(search_roots=None, *, redact_paths: bool = True) -> dict:
+    """List model assets without loading weights. Raw paths are for filesystem callers."""
     if search_roots is None:
         configured = os.environ.get("MOSS_CPU_TTS_DIR", "").split(os.pathsep)
         search_roots = (*filter(None, configured), *DEFAULT_ROOTS)
@@ -88,6 +89,7 @@ def discover_cpu_onnx_tts(search_roots=None) -> dict:
         search_roots = (search_roots,)
 
     roots = dict.fromkeys(Path(root) for root in search_roots if root)
+    format_path = redact_secrets if redact_paths else str
     searched_roots = []
     candidates = []
     seen_models = set()
@@ -95,15 +97,15 @@ def discover_cpu_onnx_tts(search_roots=None) -> dict:
         try:
             root = root.expanduser().resolve()
         except (OSError, RuntimeError, ValueError):
-            searched_roots.append(redact_secrets(str(root)))
+            searched_roots.append(format_path(str(root)))
             continue
-        searched_roots.append(redact_secrets(str(root)))
-        candidate, children = _scan_model_dir(root)
+        searched_roots.append(format_path(str(root)))
+        candidate, children = _scan_model_dir(root, redact_paths=redact_paths)
         for model_dir in children or [root]:
             if model_dir in seen_models:
                 continue
             seen_models.add(model_dir)
-            found = candidate if model_dir == root else _scan_model_dir(model_dir)[0]
+            found = candidate if model_dir == root else _scan_model_dir(model_dir, redact_paths=redact_paths)[0]
             if found is not None:
                 candidates.append(found)
 

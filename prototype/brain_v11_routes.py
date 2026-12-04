@@ -10,6 +10,7 @@ from aiohttp import web
 import heartbeat_rules
 import screen_companion
 from cognitive_utils import redact_secrets
+from cpu_tts_benchmark import benchmark_cpu_onnx_tts
 from cpu_tts_router import vram_routing_snapshot
 from system_readiness import build_system_readiness
 
@@ -37,6 +38,8 @@ def install_brain_v11_routes(app, moss, *, read_dict, device_status):
     @owner_only
     async def voice_vram_routing(request, owner):
         snapshot = await asyncio.to_thread(vram_routing_snapshot)
+        if request.query.get("probe") == "1":
+            snapshot["cpu_onnx_probe"] = await asyncio.to_thread(benchmark_cpu_onnx_tts)
         return respond({"ok": True, **snapshot})
 
     @owner_only

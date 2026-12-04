@@ -451,6 +451,10 @@ def run_stage_unit():
     suite = "v116_subtraction_and_fui_v11"
     results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
     print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
+
+    suite = "v117_live_eval_and_retention"
+    results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
+    print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
     return results
 
 
@@ -857,6 +861,13 @@ def main():
     out_json = run_dir / "gate_summary.json"
     out_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n=== RELEASE GATE PASSED ({summary['total_seconds']}s) -> {out_json} ===")
+
+    try:
+        from runs_retention import prune_runs_dir
+
+        prune_runs_dir(ROOT / "runs", keep=int(os.environ.get("MOSS_KEEP_RUNS", "24") or 24))
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

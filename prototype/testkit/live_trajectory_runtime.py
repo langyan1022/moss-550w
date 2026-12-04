@@ -320,23 +320,32 @@ def restrict_network(provider_host=None):
     approved_ips = set()
     blocked = []
 
+    def _norm_host(host):
+        if isinstance(host, (bytes, bytearray)):
+            return host.decode("ascii", errors="ignore").strip().lower()
+        return host.strip().lower() if isinstance(host, str) else host
+
+    allowed_provider = _norm_host(provider_host)
+
     def require_allowed(host):
-        if host in (None, "localhost", provider_host) or host in approved_ips:
+        norm = _norm_host(host)
+        if norm in (None, "localhost", allowed_provider) or norm in approved_ips:
             return
         try:
-            if ip_address(host).is_loopback:
+            if ip_address(norm).is_loopback:
                 return
         except (TypeError, ValueError):
             pass
-        blocked.append(str(host))
+        blocked.append(str(norm))
         raise OSError("Evaluation network destination is outside the fixture boundary")
 
     def resolve(host, *args, **kwargs):
-        require_allowed(host)
+        norm = _norm_host(host)
+        require_allowed(norm)
         result = getaddrinfo(host, *args, **kwargs)
-        if provider_host and host == provider_host:
-            approved_ips.update(item[4][0] for item in result)
-        elif host == "localhost":
+        if allowed_provider and norm == allowed_provider:
+            approved_ips.update(_norm_host(item[4][0]) for item in result)
+        elif norm == "localhost":
             for item in result:
                 require_allowed(item[4][0])
         return result
