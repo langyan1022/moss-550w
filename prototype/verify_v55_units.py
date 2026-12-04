@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 
-from aiohttp import DummyCookieJar
+from aiohttp import DummyCookieJar, WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
 
 from core import Moss, summarize_omitted_turns
@@ -771,7 +771,14 @@ async def test_revocable_identity_and_health():
                     "Host": "127.0.0.1:0", "Cookie": f"moss_auth={old_cs}", "X-MOSS-Instance-Token": "outdated",
                 }) as response:
                     assert response.status == 403
-                await request("POST", "/api/auth/logout", one, json_body={})
+                ws_headers = {"Host": "127.0.0.1:0", "Origin": "http://127.0.0.1:0", "Cookie": f"moss_auth={one}"}
+                async with client.ws_connect("/ws/voice", headers=ws_headers) as voice_ws:
+                    await voice_ws.send_json({"op": "ping"})
+                    assert (await voice_ws.receive_json(timeout=5))["type"] == "pong"
+                    await request("POST", "/api/auth/logout", one, json_body={})
+                    await voice_ws.send_json({"op": "ping"})
+                    closed = await voice_ws.receive(timeout=5)
+                    assert closed.type is WSMsgType.CLOSE and closed.data == 1008
                 await request("GET", prefs, one, status=401)
                 await request("GET", prefs, two)
                 one = await login("OP01")
@@ -785,9 +792,27 @@ async def test_revocable_identity_and_health():
                 await request("GET", prefs, local_cs)
                 for cookie in (one, two):
                     await request("GET", prefs, cookie)
-                with patch.dict(os.environ, {"MOSS_ADMIN_PASS": "test-env-password"}):
-                    await request("GET", prefs, local_cs, status=401)
-                    await request("GET", prefs, two)
+                stream_headers = {"Host": "127.0.0.1:0", "Origin": "http://127.0.0.1:0",
+                                  "Cookie": f"moss_auth={local_cs}"}
+                async with client.get("/api/runtime-log/stream?mode=tail", headers=stream_headers) as stream:
+                    assert stream.status == 200
+                    with patch.dict(os.environ, {"MOSS_ADMIN_PASS": "test-env-password"}):
+                        await request("GET", prefs, local_cs, status=401)
+                        await request("GET", prefs, two)
+                        stream_tail = await asyncio.wait_for(stream.content.read(), 5)
+                        assert stream_tail.endswith(b"event: auth-required\ndata: {}\n\n")
+                await request("GET", prefs, local_cs, status=401)
+                await request("GET", prefs, two)
+                _, before_migration = await request("POST", "/api/auth/verify", json_body={
+                    "code": "MOSS", "password": "test-password",
+                })
+                with moss.db:
+                    raw_config, = moss.db.execute("SELECT value FROM console_prefs WHERE key='_auth_gate'").fetchone()
+                    legacy = json.loads(raw_config)
+                    legacy.pop("admin_env_tag")
+                    moss.db.execute("UPDATE console_prefs SET value=? WHERE key='_auth_gate'", (json.dumps(legacy),))
+                await request("GET", prefs, before_migration.value, status=401)
+                await request("GET", prefs, two)
                 with patch("console_settings.time", return_value=time() + 31 * 86400):
                     await request("GET", prefs, two, status=401)
         finally:

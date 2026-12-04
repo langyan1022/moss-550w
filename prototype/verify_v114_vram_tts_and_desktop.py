@@ -86,7 +86,7 @@ def verify_discovery(root: Path) -> Path:
 
     snapshot = vram_routing_snapshot(local_gpu_llm_active=True, search_roots=model_paths)
     assert snapshot["cpu_onnx"]["available"], snapshot
-    assert snapshot["short"]["engine"] == "streaming" and snapshot["short"]["vram_mib"] == 0, snapshot
+    assert snapshot["short"]["engine"] == "omnivoice_cpu" and snapshot["short"]["vram_mib"] == 0, snapshot
     assert snapshot["long"]["engine"] == "cpu_onnx" and snapshot["long"]["vram_mib"] == 0, snapshot
     print("  [OK] ZipVoice, Nano, and Kokoro discovery, missing paths, redaction, and routing snapshot")
     return model_paths[0]
@@ -190,7 +190,8 @@ def verify_routing() -> None:
         ("long auto response", {"free_vram_mib": 2800}, "omnivoice", False),
         ("explicit OmniVoice under pressure", {"mode": "omnivoice", "local_gpu_llm_active": True,
                                                "free_vram_mib": 2399}, "cpu_onnx", True),
-        ("CPU TTS missing", {"local_gpu_llm_active": True, "cpu_tts_available": False}, "streaming", True),
+        ("CPU TTS missing", {"local_gpu_llm_active": True, "cpu_tts_available": False,
+                              "allow_omnivoice_cpu": True}, "omnivoice_cpu", True),
         ("no safe engine under pressure", {"free_vram_mib": 2799, "cpu_tts_available": False,
                                            "streaming_available": False}, "unavailable", True),
         ("explicit OmniVoice at safe boundary", {"mode": "omnivoice", "local_gpu_llm_active": True,
@@ -201,7 +202,10 @@ def verify_routing() -> None:
         ("CPU is the only engine", {"omnivoice_available": False, "streaming_available": False}, "cpu_onnx", False),
         ("ZipVoice short auto", {"text": "好", "cpu_model_type": "zipvoice"}, "streaming", False),
         ("ZipVoice short auto guard", {"text": "好", "cpu_model_type": "zipvoice", "local_gpu_llm_active": True},
-         "streaming", True),
+         "unavailable", True),
+        ("ZipVoice short explicit Omni guard", {"text": "好", "mode": "omnivoice", "cpu_model_type": "zipvoice",
+                                                "local_gpu_llm_active": True, "free_vram_mib": 2399,
+                                                "allow_omnivoice_cpu": True}, "omnivoice_cpu", True),
         ("ZipVoice long fallback", {"cpu_model_type": "zipvoice", "omnivoice_available": False,
                                    "streaming_available": False}, "cpu_onnx", False),
         ("ZipVoice explicit short", {"text": "好", "cpu_model_type": "zipvoice", "mode": "cpu_onnx"},

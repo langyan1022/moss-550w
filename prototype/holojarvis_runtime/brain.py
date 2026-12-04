@@ -192,7 +192,7 @@ class Brain:
                  parallel_tools=(), idempotent_tools=None, on_tool_trace=None,
                  cancellation_token=None, tool_budget_chars: int = 7200,
                  compact_tools: bool = False, committed_receipts: list[dict] | None = None,
-                 executed_signatures: dict[str, str] | None = None):
+                 executed_signatures: dict[str, str] | None = None, write_arg_normalizers=None):
         self._system = system
         self._messages = list(history)
         self._compact_tools = bool(compact_tools)
@@ -211,6 +211,7 @@ class Brain:
         self._signature_failures = {}
         self._committed_receipts = committed_receipts if committed_receipts is not None else []
         self._executed_signatures = executed_signatures if executed_signatures is not None else {}
+        self._write_arg_normalizers = write_arg_normalizers or {}
         self._shared_ledger = committed_receipts is not None or executed_signatures is not None
 
     def _set_tools(self, tools):
@@ -321,7 +322,9 @@ class Brain:
             if repair_err or args is None:
                 prepared.append((tc["id"], None, ToolResult.invalid(f"工具参数错误（{repair_err}），请修正参数后重试。", name)))
                 continue
-            signature = (name, json.dumps(_signature_args(args), sort_keys=True, ensure_ascii=False))
+            normalize = self._write_arg_normalizers.get(name)
+            identity_args = (normalize(args) or args) if normalize else args
+            signature = (name, json.dumps(_signature_args(identity_args), sort_keys=True, ensure_ascii=False))
             write_key = f"{name}:{signature[1]}" if name not in self._idempotent_tools else None
             if write_key is not None and write_key in self._executed_signatures:
                 self._duplicate_hits += 1

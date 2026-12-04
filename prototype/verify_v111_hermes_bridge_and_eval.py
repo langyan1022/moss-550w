@@ -199,6 +199,26 @@ async def verify_http(data_dir: Path) -> None:
         await moss.close()
 
 
+async def verify_read_only_trace() -> None:
+    from eval_live_trajectory import _run_task
+    from testkit.live_trajectory_tasks import Task, trace
+
+    entries = [{"name": "search_knowledge", "status": "ok"}]
+    observation = SimpleNamespace(row={"tool_trace": entries})
+    task = Task("read-only", "fixture", (), lambda _, obs: trace(obs[-1], "search_knowledge"),
+                scenario=AsyncMock(return_value=[observation]), read_only=True)
+    with patch("eval_live_trajectory.durable_task_state", return_value={}):
+        await _run_task(None, task)
+        entries.append({"name": "record_self_lesson", "status": "ok"})
+        try:
+            await _run_task(None, task)
+        except AssertionError as exc:
+            assert "Read-only task called mutating tools" in str(exc) and "record_self_lesson" in str(exc)
+        else:
+            raise AssertionError("A valid read obscured an additional write")
+    print("  [OK] read-only evaluation catches a write alongside a valid read")
+
+
 def verify_eval() -> None:
     runs = ROOT / "runs"
     start = perf_counter()
@@ -241,4 +261,5 @@ if __name__ == "__main__":
             asyncio.run(verify_http(root / "runtime"))
     print("  [OK] CS/C HTTP routes, key encryption and redaction, SSRF, SAG, and skill lifecycle")
     verify_eval()
+    asyncio.run(verify_read_only_trace())
     print("V111_HERMES_BRIDGE_AND_EVAL_OK")

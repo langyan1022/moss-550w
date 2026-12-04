@@ -24,3 +24,18 @@ def is_trusted_loopback(request) -> bool:
         and _loopback_endpoint(transport.get_extra_info("peername"))
         and _loopback_endpoint(transport.get_extra_info("sockname"))
     )
+
+
+def bind_session_check(request, identity):
+    """Revalidate the original session from a long-lived request without reusing its cached identity."""
+    auth_check = request.app.get("moss_auth_check")
+    if not callable(auth_check):
+        return None
+    fields = ("code", "role", "via")
+    expected = tuple(identity.get(key) for key in fields)
+
+    def is_current():
+        allowed, current = auth_check(request)
+        return bool(allowed and tuple(current.get(key) for key in fields) == expected)
+
+    return is_current

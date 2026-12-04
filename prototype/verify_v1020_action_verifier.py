@@ -612,8 +612,8 @@ async def test_cross_provider_write_idempotency() -> None:
         ], origin_requests)
         backup_client = _scripted_provider([
             _ProviderStream(_provider_choice(finish="tool_calls", arguments=[
-                '{"label":"first", "minutes":12}', '{"minutes":"15", "label":"second"}',
-                '{"label":"second", "minutes":15}',
+                '{"label":" first ", "minutes":12.001}', '{"minutes":"12", "label":"second"}',
+                '{"label":"second", "minutes":12}',
             ])),
             _ProviderStream(_provider_choice("both reminders confirmed", finish="stop")),
         ], backup_requests)
@@ -633,7 +633,7 @@ async def test_cross_provider_write_idempotency() -> None:
         )
         _check(reply == "both reminders confirmed" and len(origin_requests) == len(backup_requests) == 2,
                f"{origin} did not resume synthesis: {reply!r}")
-        _check(executions == [{"minutes": 12, "label": "first"}, {"minutes": 15, "label": "second"}],
+        _check(executions == [{"minutes": 12, "label": "first"}, {"minutes": 12, "label": "second"}],
                f"{origin} repeated or lost a write: {executions}")
         _check("reminder receipt first" in backup_requests[0][-1]["content"],
                f"{origin} lost the committed result in the new provider context")

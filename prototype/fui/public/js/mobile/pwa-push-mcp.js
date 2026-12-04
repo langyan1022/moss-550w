@@ -112,6 +112,7 @@ export function createMobilePwaPushMcp({
   let pushOwner = '';
   let boundPushOwner = '';
   let pushQueue = Promise.resolve();
+  let pushBinding = Promise.resolve();
 
   function showMobileAlert(al) {
     if (!alertBanner || !al || al.dismissed) return;
@@ -159,19 +160,39 @@ export function createMobilePwaPushMcp({
     });
   }
 
+  function bindPushOwner(owner) {
+    pushOwner = owner;
+    pushBinding = pushBinding.then(async () => {
+      if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+      const state = await caches.open('moss-push-session-v1');
+      if (owner) await state.put('/moss-push-owner', new Response(owner));
+      else await state.delete('/moss-push-owner');
+      const registration = swRegistration ?? await navigator.serviceWorker.getRegistration('/');
+      const notifications = await registration?.getNotifications?.() || [];
+      for (const notification of notifications) {
+        if (!owner || (notification.data?.owner_code && notification.data.owner_code !== owner)) notification.close();
+      }
+    }).catch((err) => onFlashError?.(err?.message || 'PUSH ERR'));
+    return pushBinding;
+  }
+
+  function clearPushSession() {
+    boundPushOwner = '';
+    clearAlert();
+    if (pushBtn) pushBtn.hidden = true;
+    setPushBtnState(false);
+    return bindPushOwner('');
+  }
+
   function initMobilePwaAndPush(owner) {
     if (!owner || !('serviceWorker' in navigator)) return;
-    pushOwner = owner;
+    const binding = bindPushOwner(owner);
     return queuePush(async () => {
       if (owner !== pushOwner) return;
       swRegistration ??= await navigator.serviceWorker.register('/sw.js', { scope: '/' });
       if (!pushBtn || !('PushManager' in window) || !window.isSecureContext) return;
-      const state = await caches.open('moss-push-session-v1');
-      await state.put('/moss-push-owner', new Response(owner));
-      const notifications = await swRegistration.getNotifications?.() || [];
-      for (const notification of notifications) {
-        if (notification.data?.owner_code && notification.data.owner_code !== owner) notification.close();
-      }
+      await binding;
+      if (owner !== pushOwner) return;
       const existing = await swRegistration.pushManager.getSubscription();
       if (owner !== pushOwner) return;
       const bound = existing && (boundPushOwner === owner || (await savePushSubscription(existing, owner, true)).ok);
@@ -201,6 +222,7 @@ export function createMobilePwaPushMcp({
         return;
       }
       const perm = typeof Notification !== 'undefined' ? await Notification.requestPermission() : 'denied';
+      if (owner !== pushOwner) return;
       if (perm !== 'granted') { onFlashError?.('PUSH DENY'); return; }
       const keyRes = await fetch('/api/push/vapid-key', { cache: 'no-store' });
       const keyData = await keyRes.json().catch(() => ({}));
@@ -307,6 +329,7 @@ export function createMobilePwaPushMcp({
 
   return {
     initMobilePwaAndPush,
+    clearPushSession,
     showMobileAlert,
     clearAlert,
     syncDismissedAlerts(ids) {

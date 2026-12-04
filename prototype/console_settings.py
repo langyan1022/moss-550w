@@ -3,6 +3,7 @@ import asyncio
 import base64
 from contextlib import closing, nullcontext, suppress
 from datetime import datetime
+from functools import lru_cache
 import hashlib
 import hmac
 import json
@@ -234,8 +235,13 @@ def install_console_settings(app, moss, *, lan_exposed=lambda: False):
     def _hash_pass(secret_hex: str, password: str) -> str:
         return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), secret_hex.encode("ascii"), 120_000).hex()
 
+    @lru_cache(maxsize=1)
+    def _admin_env_tag(secret: str, password: str) -> str:
+        return _hash_pass(f"moss-550w-admin-env-v1:{secret}", password)
+
     def _auth_cfg():
         cfg = _pref_get("_auth_gate") or {}
+        existing_gate = bool(cfg.get("secret"))
         changed = False
         if not cfg.get("secret"):
             cfg["secret"] = secrets.token_hex(32)
@@ -251,6 +257,13 @@ def install_console_settings(app, moss, *, lan_exposed=lambda: False):
             changed = True
         if "global_ver" not in cfg:
             cfg["global_ver"] = 0
+            changed = True
+        env_tag = _admin_env_tag(cfg["secret"], os.environ.get("MOSS_ADMIN_PASS", ""))
+        prior_tag = cfg.get("admin_env_tag")
+        if prior_tag != env_tag:
+            if existing_gate:
+                cfg["global_ver"] = int(cfg["global_ver"]) + 1
+            cfg["admin_env_tag"] = env_tag
             changed = True
         if changed:
             _pref_set("_auth_gate", cfg)
@@ -346,6 +359,7 @@ def install_console_settings(app, moss, *, lan_exposed=lambda: False):
             "via": "gate",
         }
 
+    _auth_cfg()
     app["moss_auth_check"] = _resolve_identity
 
     async def console_prefs_handler(request):

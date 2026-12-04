@@ -14,6 +14,7 @@ from cognitive_utils import redact_secrets
 from cpu_onnx_tts_engine import CpuOnnxTtsError
 from emotion_tags import list_emotion_catalog, normalize_emotion_id
 from realtime_duplex_bridge import RealtimeDuplexBridge, public_realtime_status
+from request_security import bind_session_check
 from voice.pronunciation import entry_key, lexicon_stats, load_entries, save_entries
 from voice_input import MAX_STREAM_CHUNK_BYTES
 from voice_output import SPEECH_RATES, SpeechInputError
@@ -123,6 +124,7 @@ def install_voice_routes(
 
         ws = web.WebSocketResponse(max_msg_size=1_048_576, heartbeat=25.0)
         await ws.prepare(request)
+        session_is_current = bind_session_check(request, _resolve_identity(request))
         sid = f"ws:{uuid4().hex}"
         ring_pcm = bytearray()
         last_chunk_at = 0.0
@@ -130,10 +132,16 @@ def install_voice_routes(
         async def _ws_send(payload: dict) -> None:
             if ws.closed:
                 raise ConnectionResetError("ws closed")
+            if session_is_current is not None and not session_is_current():
+                await ws.close(code=1008, message=b"session_revoked")
+                raise ConnectionResetError("ws session revoked")
             await ws.send_json(payload)
 
         try:
             async for msg in ws:
+                if session_is_current is not None and not session_is_current():
+                    await ws.close(code=1008, message=b"session_revoked")
+                    break
                 if msg.type == web.WSMsgType.BINARY:
                     chunk = bytes(msg.data)
                     if not chunk:
@@ -566,6 +574,7 @@ def install_voice_routes(
             upstream_ws_factory=realtime_ws_factory or request.app.get("moss_realtime_ws_factory"),
             tool_executor=request.app.get("moss_realtime_tool_executor"),
             profiles_fn=request.app.get("moss_realtime_profiles_fn"),
+            session_is_current=bind_session_check(request, ident),
         )
         return await bridge.handle_websocket(request)
 

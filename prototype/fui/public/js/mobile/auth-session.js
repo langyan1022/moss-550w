@@ -2,7 +2,7 @@ import { t } from '/js/i18n.js';
 
 export function createMobileAuth({
   doc, authOverlay, authForm, authInput, authErr, authChip, shellEl,
-  applyRole, connectLive, closeLive, markOffline,
+  applyRole, connectLive, closeLive, clearPushSession, markOffline,
 }) {
   const authPassword = authForm.elements.namedItem('password');
   const authSubmit = authForm.querySelector('[type="submit"]');
@@ -16,7 +16,10 @@ export function createMobileAuth({
 
   function openAuthPrompt(msg, { switchMode = false } = {}) {
     authRequiredMode = !switchMode;
-    if (!switchMode) closeLive();
+    if (!switchMode) {
+      closeLive();
+      void clearPushSession?.();
+    }
     authOverlay.hidden = false;
     if (shellEl) shellEl.inert = true;
     authErr.textContent = msg || '';
@@ -77,9 +80,13 @@ export function createMobileAuth({
   async function restore() {
     try {
       const r = await fetch('/api/auth/status', { cache: 'no-store' });
+      if (r.status === 401 || r.status === 403) {
+        openAuthPrompt('');
+        return false;
+      }
       if (r.ok) {
         const info = await r.json();
-        if (info.enabled && !info.authorized) {
+        if (info.authorized !== true) {
           openAuthPrompt('');
           return false;
         }

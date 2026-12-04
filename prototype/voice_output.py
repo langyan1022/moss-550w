@@ -552,7 +552,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
                                      cached_only, timings, room_amount, prosody):
         full_text = "".join(segments)
         target = self.backends.resolve_backend_for(full_text, category)
-        automatic = self.backends.active == "auto"
+        active = self.backends.active
         permit_zipvoice = self.backends.permits_zipvoice(full_text, category)
         excluded = set()
         while target != "unavailable":
@@ -570,7 +570,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
                 device = "cpu" if target == "omnivoice_cpu" else "auto"
                 if target == "omnivoice":
                     await self._ensure_omnivoice_gpu()
-                    if automatic and not cached_only:
+                    if active == "auto" and not cached_only:
                         alternate = self.backends.resolve_backend_for(full_text, category, excluded=excluded | {target})
                         if alternate in NON_OMNIVOICE_BACKENDS:
                             device = "cuda"
@@ -586,7 +586,13 @@ class MossSpeech(OmniVoiceWorkerMixin):
             except ConnectionAbortedError:
                 raise
             except (RuntimeError, OSError, aiohttp.ClientError):
-                if cached_only or not automatic or self.backends.active != "auto":
+                if cached_only or self.backends.active != active:
+                    raise
+                if active == "omnivoice" and target == "cpu_onnx":
+                    # A guarded OmniVoice request can still render on CPU if ONNX fails.
+                    target = "omnivoice_cpu"
+                    continue
+                if active != "auto":
                     raise
                 excluded.add(target)
                 target = self.backends.resolve_backend_for(full_text, category, excluded=excluded)

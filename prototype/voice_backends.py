@@ -272,16 +272,18 @@ class SpeechBackendRegistry:
 
     def resolve_backend_for(self, text: str, category: str = "reply", *, excluded=()) -> str:
         """Resolve a render request using the same policy as the routing diagnostics."""
-        if self._active != "auto":
+        if self._active not in {"auto", "omnivoice"}:
             return self._active
         signals = self._routing_inputs() if self._routing_inputs else {}
-        return self._resolve_auto(text, category, self._streaming_url, self._profiles_fn, excluded, signals)
+        return self._resolve_policy(
+            text, category, self._streaming_url, self._profiles_fn, mode=self._active, excluded=excluded, signals=signals,
+        )
 
-    def _resolve_auto(self, text, category, streaming_url, profiles_fn, excluded=(), signals=None) -> str:
+    def _resolve_policy(self, text, category, streaming_url, profiles_fn, *, mode="auto", excluded=(), signals=None) -> str:
         cpu = self._cpu_onnx_status()
-        cloud_opt_in = os.environ.get("MOSS_AUTO_CLOUD_TTS") == "1"
+        cloud_opt_in = mode == "auto" and os.environ.get("MOSS_AUTO_CLOUD_TTS") == "1"
         decision = select_speech_engine(
-            text=text, short_char_limit=AUTO_SHORT_REPLY_MAX_CHARS, background=category in AUTO_READING_CATEGORIES,
+            text=text, mode=mode, short_char_limit=AUTO_SHORT_REPLY_MAX_CHARS, background=category in AUTO_READING_CATEGORIES,
             cpu_tts_available=cpu["ok"] and "cpu_onnx" not in excluded, cpu_model_type=cpu.get("model_type"),
             streaming_available=bool(streaming_url) and "streaming_local" not in excluded,
             cloud_available=cloud_opt_in and "cloud_tts" not in excluded and _cloud_aliyun_ready(profiles_fn)[0],
@@ -462,7 +464,7 @@ class SpeechBackendRegistry:
 
         if bid == "auto":
             cand_url = self._streaming_url if streaming_url is None else streaming_url
-            effective = self._resolve_auto(".", "reply", str(cand_url or "").strip(), profiles_fn or self._profiles_fn)
+            effective = self._resolve_policy(".", "reply", str(cand_url or "").strip(), profiles_fn or self._profiles_fn)
             sub = await self.probe_backend(
                 effective,
                 streaming_url=cand_url if effective == "streaming_local" else None,

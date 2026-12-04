@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from assistant_notes import NoteConflict, NoteUpdate, NoteWrite
 from city_catalog import city_catalog, selected_city
 from context_tools import MAX_CAPTURE_BYTES, recognize_capture
+from request_security import bind_session_check
 from tactical_modes import (
     apply_mode as apply_tactical_mode,
     get_mode as get_tactical_mode,
@@ -174,6 +175,12 @@ def install_console_routes(
         except ValueError as error:
             return web.json_response({"error": str(error)}, status=400)
 
+    async def stream_session_current(session_is_current, stream):
+        if session_is_current is None or session_is_current():
+            return True
+        await stream.write(b"event: auth-required\ndata: {}\n\n")
+        return False
+
     async def backend_log_stream(request):
         stream = web.StreamResponse(headers={
             "Content-Type": "text/event-stream; charset=utf-8",
@@ -181,6 +188,7 @@ def install_console_routes(
         })
         await stream.prepare(request)
         ident = request.get("moss_identity") or {}
+        session_is_current = bind_session_check(request, ident)
         if ident.get("role") and ident.get("role") != "CS":
             # Prevent leaking host logs/paths/SAG/RSI/HA telemetry to C-operators while keeping 3D canvas EventSource healthy.
             anon_frame = json.dumps({
@@ -191,7 +199,7 @@ def install_console_routes(
             }, ensure_ascii=False)
             try:
                 await stream.write(f"data: {anon_frame}\n\n".encode("utf-8"))
-                while not stopped.is_set():
+                while not stopped.is_set() and await stream_session_current(session_is_current, stream):
                     try:
                         await asyncio.wait_for(stopped.wait(), 15)
                     except TimeoutError:
@@ -204,9 +212,11 @@ def install_console_routes(
         backend_log.subscribe(signal)
         cursor = backend_log.attach(request.headers.get("Last-Event-ID", ""))
         try:
-            while not stopped.is_set():
+            while not stopped.is_set() and await stream_session_current(session_is_current, stream):
                 signal.clear()
                 for cursor, frame in backend_log.pending(cursor):
+                    if not await stream_session_current(session_is_current, stream):
+                        return stream
                     await stream.write(frame)
                 try:
                     await asyncio.wait_for(signal.wait(), 15)
@@ -237,13 +247,16 @@ def install_console_routes(
             "Cache-Control": "no-cache", "X-Accel-Buffering": "no",
         })
         await stream.prepare(request)
+        session_is_current = bind_session_check(request, ident)
         signal = asyncio.Event()
         cursor = runtime.attach(request.headers.get("Last-Event-ID", ""))
         runtime_subscribers.add(signal)
         try:
-            while not stopped.is_set():
+            while not stopped.is_set() and await stream_session_current(session_is_current, stream):
                 signal.clear()
                 for cursor, frame in runtime.pending(cursor):
+                    if not await stream_session_current(session_is_current, stream):
+                        return stream
                     await stream.write(frame)
                 try:
                     await asyncio.wait_for(signal.wait(), 15)
@@ -279,16 +292,10 @@ def install_console_routes(
         previous_wake = None
         last_sent_rev = None
         last_sent_payload = None
-        auth_check = request.app.get("moss_auth_check")
+        session_is_current = bind_session_check(request, request.get("moss_identity") or {})
         try:
-            while not stopped.is_set():
+            while not stopped.is_set() and await stream_session_current(session_is_current, stream):
                 signal.clear()
-                if auth_check:
-                    authed, cur_ident = auth_check(request)
-                    cur_owner = moss.normalize_owner((cur_ident or {}).get("code"))
-                    if not authed or cur_owner != stream_owner:
-                        await stream.write(b"event: auth-required\ndata: {}\n\n")
-                        break
                 offer = wake.offer if wake_notifications else None
                 if offer and not offer.shown.is_set() and offer.ticket != previous_wake:
                     await stream.write(f"event: wake-offer\ndata: {offer.ticket}\n\n".encode("ascii"))

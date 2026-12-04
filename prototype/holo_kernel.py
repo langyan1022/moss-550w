@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import httpx2
 
+from assistant_timers import timer_creation_intent
 from holojarvis_runtime.brain import Brain
 from model_catalog import CompletionTransport
 
@@ -240,7 +241,8 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                         parallel_tools=parallel_tools, idempotent_tools=idempotent_tools,
                         on_tool_trace=on_tool_trace, cancellation_token=cancellation_token,
                         tool_budget_chars=local_budget if compact else 7200,
-                        compact_tools=compact, **turn_ledger)
+                        compact_tools=compact, write_arg_normalizers={"create_timer": timer_creation_intent},
+                        **turn_ledger)
         return runtime
 
     brain = _make_brain(system, tools, compact=provider_id == "local")

@@ -102,8 +102,23 @@ def durable_task_state(session):
     with closing(sqlite3.connect(f"{db_uri}?mode=ro", uri=True)) as db, db:
         db.execute("BEGIN")
         snapshot = {table: db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables}
+        # Reading an applicable lesson can increment its usage counters.
+        snapshot["rsi_lessons"] = db.execute(
+            "SELECT id, scope, trigger, mistake, rule, status, source, source_turn_id, owner_code, retired_reason "
+            "FROM rsi_lessons ORDER BY id"
+        ).fetchall()
     session.state_evidence.append({"durable_tables": {table: len(data) for table, data in snapshot.items()}})
     return snapshot
+
+
+def check_read_only_trace(outcomes):
+    mutating_tools = {
+        entry["name"]
+        for obs in outcomes
+        for entry in obs.row.get("tool_trace") or ()
+        if entry["name"] not in IDEMPOTENT_READONLY_TOOLS
+    }
+    assert not mutating_tools, f"Read-only task called mutating tools: {sorted(mutating_tools)}"
 
 
 def trace(obs, name, status="ok"):
@@ -425,7 +440,6 @@ def _sag_followup(session, obs):
     supported_reads = {"search_knowledge", "recall_turn_context"}
     for observation in obs:
         entries = observation.row.get("tool_trace") or []
-        assert all(entry["name"] in IDEMPOTENT_READONLY_TOOLS | {"discover_tools"} for entry in entries), entries
         source_ids = {entry["id"] for entry in entries if entry["name"] in supported_reads and entry["status"] == "ok"}
         assert any(message.get("tool_call_id") in source_ids and DOC_MARKER in message["content"]
                    for frame in observation.frames for message in frame[0] if message["role"] == "tool"), entries

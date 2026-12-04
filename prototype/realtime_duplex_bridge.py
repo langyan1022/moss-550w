@@ -315,6 +315,7 @@ class RealtimeDuplexBridge:
         upstream_ws_factory: Callable[..., Any] | None = None,
         tool_executor: Callable[..., Any] | None = None,
         profiles_fn: Callable[[], dict] | None = None,
+        session_is_current: Callable[[], bool] | None = None,
         model: str = DEFAULT_REALTIME_MODEL,
         voice_name: str = DEFAULT_REALTIME_VOICE,
         instructions: str = DEFAULT_REALTIME_INSTRUCTIONS,
@@ -327,6 +328,7 @@ class RealtimeDuplexBridge:
         self._upstream_ws_factory = upstream_ws_factory
         self._tool_executor = tool_executor
         self._profiles_fn = profiles_fn
+        self._session_is_current = session_is_current
         self.model = str(model or DEFAULT_REALTIME_MODEL).strip() or DEFAULT_REALTIME_MODEL
         self.voice_name = str(voice_name or DEFAULT_REALTIME_VOICE).strip() or DEFAULT_REALTIME_VOICE
         self.instructions = str(instructions or DEFAULT_REALTIME_INSTRUCTIONS)
@@ -336,9 +338,22 @@ class RealtimeDuplexBridge:
         self._epoch_lock = asyncio.Lock()
 
     async def _send_browser(self, browser_ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
-        if browser_ws.closed:
+        if browser_ws.closed or await self._close_revoked(browser_ws):
             return
         await browser_ws.send_json(payload)
+
+    async def _close_revoked(self, browser_ws: web.WebSocketResponse) -> bool:
+        if self._session_is_current is None or self._session_is_current():
+            return False
+        if not browser_ws.closed:
+            await browser_ws.close(code=1008, message=b"session_revoked")
+        return True
+
+    async def _watch_session(self, browser_ws: web.WebSocketResponse) -> None:
+        while not browser_ws.closed:
+            await asyncio.sleep(1)
+            if await self._close_revoked(browser_ws):
+                return
 
     async def _send_upstream(self, upstream_ws: Any, payload: dict[str, Any]) -> None:
         if getattr(upstream_ws, "closed", False):
@@ -388,6 +403,8 @@ class RealtimeDuplexBridge:
 
         if not call_id or not name:
             return
+        if await self._close_revoked(browser_ws):
+            return
 
         if name not in REALTIME_SAFE_TOOLS:
             output_text = "工具未在实时语音安全白名单中，已拒绝执行。"
@@ -417,6 +434,8 @@ class RealtimeDuplexBridge:
                 browser_ws,
                 {"type": "tool", "epoch": epoch, "name": name, "call_id": call_id, "status": "running"},
             )
+            if await self._close_revoked(browser_ws):
+                return
             try:
                 if self._tool_executor is not None:
                     res = self._tool_executor(name, parsed_args, role=self.role, owner_code=self.owner_code)
@@ -458,6 +477,8 @@ class RealtimeDuplexBridge:
                     },
                 )
 
+        if await self._close_revoked(browser_ws):
+            return
         # Feed sanitized tool output back into the live session and continue answering without dropping stream
         await self._send_upstream(
             upstream_ws,
@@ -474,6 +495,8 @@ class RealtimeDuplexBridge:
 
     async def _pump_upstream(self, upstream_ws: Any, browser_ws: web.WebSocketResponse) -> None:
         async for raw_msg in upstream_ws:
+            if await self._close_revoked(browser_ws):
+                return
             event = _decode_upstream_event(raw_msg)
             if event is None:
                 if getattr(raw_msg, "type", None) in (
@@ -586,6 +609,8 @@ class RealtimeDuplexBridge:
         async def append_audio(audio):
             nonlocal sent_ungated_audio
             gate = await sync_voice_gate()
+            if await self._close_revoked(browser_ws):
+                return
             if gate is None and isinstance(audio, str):
                 sent_ungated_audio = True
                 await self._send_upstream(upstream_ws, {"type": "input_audio_buffer.append", "audio": audio})
@@ -600,6 +625,8 @@ class RealtimeDuplexBridge:
             chunk = chunk[:len(chunk) - len(chunk) % 2]
             if gate is not None:
                 chunk, rejected = await gate.filter(chunk)
+                if await self._close_revoked(browser_ws):
+                    return
                 for reason in rejected:
                     await self._send_browser(browser_ws, {"type": "voiceprint_rejected", "reason": reason})
             elif chunk:
@@ -609,6 +636,8 @@ class RealtimeDuplexBridge:
                 await self._send_upstream(upstream_ws, {"type": "input_audio_buffer.append", "audio": encoded})
 
         async for msg in browser_ws:
+            if await self._close_revoked(browser_ws):
+                return
             if msg.type == web.WSMsgType.BINARY:
                 chunk = bytes(msg.data)
                 if chunk:
@@ -637,6 +666,8 @@ class RealtimeDuplexBridge:
                         await append_audio(b64)
                 elif op == "commit":
                     gate = await sync_voice_gate()
+                    if await self._close_revoked(browser_ws):
+                        return
                     if gate is not None:
                         if not gate.allowed:
                             continue
@@ -673,6 +704,8 @@ class RealtimeDuplexBridge:
         """Accept browser /ws/realtime-duplex WebSocket and bridge to cloud Realtime LIVE."""
         browser_ws = web.WebSocketResponse(max_msg_size=1_048_576, heartbeat=25.0)
         await browser_ws.prepare(request)
+        if await self._close_revoked(browser_ws):
+            return browser_ws
 
         ws_url, api_key, host, reason = _resolve_realtime_credentials(self._profiles_fn, model=self.model)
         if self._upstream_ws_factory is None and (not ws_url or not api_key):
@@ -704,6 +737,8 @@ class RealtimeDuplexBridge:
                 session = aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=30))
                 upstream_ws = await session.ws_connect(ws_url, headers=headers, heartbeat=25.0, max_msg_size=4_194_304)
 
+            if await self._close_revoked(browser_ws):
+                return browser_ws
             await self._send_upstream(upstream_ws, self._session_update_payload())
             await self._send_browser(
                 browser_ws,
@@ -717,11 +752,15 @@ class RealtimeDuplexBridge:
                 },
             )
 
-            up_task = asyncio.create_task(self._pump_upstream(upstream_ws, browser_ws))
-            down_task = asyncio.create_task(self._pump_browser(browser_ws, upstream_ws))
+            tasks = {
+                asyncio.create_task(self._pump_upstream(upstream_ws, browser_ws)),
+                asyncio.create_task(self._pump_browser(browser_ws, upstream_ws)),
+            }
+            if self._session_is_current is not None:
+                tasks.add(asyncio.create_task(self._watch_session(browser_ws)))
             try:
                 _done, pending = await asyncio.wait(
-                    {up_task, down_task},
+                    tasks,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 for task in pending:
@@ -742,7 +781,7 @@ class RealtimeDuplexBridge:
                                 },
                             )
             finally:
-                for task in (up_task, down_task):
+                for task in tasks:
                     if not task.done():
                         task.cancel()
                         with suppress(asyncio.CancelledError, Exception):

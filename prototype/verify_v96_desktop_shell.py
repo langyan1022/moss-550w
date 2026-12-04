@@ -335,6 +335,19 @@ def test_rust_sources_and_icons() -> None:
     ):
         _check(sym in combined, f"Rust sources missing required symbol/contract {sym!r}")
 
+    backend = sources["backend.rs"]
+    startup = backend.split("let spawned_pid = child.id();", 1)[1].split("pub fn restart", 1)[0]
+    _check("owns_live_instance(launcher, health.pid)" in startup and "guard.owned_instance = Some(health)" in startup,
+           "Desktop must prove launcher ownership before recording an owned backend")
+    _check("process_parent(pid) == Some(launcher_pid)" in backend and "Process32FirstW(" in backend,
+           "Desktop must recognize the actual child of the Windows Python launcher")
+    shutdown = backend.split("pub fn shutdown_graceful", 1)[1].split("fn lock_inner", 1)[0]
+    check_instance = shutdown.index("read_instance(&proto_dir).as_ref() == Some(&instance)")
+    check_health = shutdown.index("authenticate_instance(&client, &base_url, &instance)")
+    send_shutdown = shutdown.index("/api/shutdown")
+    _check(check_instance < check_health < send_shutdown and 'json!({ "token": instance.token })' in shutdown,
+           "Desktop must re-identify its exact recorded backend before graceful shutdown")
+
     icons_dir = TAURI_ROOT / "icons"
     expected_icons = {
         "32x32.png": b"\x89PNG\r\n\x1a\n",

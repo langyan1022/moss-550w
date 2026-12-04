@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from assistant_notes import NoteUpdate
-from assistant_timers import DURATION as TIMER_DURATION, duration_seconds
+from assistant_timers import DURATION as TIMER_DURATION, duration_seconds, timer_creation_intent
 from brain.math_date_tools import _parse_brain_datetime, _parse_iso_date, _safe_int
 from local_calendar import (
     _slot as calendar_slot,
@@ -50,16 +50,13 @@ async def _h_list_timers(ctx: BrainTurnContext, args: dict) -> ToolResult:
 async def _h_create_timer(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
         return ToolResult.denied("当前为非管理员授权身份，不能修改主机个人待办提醒。")
-    mins = args.get("minutes")
-    label = str(args.get("label") or "").strip()
-    if isinstance(mins, bool) or not isinstance(mins, (int, float)) or not 0.5 <= mins <= 1440 or not label:
+    intent = timer_creation_intent(args)
+    if intent is None:
         return ToolResult.invalid("创建提醒需要有效的分钟数（0.5-1440）和提醒内容。")
-    sec = int(round(mins * 60))
     moss = ctx.moss
     with moss.db:
         reply_t = moss.timers.execute(
-            {"action": "create", "label": label[:80], "seconds": sec},
-            chat_id=ctx.turn["chat_id"], turn_id=ctx.turn["id"],
+            intent, chat_id=ctx.turn["chat_id"], turn_id=ctx.turn["id"],
         )
         moss.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
     moss._notify()

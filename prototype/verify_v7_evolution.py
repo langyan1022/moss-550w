@@ -406,6 +406,99 @@ async def verify_mobile_offline_shell(cli: TestClient, sw_script: str) -> None:
             assert not missing, (path, sorted(missing))
 
 
+def verify_push_worker(source: str) -> None:
+    script = r"""
+const { readFileSync } = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const origin = 'https://moss.example.invalid';
+const handlers = new Map();
+const displayed = [];
+let owner, authorized, closed, offline, authChecks, onAuth, logoutAllowed;
+const registration = {
+  getNotifications: async () => [{ close() { closed += 1; } }],
+  showNotification: async (title, options) => { displayed.push({ title, ...options }); },
+};
+const state = {
+  match: async () => owner ? { text: async () => owner } : undefined,
+  delete: async () => { owner = ''; },
+};
+vm.runInNewContext(readFileSync(0, 'utf8'), {
+  self: {
+    addEventListener: (event, handler) => handlers.set(event, handler),
+    location: { origin }, registration,
+  },
+  caches: { open: async () => state },
+  URL, AbortController, setTimeout, clearTimeout,
+  fetch: async (request, options) => {
+    if (request === '/api/auth/status') {
+      authChecks += 1;
+      assert.equal(options.cache, 'no-store');
+      assert.equal(options.credentials, 'same-origin');
+      onAuth?.();
+      if (offline) throw new TypeError('network unavailable');
+      return { ok: true, json: async () => authorized };
+    }
+    assert.equal(request.url, origin + '/api/auth/logout');
+    assert.equal(request.method, 'POST');
+    return { ok: logoutAllowed };
+  },
+});
+const payload = { owner_code: 'ALFA', title: 'Private title', body: 'Private body',
+  alert_id: 41, action_token: 'signed', url: '/private', dedup_key: 'private-key' };
+function reset(binding = 'ALFA') {
+  owner = binding; authorized = { authorized: true, code: 'ALFA' };
+  closed = authChecks = 0; offline = false; onAuth = null; displayed.length = 0;
+}
+function push(data = payload) {
+  let completion;
+  handlers.get('push')({ data: { json: () => data }, waitUntil: (task) => { completion = task; } });
+  return completion;
+}
+function logout(url) {
+  let response;
+  handlers.get('fetch')({ request: { url, method: 'POST' }, respondWith: (task) => { response = task; } });
+  return response;
+}
+(async () => {
+  reset(); await push();
+  assert.equal(displayed[0].body, payload.body);
+  assert.equal(displayed[0].data.action_token, payload.action_token);
+  assert.equal(authChecks, 1);
+
+  reset(''); await push(); assert.equal(displayed.length + authChecks, 0);
+  reset('BRAV'); await push(); assert.equal(displayed.length + authChecks, 0);
+  reset(); await push({ ...payload, owner_code: '' }); assert.equal(displayed.length + authChecks, 0);
+
+  reset(); authorized = { authorized: false, code: 'ALFA' }; await push();
+  assert.equal(displayed.length, 0); assert.equal(owner, ''); assert.equal(closed, 1);
+  reset(); authorized.code = 'BRAV'; await push();
+  assert.equal(displayed.length, 0); assert.equal(owner, ''); assert.equal(closed, 1);
+  reset(); onAuth = () => { owner = 'BRAV'; }; await push();
+  assert.equal(displayed.length, 0); assert.equal(owner, 'BRAV'); assert.equal(closed, 0);
+
+  reset(); offline = true; await push();
+  assert.equal(displayed.length, 1);
+  assert.ok(!JSON.stringify(displayed[0]).includes('Private'));
+  assert.equal(displayed[0].data, undefined); assert.equal(displayed[0].actions, undefined);
+  assert.notEqual(displayed[0].tag, payload.dedup_key);
+
+  reset(); logoutAllowed = false;
+  assert.equal((await logout(origin + '/api/auth/logout')).ok, false);
+  assert.equal(owner, 'ALFA'); assert.equal(closed, 0);
+  logoutAllowed = true;
+  assert.equal(logout('https://other.example.invalid/api/auth/logout'), undefined);
+  assert.equal((await logout(origin + '/api/auth/logout')).ok, true);
+  assert.equal(owner, ''); assert.equal(closed, 1);
+  offline = true; await push(); assert.equal(displayed.length, 0);
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run(
+        ["node", "-e", script], input=source, capture_output=True, encoding="utf-8", timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 async def test_pillar_5_bandit_pwa_and_push(moss: Moss, cli: TestClient, cs_cookie: str, c_cookie: str, origin: str):
     ctx = "desk_morning"
     moss.pulse.record_bandit_outcome("ram_low", ctx, accepted=False)
@@ -427,6 +520,7 @@ async def test_pillar_5_bandit_pwa_and_push(moss: Moss, cli: TestClient, cs_cook
     assert r_sw.status == 200
     sw_txt = await r_sw.text()
     assert "/conversation-assets/" in sw_txt and "push" in sw_txt
+    verify_push_worker(sw_txt)
     await verify_mobile_offline_shell(cli, sw_txt)
 
     # Web Push DPAPI VAPID key + subscribe + 410 pruning

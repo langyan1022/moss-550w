@@ -522,12 +522,13 @@ async def test_probe_backend_all_modes_and_http_rbac() -> None:
                             assert reading.status == 200 and reading.headers["X-MOSS-Voice"] == "CPU-ONNX"
                             assert await reading.read() == wav and synth.await_count == 1
 
+                        await reg.switch_backend(streaming_url=f"{base_tts}/ok", has_streaming_url=True)
+                        pressure = {"local_gpu_llm_active": True, "free_vram_mib": 512}
                         with (
                             patch.object(reg, "_cpu_onnx_status", return_value={"ok": True, "model_type": "zipvoice"}),
-                            patch.object(reg, "_routing_inputs", return_value={
-                                "local_gpu_llm_active": True, "free_vram_mib": 512,
-                            }),
+                            patch.object(reg, "_routing_inputs", return_value=pressure),
                             patch.object(reg, "synthesize_cpu_onnx", return_value=wav) as synth,
+                            patch.object(reg, "synthesize_streaming_local", return_value=wav) as streaming,
                             patch.object(speech, "_render_many", return_value=([wav], "single")) as omni,
                         ):
                             short = await client.post("/api/speak", json={"text": "Short response."})
@@ -539,6 +540,28 @@ async def test_probe_backend_all_modes_and_http_rbac() -> None:
                             })
                             assert long.status == 200 and long.headers["X-MOSS-Voice"] == "CPU-ONNX"
                             assert await long.read() == wav and synth.await_count == omni.await_count == 1
+                            streaming.assert_not_awaited()
+
+                            await reg.switch_backend(active="omnivoice")
+                            short = await client.post("/api/speak", json={"text": "Short response."})
+                            assert short.status == 200 and short.headers["X-MOSS-Voice"] == "OmniVoice"
+                            assert await short.read() == wav and synth.await_count == 1
+                            assert omni.await_args.kwargs["synthesis_device"] == "cpu"
+
+                            synth.side_effect = RuntimeError("fixture CPU ONNX synthesis failed")
+                            reading = await client.post("/api/speak", json={"text": (
+                                "The final inspection covers every sensor on deck and records the serial number of each device."
+                            )})
+                            assert reading.status == 200 and reading.headers["X-MOSS-Voice"] == "OmniVoice"
+                            assert await reading.read() == wav and synth.await_count == 2
+                            assert omni.await_args.kwargs["synthesis_device"] == "cpu"
+
+                            pressure["free_vram_mib"] = 2400
+                            normal = await client.post("/api/speak", json={"text": "Short response."})
+                            assert normal.status == 200 and normal.headers["X-MOSS-Voice"] == "OmniVoice"
+                            assert await normal.read() == wav
+                            assert "synthesis_device" not in omni.await_args.kwargs
+                            streaming.assert_not_awaited()
             finally:
                 await speech.close()
 

@@ -63,6 +63,7 @@ const authSession = createMobileAuth({
   authErr: document.getElementById('m-auth-err'),
   authChip, shellEl, applyRole, connectLive,
   closeLive: () => mobileEvents.close(),
+  clearPushSession: () => pwaPushMcp.clearPushSession(),
   markOffline() { if (linkEl) { linkEl.textContent = 'OFFLINE'; linkEl.dataset.state = 'warn'; } },
 });
 const { openAuthPrompt } = authSession;

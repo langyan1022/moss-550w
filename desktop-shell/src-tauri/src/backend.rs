@@ -29,9 +29,10 @@ pub struct BackendStatus {
     pub detail: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HealthProbe {
-    pub pid: Option<u32>,
+    pid: u32,
+    token: String,
 }
 
 #[derive(Debug, Clone)]
@@ -45,7 +46,7 @@ pub struct RuntimePaths {
 struct BackendInner {
     state: String,
     url: String,
-    owned: bool,
+    owned_instance: Option<HealthProbe>,
     pid: Option<u32>,
     log_path: String,
     detail: String,
@@ -80,7 +81,7 @@ impl BackendManager {
             inner: Arc::new(Mutex::new(BackendInner {
                 state: "starting".to_string(),
                 url,
-                owned: false,
+                owned_instance: None,
                 pid: None,
                 log_path,
                 detail: "Initializing MOSS 550W native runtime...".to_string(),
@@ -109,7 +110,7 @@ impl BackendManager {
         BackendStatus {
             state: guard.state.clone(),
             url: guard.url.clone(),
-            owned: guard.owned,
+            owned: guard.owned_instance.is_some(),
             pid: guard.pid,
             log_path: guard.log_path.clone(),
             detail: guard.detail.clone(),
@@ -138,29 +139,8 @@ impl BackendManager {
             let guard = self.lock_inner();
             (guard.url.clone(), guard.prototype_dir.clone())
         };
-        let instance_path = prototype_dir?.join("data").join("instance.json");
-        let instance: Value = serde_json::from_str(&fs::read_to_string(instance_path).ok()?).ok()?;
-        if instance.get("port").and_then(Value::as_u64) != Some(BACKEND_PORT.into()) {
-            return None;
-        }
-        let token = instance.get("token").and_then(Value::as_str).filter(|t| !t.is_empty())?;
-        let health_url = format!("{base_url}/api/health/diagnostics");
-        let response = client.get(&health_url).header("X-MOSS-Instance-Token", token).send().ok()?;
-        if response.status() != reqwest::StatusCode::OK {
-            return None;
-        }
-        let payload: Value = response.json().ok()?;
-        let app_name = payload.get("app").and_then(Value::as_str)?;
-        let ready = payload.get("status").and_then(Value::as_str) == Some("ok")
-            && payload.get("ok").and_then(Value::as_bool) == Some(true);
-        if app_name != EXPECTED_HEALTH_APP || !ready {
-            return None;
-        }
-        let pid = payload.get("pid").and_then(Value::as_u64)?;
-        if instance.get("pid").and_then(Value::as_u64) != Some(pid) {
-            return None;
-        }
-        Some(HealthProbe { pid: Some(u32::try_from(pid).ok()?) })
+        let instance = read_instance(&prototype_dir?)?;
+        authenticate_instance(&client, &base_url, &instance).then_some(instance)
     }
 
     pub fn ensure_started(&self) -> BackendStatus {
@@ -186,22 +166,35 @@ impl BackendManager {
         // 1. Reuse an already healthy MOSS backend without conflict.
         if let Some(health) = self.probe_health() {
             let mut guard = self.lock_inner();
+            if self.shutdown_requested.load(Ordering::SeqCst) {
+                return snapshot_from_guard(&guard);
+            }
             if guard.prototype_dir.is_none() {
                 if let Ok(runtime) = resolve_runtime(resource_dir.as_deref()) {
                     guard.log_path = runtime.log_path.to_string_lossy().into_owned();
                     guard.prototype_dir = Some(runtime.prototype_dir);
                 }
             }
-            let already_owned = guard.owned && guard.child.is_some();
+            let already_owned = guard.owned_instance.as_ref() == Some(&health);
+            let displaced_launcher = if already_owned {
+                None
+            } else {
+                guard.owned_instance = None;
+                guard.child.take()
+            };
             guard.state = "ready".to_string();
-            guard.owned = already_owned;
-            guard.pid = health.pid.or(guard.pid);
+            guard.pid = Some(health.pid);
             guard.detail = if already_owned {
                 "Managed MOSS 550W backend is running.".to_string()
             } else {
                 "Attached to existing local MOSS 550W backend.".to_string()
             };
-            return snapshot_from_guard(&guard);
+            let status = snapshot_from_guard(&guard);
+            drop(guard);
+            if let Some(child) = displaced_launcher {
+                terminate_launcher(child);
+            }
+            return status;
         }
 
         // 2. Resolve prototype directory & Python interpreter.
@@ -210,7 +203,7 @@ impl BackendManager {
             Err(err) => {
                 let mut guard = self.lock_inner();
                 guard.state = "error".to_string();
-                guard.owned = false;
+                guard.owned_instance = None;
                 guard.pid = None;
                 guard.detail = err;
                 return snapshot_from_guard(&guard);
@@ -265,7 +258,7 @@ impl BackendManager {
             Err(err) => {
                 let mut guard = self.lock_inner();
                 guard.state = "error".to_string();
-                guard.owned = false;
+                guard.owned_instance = None;
                 guard.pid = None;
                 guard.prototype_dir = Some(runtime.prototype_dir);
                 guard.log_path = runtime.log_path.to_string_lossy().into_owned();
@@ -280,8 +273,14 @@ impl BackendManager {
         let spawned_pid = child.id();
         {
             let mut guard = self.lock_inner();
+            if self.shutdown_requested.load(Ordering::SeqCst) {
+                let status = snapshot_from_guard(&guard);
+                drop(guard);
+                terminate_launcher(child);
+                return status;
+            }
             guard.state = "starting".to_string();
-            guard.owned = true;
+            guard.owned_instance = None;
             guard.pid = Some(spawned_pid);
             guard.prototype_dir = Some(runtime.prototype_dir.clone());
             guard.log_path = runtime.log_path.to_string_lossy().into_owned();
@@ -298,10 +297,29 @@ impl BackendManager {
 
             if let Some(health) = self.probe_health() {
                 let mut guard = self.lock_inner();
+                if self.shutdown_requested.load(Ordering::SeqCst) {
+                    return snapshot_from_guard(&guard);
+                }
+                let owned = guard
+                    .child
+                    .as_mut()
+                    .is_some_and(|launcher| owns_live_instance(launcher, health.pid));
                 guard.state = "ready".to_string();
-                guard.pid = health.pid.or(Some(spawned_pid));
-                guard.detail = "MOSS 550W backend ready.".to_string();
-                return snapshot_from_guard(&guard);
+                guard.pid = Some(health.pid);
+                let losing_launcher = if owned {
+                    guard.owned_instance = Some(health);
+                    guard.detail = "MOSS 550W backend ready.".to_string();
+                    None
+                } else {
+                    guard.detail = "Attached to existing local MOSS 550W backend.".to_string();
+                    guard.child.take()
+                };
+                let status = snapshot_from_guard(&guard);
+                drop(guard);
+                if let Some(child) = losing_launcher {
+                    terminate_launcher(child);
+                }
+                return status;
             }
 
             // Detect early process crash immediately instead of waiting 30s.
@@ -311,7 +329,7 @@ impl BackendManager {
                     Some(child_ref) => match child_ref.try_wait() {
                         Ok(Some(status)) => {
                             guard.child = None;
-                            guard.owned = false;
+                            guard.owned_instance = None;
                             guard.pid = None;
                             guard.state = "error".to_string();
                             guard.detail = format!(
@@ -340,7 +358,7 @@ impl BackendManager {
         let (timed_out_child, status) = {
             let mut guard = self.lock_inner();
             let child = guard.child.take();
-            guard.owned = false;
+            guard.owned_instance = None;
             guard.pid = None;
             guard.state = "error".to_string();
             guard.detail = format!(
@@ -350,9 +368,8 @@ impl BackendManager {
             (child, snapshot_from_guard(&guard))
         };
 
-        if let Some(mut child) = timed_out_child {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(child) = timed_out_child {
+            terminate_launcher(child);
         }
 
         status
@@ -372,35 +389,31 @@ impl BackendManager {
     pub fn shutdown_graceful(&self) {
         self.shutdown_requested.store(true, Ordering::SeqCst);
 
-        let (was_owned, base_url, prototype_dir, mut child_opt) = {
+        let (owned_instance, base_url, prototype_dir, mut child_opt) = {
             let mut guard = self.lock_inner();
-            let owned = guard.owned;
             let url = guard.url.clone();
             let proto = guard.prototype_dir.clone();
-            let child = if owned { guard.child.take() } else { None };
-            if owned {
-                guard.owned = false;
+            let owned_instance = guard.owned_instance.take();
+            let child = guard.child.take();
+            if owned_instance.is_some() || child.is_some() {
                 guard.pid = None;
                 guard.state = "stopped".to_string();
                 guard.detail = "MOSS 550W backend stopped.".to_string();
             }
-            (owned, url, proto, child)
+            (owned_instance, url, proto, child)
         };
 
-        if !was_owned {
-            return;
-        }
-
-        // Attempt authenticated HTTP graceful shutdown first using prototype/data/instance.json.
-        if let Some(proto_dir) = prototype_dir {
-            let instance_path = proto_dir.join("data").join("instance.json");
-            if let Some(token) = read_instance_token(&instance_path) {
+        // The current instance file may belong to a replacement started independently.
+        if let (Some(instance), Some(proto_dir)) = (owned_instance, prototype_dir) {
+            if read_instance(&proto_dir).as_ref() == Some(&instance) {
                 if let Some(client) = build_loopback_client(Duration::from_secs(2)) {
-                    let shutdown_url = format!("{base_url}/api/shutdown");
-                    let _ = client
-                        .post(&shutdown_url)
-                        .json(&json!({ "token": token }))
-                        .send();
+                    if authenticate_instance(&client, &base_url, &instance) {
+                        let shutdown_url = format!("{base_url}/api/shutdown");
+                        let _ = client
+                            .post(&shutdown_url)
+                            .json(&json!({ "token": instance.token }))
+                            .send();
+                    }
                 }
             }
         }
@@ -437,7 +450,7 @@ fn snapshot_from_guard(guard: &BackendInner) -> BackendStatus {
     BackendStatus {
         state: guard.state.clone(),
         url: guard.url.clone(),
-        owned: guard.owned,
+        owned: guard.owned_instance.is_some(),
         pid: guard.pid,
         log_path: guard.log_path.clone(),
         detail: guard.detail.clone(),
@@ -453,15 +466,96 @@ fn build_loopback_client(timeout: Duration) -> Option<Client> {
         .ok()
 }
 
-fn read_instance_token(path: &Path) -> Option<String> {
-    let raw = fs::read_to_string(path).ok()?;
+fn read_instance(prototype_dir: &Path) -> Option<HealthProbe> {
+    let raw = fs::read_to_string(prototype_dir.join("data").join("instance.json")).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
-    let token = parsed.get("token").and_then(Value::as_str)?;
-    if token.is_empty() {
-        None
-    } else {
-        Some(token.to_string())
+    if parsed.get("port").and_then(Value::as_u64) != Some(BACKEND_PORT.into()) {
+        return None;
     }
+    let pid = u32::try_from(parsed.get("pid")?.as_u64()?).ok()?;
+    let token = parsed.get("token")?.as_str()?;
+    (pid != 0 && !token.is_empty()).then(|| HealthProbe { pid, token: token.to_owned() })
+}
+
+fn authenticate_instance(client: &Client, base_url: &str, instance: &HealthProbe) -> bool {
+    let Ok(response) = client
+        .get(format!("{base_url}/api/health/diagnostics"))
+        .header("X-MOSS-Instance-Token", &instance.token)
+        .send()
+    else {
+        return false;
+    };
+    if response.status() != reqwest::StatusCode::OK {
+        return false;
+    }
+    let Ok(payload) = response.json::<Value>() else {
+        return false;
+    };
+    payload.get("app").and_then(Value::as_str) == Some(EXPECTED_HEALTH_APP)
+        && payload.get("status").and_then(Value::as_str) == Some("ok")
+        && payload.get("ok").and_then(Value::as_bool) == Some(true)
+        && payload.get("pid").and_then(Value::as_u64) == Some(instance.pid.into())
+}
+
+fn owns_live_instance(launcher: &mut Child, pid: u32) -> bool {
+    let launcher_pid = launcher.id();
+    matches!(launcher.try_wait(), Ok(None))
+        && (pid == launcher_pid || process_parent(pid) == Some(launcher_pid))
+        && matches!(launcher.try_wait(), Ok(None))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn process_parent(_: u32) -> Option<u32> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn process_parent(pid: u32) -> Option<u32> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+
+    // Match the Windows Tool Help ABI so the check also works for the venv launcher process.
+    #[repr(C)]
+    struct ProcessEntry {
+        size: u32,
+        _usage: u32,
+        pid: u32,
+        _heap_id: usize,
+        _module_id: u32,
+        _threads: u32,
+        parent_pid: u32,
+        _priority: i32,
+        _flags: u32,
+        _exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> HANDLE;
+        fn Process32FirstW(snapshot: HANDLE, entry: *mut ProcessEntry) -> i32;
+        fn Process32NextW(snapshot: HANDLE, entry: *mut ProcessEntry) -> i32;
+    }
+
+    const TH32CS_SNAPPROCESS: u32 = 2;
+    // The snapshot owns its handle. The zeroed entry contains only integer fields.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot.is_invalid() {
+            return None;
+        }
+        let mut entry: ProcessEntry = std::mem::zeroed();
+        entry.size = std::mem::size_of::<ProcessEntry>() as u32;
+        let mut available = Process32FirstW(snapshot, &mut entry);
+        while available != 0 && entry.pid != pid {
+            available = Process32NextW(snapshot, &mut entry);
+        }
+        let _ = CloseHandle(snapshot);
+        (available != 0).then_some(entry.parent_pid)
+    }
+}
+
+fn terminate_launcher(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn open_log_handles(log_path: &Path) -> Result<(fs::File, fs::File), String> {

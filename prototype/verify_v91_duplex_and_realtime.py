@@ -476,6 +476,11 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
         def _rt_profiles():
             return rt_cfg["profiles_fn"]()
 
+        def _auth_check(_request):
+            role = role_box["role"]
+            return role_box.get("session_current", True), {"code": "MOSS" if role == "CS" else "U002", "role": role}
+
+        app["moss_auth_check"] = _auth_check
         app["moss_realtime_profiles_fn"] = _rt_profiles
         app["moss_realtime_ws_factory"] = mock_upstream_factory
         app["moss_realtime_tool_executor"] = fake_tool_exec
@@ -602,6 +607,33 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
                             f"CS must still block non-whitelisted write tool: {cs_msgs}",
                         )
                         await ws_cs.send_json({"op": "close"})
+
+                    # Existing LIVE sessions must stop as soon as the shared auth check revokes them.
+                    tool_invocations.clear()
+                    async with client.ws_connect("/ws/realtime-duplex") as revoked:
+                        _check((await revoked.receive_json(timeout=5))["type"] == "ready", "Missing CS session")
+                        role_box["session_current"] = False
+                        idle_close = await revoked.receive(timeout=4)
+                        _check(idle_close.type is aiohttp.WSMsgType.CLOSE and idle_close.data == 1008,
+                               f"Idle revoked session remained open: {idle_close}")
+                        _check(not tool_invocations, "Revoked idle session executed a tool")
+                    role_box["session_current"] = True
+
+                    async with client.ws_connect("/ws/realtime-duplex") as revoked:
+                        _check((await revoked.receive_json(timeout=5))["type"] == "ready", "Missing CS session")
+                        upstream = upstream_box["last"]
+                        upstream.push_event({"type": "response.created", "response": {"id": "pending"}})
+                        _check((await revoked.receive_json(timeout=5))["type"] == "response_started", "Missing pending reply")
+                        role_box["session_current"] = False
+                        upstream.push_event({
+                            "type": "response.function_call_arguments.done", "response_id": "pending",
+                            "call_id": "pending-read", "name": "query_calendar", "arguments": "{}",
+                        })
+                        closed = await revoked.receive(timeout=4)
+                        _check(closed.type is aiohttp.WSMsgType.CLOSE and closed.data == 1008,
+                               f"Revoked connection accepted pending events: {closed}")
+                        _check(not tool_invocations, "Revoked CS session executed a pending tool")
+                    role_box["session_current"] = True
 
                     # 6. Unconfigured Aliyun credentials -> graceful error + fallback_local=True, zero crash
                     unconf_app = web.Application(middlewares=[auth_mw])

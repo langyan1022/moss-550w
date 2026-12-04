@@ -378,6 +378,15 @@ def remaining_text(seconds):
     return "".join(units)
 
 
+def timer_creation_intent(args: dict) -> dict | None:
+    """Normalize model arguments to the values a newly created timer stores."""
+    minutes = args.get("minutes")
+    label = str(args.get("label") or "").strip()
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not 0.5 <= minutes <= 1440 or not label:
+        return None
+    return {"action": "create", "label": label[:80], "seconds": round(minutes * 60)}
+
+
 class TimerStore:
     def __init__(self, db):
         self.db = db

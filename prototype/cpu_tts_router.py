@@ -148,10 +148,10 @@ def select_speech_engine(
     cpu_model_type: str | None = None, background: bool = False, cloud_available: bool = False,
     prefer_short_backend: bool = True, allow_omnivoice_cpu: bool = False,
 ) -> dict:
-    """Apply routing policy. Streaming must consume zero VRAM on this host."""
+    """Apply routing policy without sending guarded requests to a GPU engine."""
     mode = mode.strip().lower()
     short = not background and len(text.strip()) <= short_char_limit
-    cpu_eligible = cpu_tts_available and (not short or cpu_model_type != "zipvoice" or mode != "auto")
+    cpu_eligible = cpu_tts_available and (not short or cpu_model_type != "zipvoice" or mode == "cpu_onnx")
     explicit_guard = (
         mode == "omnivoice" and local_gpu_llm_active
         and free_vram_mib is not None and free_vram_mib < OMNIVOICE_MIN_VRAM_MIB
@@ -163,8 +163,6 @@ def select_speech_engine(
             reason = "insufficient_vram_for_explicit_omnivoice"
         if cpu_eligible:
             return _decision("cpu_onnx", reason, guard=True)
-        if streaming_available:
-            return _decision("streaming", reason, guard=True)
         if mode == "auto" and short and cloud_available:
             return _decision("cloud_tts", reason, guard=True)
         if allow_omnivoice_cpu and omnivoice_available:
@@ -198,6 +196,7 @@ def vram_routing_snapshot(*, local_gpu_llm_active=False, free_vram_mib=None, sea
     if status is not None:
         discovery["configured"] = status
     cpu_policy = {"cpu_tts_available": status["ok"] if status is not None else discovery["available"],
+                  "allow_omnivoice_cpu": True,
                   "cpu_model_type": (status or {}).get("model_type", (discovery["primary"] or {}).get("backend"))}
     return {
         "cpu_onnx": discovery,

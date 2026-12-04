@@ -1,5 +1,7 @@
 const MOSS_CACHE_PREFIX = 'moss-fui-';
-const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.2-shell-v1`;
+const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.2-shell-v2`;
+const PUSH_SESSION_CACHE = 'moss-push-session-v1';
+const PUSH_OWNER_KEY = '/moss-push-owner';
 const PRECACHE_URLS = [
   '/mobile',
   '/vendor/fui.css',
@@ -51,9 +53,18 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
+    event.respondWith(fetch(req).then(async (response) => {
+      if (response.ok && !response.redirected) {
+        await caches.open(PUSH_SESSION_CACHE).then(clearPushOwner).catch(() => {});
+      }
+      return response;
+    }));
+    return;
+  }
+  if (req.method !== 'GET') return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/media/') || url.pathname.startsWith('/drafts/')) return;
   if (url.pathname === '/sw.js' || url.pathname === '/manifest.webmanifest') return;
 
@@ -94,23 +105,57 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-self.addEventListener('push', (event) => {
-  let payload = { title: 'MOSS 550W', body: '有一条新的状态提醒', url: '/mobile', kind: 'pulse' };
-  if (event.data) {
-    try {
-      payload = { ...payload, ...event.data.json() };
-    } catch {
-      payload.body = event.data.text() || payload.body;
-    }
+async function readPushOwner(state) {
+  return (await state.match(PUSH_OWNER_KEY))?.text();
+}
+
+async function clearPushOwner(state) {
+  await state.delete(PUSH_OWNER_KEY);
+  for (const notification of await self.registration.getNotifications()) notification.close();
+}
+
+async function fetchPushIdentity() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const response = await fetch('/api/auth/status', {
+      cache: 'no-store', credentials: 'same-origin', redirect: 'manual', signal: controller.signal,
+    });
+    return response.ok ? (await response.json().catch(() => ({}))) ?? {} : {};
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+self.addEventListener('push', (event) => {
   event.waitUntil((async () => {
-    const state = await caches.open('moss-push-session-v1');
-    const owner = await (await state.match('/moss-push-owner'))?.text();
-    if (owner && payload.owner_code !== owner) return;
-    await self.registration.showNotification(payload.title || 'MOSS 550W', {
-      body: payload.body || '',
+    let payload;
+    try { payload = event.data?.json(); } catch { return; }
+    const owner = payload?.owner_code;
+    if (typeof owner !== 'string' || !owner.trim()) return;
+    const state = await caches.open(PUSH_SESSION_CACHE);
+    if (await readPushOwner(state) !== owner) return;
+    const identity = await fetchPushIdentity();
+    if (await readPushOwner(state) !== owner) return;
+    const icons = {
       icon: '/vendor/logos/550w.svg',
       badge: '/vendor/logos/550w.svg',
+    };
+    if (identity === null) {
+      await self.registration.showNotification('MOSS 550W', {
+        ...icons, body: '有一条新的状态提醒', tag: 'moss-offline-push',
+      });
+      return;
+    }
+    if (identity.authorized !== true || identity.code !== owner) {
+      await clearPushOwner(state);
+      return;
+    }
+    await self.registration.showNotification(payload.title || 'MOSS 550W', {
+      ...icons,
+      body: payload.body || '',
       tag: payload.dedup_key || (payload.alert_id ? `moss-alert-${payload.alert_id}` : `moss-${payload.kind || 'pulse'}`),
       renotify: true,
       actions: [
@@ -120,7 +165,7 @@ self.addEventListener('push', (event) => {
       data: {
         url: payload.url || '/mobile',
         alert_id: payload.alert_id || null,
-        owner_code: payload.owner_code || 'MOSS',
+        owner_code: owner,
         action_token: payload.action_token || '',
       },
     });
