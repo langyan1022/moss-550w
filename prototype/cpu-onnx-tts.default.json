@@ -1,0 +1,7 @@
+{
+  "model_type": "zipvoice",
+  "model_dir": "../../tts/voice-trials/zipvoice-model/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia",
+  "reference_audio": "data/models/zipvoice-onnx/moss-film-reference.wav",
+  "reference_text": "恭喜您，明天可以离港回家了。",
+  "num_threads": 4
+}

@@ -43,7 +43,8 @@ def install_brain_v11_routes(app, moss, *, read_dict, device_status):
 
     @owner_only
     async def voice_vram_routing(request, owner):
-        snapshot = await asyncio.to_thread(vram_routing_snapshot)
+        backends = getattr(getattr(moss, "speech", None), "backends", None)
+        snapshot = await asyncio.to_thread(vram_routing_snapshot, data_dir=getattr(backends, "data_dir", None))
         if request.query.get("probe") == "1":
             snapshot["cpu_onnx_probe"] = await asyncio.to_thread(benchmark_cpu_onnx_tts)
         return respond({"ok": True, **snapshot})

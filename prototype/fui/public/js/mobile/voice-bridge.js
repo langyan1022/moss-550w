@@ -36,6 +36,7 @@ const VOICE_BACKEND_TAGS = {
   auto: 'VOX:AUTO',
   omnivoice: 'VOX:OMNI',
   streaming_local: 'VOX:STRM',
+  cpu_onnx: 'VOX:CPU',
   cloud_tts: 'VOX:CLD',
 };
 

@@ -22,6 +22,8 @@ dependencies = [
     "pywebpush==2.5.0",
     "py-vapid==1.9.6",
     "onnxruntime==1.32.0",
+    "sherpa-onnx==1.13.6",
+    "sherpa-onnx-core==1.13.6",
     "tokenizers==0.23.3",
     "pypdf>=7.2.0",
     "pyyaml>=6.0,<7",

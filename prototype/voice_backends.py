@@ -7,6 +7,7 @@ Manages:
     long text / narration / recitation / media -> omnivoice with strict GPU mutex),
   - ``streaming_local`` (pluggable local/LAN/HTTPS streaming HTTP TTS slot such as CosyVoice / Qwen3-TTS),
   - ``cloud_tts`` (optional Token Plan ``qwen-audio-3.0-tts-plus`` cloud TTS).
+  - ``cpu_onnx`` (offline Sherpa-ONNX speech with no GPU allocation).
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from cognitive_utils import redact_secrets
+from cpu_onnx_tts_engine import CpuOnnxTtsEngine, CpuOnnxTtsError
+from cpu_tts_router import AUTO_SHORT_REPLY_MAX_CHARS, ESTIMATED_TTFA_MS, cpu_onnx_status, read_cpu_onnx_config, select_speech_engine
 import model_catalog
 from voice.pronunciation import PINYIN, apply_pronunciations, inspect_pronunciations
 from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
@@ -38,15 +41,13 @@ from voice_probe_utils import (
 DEFAULT_BACKEND_ID = "omnivoice"
 DEFAULT_CLOUD_TTS_MODEL = "qwen-audio-3.0-tts-plus"
 DEFAULT_REALTIME_LIVE_MODEL = "qwen-audio-3.0-realtime-plus"
-AUTO_SHORT_REPLY_MAX_CHARS = 90
 DNS_VALIDATE_TIMEOUT_SECONDS = 3.0
 
-VALID_BACKEND_IDS: tuple[str, ...] = ("omnivoice", "auto", "streaming_local", "cloud_tts")
-VALID_PROBE_BACKEND_IDS: tuple[str, ...] = ("omnivoice", "auto", "streaming_local", "cloud_tts", "realtime_live", "smart_turn")
+VALID_BACKEND_IDS: tuple[str, ...] = ("omnivoice", "auto", "streaming_local", "cloud_tts", "cpu_onnx")
+VALID_PROBE_BACKEND_IDS: tuple[str, ...] = (*VALID_BACKEND_IDS, "realtime_live", "smart_turn")
+NON_OMNIVOICE_BACKENDS = frozenset({"streaming_local", "cloud_tts", "cpu_onnx"})
 LOCAL_GPU_BACKENDS: frozenset[str] = frozenset({"omnivoice", "streaming_local"})
-AUTO_HIGH_FIDELITY_CATEGORIES: frozenset[str] = frozenset(
-    {"reading", "recite", "narration", "media", "verse", "verse-warm"}
-)
+AUTO_READING_CATEGORIES = frozenset({"reading", "recite", "narration", "verse", "verse-warm"})
 
 _PINYIN_SEQ_RE = re.compile(rf"(?<![A-Za-z0-9_])(?:{PINYIN})+(?![A-Za-z0-9_])")
 _PINYIN_ONE_RE = re.compile(PINYIN)
@@ -139,11 +140,13 @@ class SpeechBackendRegistry:
         *,
         profiles_fn: Callable[[], dict] | None = None,
         url_resolver: Callable[[str], list[str]] | None = None,
+        routing_inputs: Callable[[], dict] | None = None,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.config_path = self.data_dir / "voice-backend.json"
         self._profiles_fn = profiles_fn
         self._url_resolver = url_resolver
+        self._routing_inputs = routing_inputs
         self._lock = asyncio.Lock()
         self._active: str = DEFAULT_BACKEND_ID
         self._streaming_url: str = ""
@@ -151,6 +154,8 @@ class SpeechBackendRegistry:
         self._release_callbacks: dict[str, Callable[[], Any]] = {}
         self._status_callbacks: dict[str, Callable[[], Any]] = {}
         self._cache_clear_callbacks: list[Callable[[], Any]] = []
+        self._cpu_engine: CpuOnnxTtsEngine | None = None
+        self._cpu_config = None
         self._load_persisted()
 
     @property
@@ -207,11 +212,11 @@ class SpeechBackendRegistry:
             else:
                 self._active = raw_active
 
-    def _persist(self) -> None:
+    def _persist(self, active: str, streaming_url: str) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         payload = {
-            "active": self._active,
-            "streaming_url": self._streaming_url,
+            "active": active,
+            "streaming_url": streaming_url,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         with tempfile.NamedTemporaryFile(
@@ -258,20 +263,43 @@ class SpeechBackendRegistry:
             else:
                 self._resident_gpu_backend = None
 
-    def resolve_backend_for(self, text: str, category: str = "reply") -> str:
-        """Resolve concrete backend id for a render request (supports smart 'auto' routing)."""
+    def _cpu_onnx_status(self) -> dict:
+        return cpu_onnx_status(self.data_dir)
+
+    def permits_zipvoice(self, text: str, category: str) -> bool:
+        return (self._active == "cpu_onnx" or category in AUTO_READING_CATEGORIES
+                or len(text.strip()) > AUTO_SHORT_REPLY_MAX_CHARS)
+
+    def resolve_backend_for(self, text: str, category: str = "reply", *, excluded=()) -> str:
+        """Resolve a render request using the same policy as the routing diagnostics."""
         if self._active != "auto":
             return self._active
-        clean = str(text or "").strip()
-        cat = str(category or "reply").strip().lower()
-        if (
-            self._streaming_url
-            and cat == "reply"
-            and cat not in AUTO_HIGH_FIDELITY_CATEGORIES
-            and 0 < len(clean) <= AUTO_SHORT_REPLY_MAX_CHARS
-        ):
-            return "streaming_local"
-        return "omnivoice"
+        signals = self._routing_inputs() if self._routing_inputs else {}
+        return self._resolve_auto(text, category, self._streaming_url, self._profiles_fn, excluded, signals)
+
+    def _resolve_auto(self, text, category, streaming_url, profiles_fn, excluded=(), signals=None) -> str:
+        cpu = self._cpu_onnx_status()
+        cloud_opt_in = os.environ.get("MOSS_AUTO_CLOUD_TTS") == "1"
+        decision = select_speech_engine(
+            text=text, short_char_limit=AUTO_SHORT_REPLY_MAX_CHARS, background=category in AUTO_READING_CATEGORIES,
+            cpu_tts_available=cpu["ok"] and "cpu_onnx" not in excluded, cpu_model_type=cpu.get("model_type"),
+            streaming_available=bool(streaming_url) and "streaming_local" not in excluded,
+            cloud_available=cloud_opt_in and "cloud_tts" not in excluded and _cloud_aliyun_ready(profiles_fn)[0],
+            omnivoice_available=not {"omnivoice", "omnivoice_cpu"}.intersection(excluded),
+            prefer_short_backend=category == "reply", allow_omnivoice_cpu=True,
+            **(signals or {}),
+        )["engine"]
+        return "streaming_local" if decision == "streaming" else decision
+
+    async def synthesize_cpu_onnx(self, text: str, *, category: str, speed: float, permit_zipvoice: bool = True) -> bytes:
+        config = read_cpu_onnx_config(self.data_dir)
+        if config.model_type == "zipvoice" and not permit_zipvoice:
+            raise CpuOnnxTtsError("cpu_onnx_route_changed", "自动短答的 CPU 模型配置已切换。")
+        if self._cpu_engine is None or self._cpu_config != config:
+            self._cpu_engine = CpuOnnxTtsEngine(config)
+            self._cpu_config = config
+        spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
+        return await asyncio.to_thread(self._cpu_engine.synthesize, spoken, speed=speed)
 
     async def switch_backend(
         self,
@@ -324,10 +352,9 @@ class SpeechBackendRegistry:
                 for bid in to_release:
                     await self._release_backend(bid)
 
-                self._active = new_active
-                self._streaming_url = new_url
+                self._persist(new_active, new_url)
+                self._active, self._streaming_url = new_active, new_url
                 await self._clear_caches()
-                await asyncio.to_thread(self._persist)
 
             return self.snapshot()
 
@@ -340,6 +367,7 @@ class SpeechBackendRegistry:
         """Return public non-secret backend registry status for GET/POST /api/voice/backends."""
         cloud_ok, cloud_url, _ = _cloud_aliyun_ready(self._profiles_fn)
         stream_configured = bool(self._streaming_url)
+        cpu = self._cpu_onnx_status()
         backends = [
             {
                 "id": "omnivoice",
@@ -372,6 +400,16 @@ class SpeechBackendRegistry:
                 "streaming": True,
                 "available": cloud_ok,
                 "configured": cloud_ok,
+            },
+            {
+                "id": "cpu_onnx",
+                "label": "离线 CPU ONNX TTS",
+                "mode": "local_cpu",
+                "streaming": False,
+                "available": cpu["ok"],
+                "configured": bool(cpu.get("model_type")),
+                "model_type": cpu.get("model_type"),
+                "estimated_ttfa_ms": ESTIMATED_TTFA_MS.get(cpu.get("model_type")),
             },
         ]
         rt = dict(realtime_info) if isinstance(realtime_info, dict) else {
@@ -424,7 +462,7 @@ class SpeechBackendRegistry:
 
         if bid == "auto":
             cand_url = self._streaming_url if streaming_url is None else streaming_url
-            effective = "streaming_local" if str(cand_url or "").strip() else "omnivoice"
+            effective = self._resolve_auto(".", "reply", str(cand_url or "").strip(), profiles_fn or self._profiles_fn)
             sub = await self.probe_backend(
                 effective,
                 streaming_url=cand_url if effective == "streaming_local" else None,
@@ -438,6 +476,15 @@ class SpeechBackendRegistry:
                 "resolved_backend": effective,
                 "detail": f"auto -> {effective}: {sub['detail']}",
                 "latency_ms": max(int(sub.get("latency_ms") or 0), int(round((perf_counter() - t0) * 1000))),
+            }
+
+        if bid == "cpu_onnx":
+            cpu = self._cpu_onnx_status()
+            return {
+                **cpu, "backend": bid, "resident_gpu_backend": self._resident_gpu_backend,
+                "detail": cpu.get("detail") or cpu.get("error") or "离线 CPU ONNX 模型已就绪。",
+                "latency_ms": int(round((perf_counter() - t0) * 1000)),
+                "estimated_ttfa_ms": ESTIMATED_TTFA_MS.get(cpu.get("model_type")),
             }
 
         if bid == "omnivoice":

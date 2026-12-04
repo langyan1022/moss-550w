@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from dataclasses import replace
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
+import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
+import soundfile as sf
 from aiohttp import DummyCookieJar
 from aiohttp.test_utils import TestClient, TestServer
 
 from cognitive_utils import redact_secrets
+from cpu_onnx_tts_engine import CpuOnnxTtsConfig, CpuOnnxTtsEngine, CpuOnnxTtsError, cpu_onnx_readiness, resolve_model_assets
 from cpu_tts_router import discover_cpu_onnx_tts, select_speech_engine, vram_routing_snapshot
 from gate_static_audit import LEAF_NO_BRAIN_MODULES, ROOT
 
@@ -28,20 +35,22 @@ MODELS = {
 
 
 def verify_leaf_boundary() -> None:
-    module = "cpu_tts_router.py"
-    assert module in LEAF_NO_BRAIN_MODULES
-    source = ast.parse((ROOT / module).read_text(encoding="utf-8"))
-    for node in ast.walk(source):
-        if isinstance(node, ast.Import):
-            assert all(alias.name.partition(".")[0] != "brain" for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            assert (node.module or "").partition(".")[0] != "brain"
+    for module in ("cpu_tts_router.py", "cpu_onnx_tts_engine.py"):
+        assert module in LEAF_NO_BRAIN_MODULES
+        content = (ROOT / module).read_text(encoding="utf-8")
+        if module == "cpu_onnx_tts_engine.py":
+            assert len(content.splitlines()) <= 260
+        for node in ast.walk(ast.parse(content)):
+            if isinstance(node, ast.Import):
+                assert all(alias.name.partition(".")[0] not in {"brain", "core", "serve"} for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                assert (node.module or "").partition(".")[0] not in {"brain", "core", "serve"}
 
     gate = ast.parse((ROOT / "release_gate.py").read_text(encoding="utf-8"))
     stage, = (node for node in gate.body if isinstance(node, ast.FunctionDef) and node.name == "run_stage_unit")
     suite = Path(__file__).stem.removeprefix("verify_")
     assert any(isinstance(node, ast.Constant) and node.value in (suite, Path(__file__).name) for node in ast.walk(stage))
-    print("  [OK] CPU router leaf and Stage 2 wiring")
+    print("  [OK] CPU router and synthesis leaves, line budget and Stage 2 wiring")
 
 
 def verify_discovery(root: Path) -> Path:
@@ -54,6 +63,8 @@ def verify_discovery(root: Path) -> Path:
         model_paths.append(directory)
         for name in files:
             (directory / name).write_bytes(b"fixture")
+
+    (model_root / "vocos_24khz.onnx").write_bytes(b"fixture")
 
     missing = root / "missing"
     absent = discover_cpu_onnx_tts([missing])
@@ -75,10 +86,99 @@ def verify_discovery(root: Path) -> Path:
 
     snapshot = vram_routing_snapshot(local_gpu_llm_active=True, search_roots=model_paths)
     assert snapshot["cpu_onnx"]["available"], snapshot
-    for sample in ("short", "long"):
-        assert snapshot[sample]["engine"] == "cpu_onnx" and snapshot[sample]["vram_mib"] == 0, snapshot
+    assert snapshot["short"]["engine"] == "streaming" and snapshot["short"]["vram_mib"] == 0, snapshot
+    assert snapshot["long"]["engine"] == "cpu_onnx" and snapshot["long"]["vram_mib"] == 0, snapshot
     print("  [OK] ZipVoice, Nano, and Kokoro discovery, missing paths, redaction, and routing snapshot")
     return model_paths[0]
+
+
+def verify_cpu_synthesis(root: Path, zipvoice: Path) -> None:
+    directory = root / "cpu-synthesis"
+    directory.mkdir()
+    clip = directory / "reference.wav"
+    sf.write(clip, np.full(24000, 0.15, dtype=np.float32), 8000, subtype="PCM_16")
+    short_clip = directory / "short.wav"
+    sf.write(short_clip, np.full(7999, 0.15, dtype=np.float32), 8000, subtype="PCM_16")
+    transcript = "Please record the sample label."
+    zip_config = CpuOnnxTtsConfig("zipvoice", zipvoice, clip, transcript, num_threads=2)
+    vits = directory / "vits"
+    matcha = directory / "matcha"
+    for model_dir, filenames in ((vits, ("model.onnx", "tokens.txt", "lexicon.txt", "number.fst")),
+                                 (matcha, ("model-steps-3.onnx", "hifigan_v2.onnx", "tokens.txt"))):
+        model_dir.mkdir()
+        for filename in filenames:
+            (model_dir / filename).write_bytes(b"fixture")
+    configs = (
+        (zip_config, {"tokens", "encoder", "decoder", "vocoder", "lexicon"}, 24000),
+        (CpuOnnxTtsConfig("vits", vits, speaker_id=2, rule_fsts="number.fst"), {"model", "tokens", "lexicon"}, 22050),
+        (CpuOnnxTtsConfig("matcha", matcha), {"acoustic_model", "vocoder", "tokens"}, 24000),
+    )
+
+    missing = replace(zip_config, reference_text=" ")
+    assert cpu_onnx_readiness(missing)["code"] == "missing_reference_text"
+    assert cpu_onnx_readiness(replace(zip_config, reference_audio=None))["code"] == "missing_reference_audio"
+    assert cpu_onnx_readiness(replace(zip_config, reference_audio=short_clip))["code"] == "invalid_reference_duration"
+    assert cpu_onnx_readiness(replace(zip_config, model_dir=directory / "missing"))["code"] == "missing_model_assets"
+    with patch("cpu_onnx_tts_engine.find_spec", return_value=None):
+        assert cpu_onnx_readiness(zip_config)["code"] == "sherpa_onnx_unavailable"
+    try:
+        CpuOnnxTtsEngine(missing).synthesize("The printer is ready.")
+    except CpuOnnxTtsError as exc:
+        assert exc.as_dict()["code"] == "missing_reference_text"
+    else:
+        raise AssertionError("Missing reference text must block synthesis before loading Sherpa")
+
+    for config, required, sample_rate in configs:
+        variant, paths = resolve_model_assets(config.model_dir)
+        assert variant == config.model_type and set(paths) == required, paths
+        if variant == "zipvoice":
+            assert paths["vocoder"] == zipvoice.parent.resolve() / "vocos_24khz.onnx"
+        loaded, calls = [], []
+
+        def fake_tts(native):
+            loaded.append(native)
+
+            def generate(text, generation):
+                calls.append((text, generation))
+                return SimpleNamespace(samples=[0.1, -0.2, 0.15], sample_rate=sample_rate)
+
+            return SimpleNamespace(generate=generate)
+
+        def kwargs_object(**kwargs):
+            return SimpleNamespace(**kwargs)
+
+        def native_config(**kwargs):
+            return SimpleNamespace(validate=lambda: True, **kwargs)
+
+        fake_sherpa = SimpleNamespace(
+            OfflineTtsZipvoiceModelConfig=kwargs_object, OfflineTtsVitsModelConfig=kwargs_object,
+            OfflineTtsMatchaModelConfig=kwargs_object, OfflineTtsModelConfig=kwargs_object,
+            OfflineTtsConfig=native_config, OfflineTts=fake_tts, GenerationConfig=SimpleNamespace,
+        )
+        with patch("cpu_onnx_tts_engine.find_spec", return_value=object()):
+            assert cpu_onnx_readiness(config) == {"ok": True, "model_type": variant, "vram_mib": 0}
+        with patch.dict(sys.modules, {"sherpa_onnx": fake_sherpa}):
+            engine = CpuOnnxTtsEngine(config)
+            result = engine.synthesize("The instrument is ready.", speed=1.15)
+            engine.synthesize("Record the following number.")
+        assert len(loaded) == 1 and len(calls) == 2
+        native = loaded[0]
+        assert native.model.provider == "cpu" and native.model.num_threads == config.num_threads
+        assert set(vars(getattr(native.model, variant))) == required
+        assert calls[0][0] == "The instrument is ready."
+        gen = calls[0][1]
+        assert gen.sid == config.speaker_id and gen.speed == 1.15
+        info = sf.info(BytesIO(result))
+        assert (info.samplerate, info.subtype, info.channels, info.frames) == (sample_rate, "PCM_16", 1, 3), info
+        if variant == "zipvoice":
+            assert len(gen.reference_audio) == 24000 and gen.reference_sample_rate == 8000
+            assert gen.reference_text == transcript and gen.num_steps == 4
+            assert gen.extra == {"min_char_in_sentence": "30"}
+        else:
+            assert not hasattr(gen, "reference_audio")
+        if variant == "vits":
+            assert native.rule_fsts == str(vits.resolve() / "number.fst")
+    print("  [OK] CPU-only ZipVoice/VITS/Matcha config, reference guards, reusable model and PCM-16 output")
 
 
 def verify_routing() -> None:
@@ -99,6 +199,13 @@ def verify_routing() -> None:
         ("explicit CPU TTS", {"mode": "cpu_onnx"}, "cpu_onnx", False),
         ("OmniVoice missing", {"omnivoice_available": False}, "streaming", False),
         ("CPU is the only engine", {"omnivoice_available": False, "streaming_available": False}, "cpu_onnx", False),
+        ("ZipVoice short auto", {"text": "好", "cpu_model_type": "zipvoice"}, "streaming", False),
+        ("ZipVoice short auto guard", {"text": "好", "cpu_model_type": "zipvoice", "local_gpu_llm_active": True},
+         "streaming", True),
+        ("ZipVoice long fallback", {"cpu_model_type": "zipvoice", "omnivoice_available": False,
+                                   "streaming_available": False}, "cpu_onnx", False),
+        ("ZipVoice explicit short", {"text": "好", "cpu_model_type": "zipvoice", "mode": "cpu_onnx"},
+         "cpu_onnx", False),
     )
     for label, overrides, engine, guarded in scenarios:
         result = select_speech_engine(**{"text": long, "cpu_tts_available": True, **overrides})
@@ -143,7 +250,7 @@ async def verify_http(root: Path, model_dir: Path) -> None:
             allowed = await request(owner, 200)
             assert allowed["ok"] and allowed["cpu_onnx"]["available"], allowed
             assert allowed["cpu_onnx"]["primary"]["model_dir"] == redact_secrets(str(model_dir.resolve())), allowed
-            assert allowed["short"]["engine"] == "cpu_onnx", allowed
+            assert allowed["short"]["engine"] == "streaming", allowed
     finally:
         await moss.close()
     print("  [OK] Real HTTP returns CS owner 200, C guest 403, and non-owner CS 403")
@@ -174,6 +281,7 @@ def main() -> None:
     with TemporaryDirectory(prefix="moss-v114-") as work:
         root = Path(work)
         model_dir = verify_discovery(root)
+        verify_cpu_synthesis(root, model_dir)
         with patch.dict(os.environ, {
             "MOSS_CONFIG_DIR": str(root / "config"), "MOSS_DATA_DIR": str(root / "runtime"),
             "MOSS_CPU_TTS_DIR": str(model_dir), "MOSS_SAG_NEURAL_EMBED": "0", "MOSS_SAG_RERANKER_DIR": "",

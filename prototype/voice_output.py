@@ -9,12 +9,14 @@ import threading
 from time import perf_counter
 from uuid import uuid4
 
+import aiohttp
+
 from device_status import GIB, memory_sample
 from emotion_tags import resolve_voice_prosody
 from voice import pronunciation as _pronunciation
 from voice.pronunciation import apply_pronunciations, inspect_pronunciations
 from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
-from voice_backends import SpeechBackendRegistry
+from voice_backends import NON_OMNIVOICE_BACKENDS, SpeechBackendRegistry
 from voice_cache_utils import (
     ANNOUNCEMENT_CACHE_LIMIT,
     RECORDED_LINES,
@@ -56,7 +58,7 @@ class SpeechInputError(ValueError):
 
 
 class MossSpeech(OmniVoiceWorkerMixin):
-    def __init__(self, data, *, idle_seconds=150, standby_seconds=0, backend_registry=None):
+    def __init__(self, data, *, idle_seconds=150, standby_seconds=0, backend_registry=None, routing_inputs=None):
         self.root = Path(__file__).resolve().parent / "voice"
         self.studio = Path(os.environ.get("VOICESTUDIO_ROOT", r"E:\VoiceStudio"))
         self.cache = data / "voice-prompts"
@@ -83,7 +85,9 @@ class MossSpeech(OmniVoiceWorkerMixin):
         self._closed_sessions = OrderedDict()
         self._active_cancel_event: asyncio.Event | None = None
         self._bg_tasks: set[asyncio.Task] = set()
-        self.backends = backend_registry if backend_registry is not None else SpeechBackendRegistry(data)
+        self.backends = backend_registry if backend_registry is not None else SpeechBackendRegistry(
+            data, routing_inputs=routing_inputs,
+        )
         self.backends.register_release_callback("omnivoice", self.unload_for_backend_switch)
         self.backends.register_cache_clear_callback(self.invalidate_pronunciation_cache)
         self._last_rendered_backend = "omnivoice"
@@ -110,7 +114,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
         return bool(self._session_warm_ready and self.worker and self.worker.returncode is None and not self.closing)
 
     async def prepare_imports(self):
-        if self.closing or self.lock.locked() or self.backends.active in ("streaming_local", "cloud_tts"):
+        if self.closing or self.lock.locked() or self.backends.active in NON_OMNIVOICE_BACKENDS:
             return
         async with self.lock:
             if self.worker and self.worker.returncode is None:
@@ -137,7 +141,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
             return False
 
     async def prepare_microphone(self, key, *, eligible, prime=True):
-        if self.backends.active in ("streaming_local", "cloud_tts"):
+        if self.backends.active in NON_OMNIVOICE_BACKENDS:
             return False
         if self.session_warm_ready and eligible():
             return True
@@ -230,7 +234,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
         self._session_warm_ready = False
 
     async def prepare_session(self, key, *, eligible, ttl_seconds=SESSION_WARM_SECONDS, prime=True):
-        if self.closing or key in self._closed_sessions or not eligible() or self.backends.active in ("streaming_local", "cloud_tts"):
+        if self.closing or key in self._closed_sessions or not eligible() or self.backends.active in NON_OMNIVOICE_BACKENDS:
             return False
         if (self._session_key == key and self._session_warm_ready
                 and self.worker and self.worker.returncode is None):
@@ -508,24 +512,32 @@ class MossSpeech(OmniVoiceWorkerMixin):
             while len(self.lines) > LINE_CACHE_LIMIT:
                 self.lines.popitem(last=False)
 
-    async def _render_external_segments(self, target_backend, segments, category, prosody, room_amount, disconnected):
+    async def _render_backend_segments(self, target_backend, segments, category, prosody, room_amount,
+                                       disconnected, permit_zipvoice):
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
             raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
         if self.closing or disconnected():
             raise ConnectionAbortedError()
-        await self.backends.ensure_gpu_exclusive(target_backend)
+        if target_backend != "cpu_onnx":
+            await self.backends.ensure_gpu_exclusive(target_backend)
         style = prosody["streaming_style"] or None
         emo_kw = {"emotion": prosody["emotion_id"], "style": style} if prosody["emotion_id"] else {}
         waves = []
         for segment in segments:
             if self.closing or disconnected():
                 raise ConnectionAbortedError()
-            if target_backend == "streaming_local":
+            if target_backend == "cpu_onnx":
+                wav_bytes = await self.backends.synthesize_cpu_onnx(
+                    segment, category=category, speed=prosody["speed"], permit_zipvoice=permit_zipvoice,
+                )
+            elif target_backend == "streaming_local":
                 wav_bytes = await self.backends.synthesize_streaming_local(
                     segment, category=category, speed=prosody["speed"], **emo_kw,
                 )
             else:
                 wav_bytes = await self.backends.synthesize_cloud_tts(segment, category=category, **emo_kw)
+            if self.closing or disconnected():
+                raise ConnectionAbortedError()
             waves.append(wav_bytes)
         self._last_rendered_backend = target_backend
         return waves
@@ -536,29 +548,61 @@ class MossSpeech(OmniVoiceWorkerMixin):
         else:
             self.backends.mark_gpu_resident("omnivoice")
 
+    async def _render_routed_segments(self, texts, segments, category, disconnected,
+                                     cached_only, timings, room_amount, prosody):
+        full_text = "".join(segments)
+        target = self.backends.resolve_backend_for(full_text, category)
+        automatic = self.backends.active == "auto"
+        permit_zipvoice = self.backends.permits_zipvoice(full_text, category)
+        excluded = set()
+        while target != "unavailable":
+            try:
+                if target in NON_OMNIVOICE_BACKENDS:
+                    if cached_only:
+                        if self.closing or disconnected():
+                            raise ConnectionAbortedError()
+                        self._last_rendered_backend = target
+                        return [None], "cached"
+                    waves = await self._render_backend_segments(
+                        target, segments, category, prosody, room_amount, disconnected, permit_zipvoice,
+                    )
+                    return waves, target
+                device = "cpu" if target == "omnivoice_cpu" else "auto"
+                if target == "omnivoice":
+                    await self._ensure_omnivoice_gpu()
+                    if automatic and not cached_only:
+                        alternate = self.backends.resolve_backend_for(full_text, category, excluded=excluded | {target})
+                        if alternate in NON_OMNIVOICE_BACKENDS:
+                            device = "cuda"
+                options = {"synthesis_device": device} if device != "auto" else {}
+                result = await self._render_many(
+                    [self._spoken(text, category) for text in texts], category, disconnected, cached_only, timings,
+                    room_amount=room_amount, emotion=prosody["emotion_id"], **options,
+                )
+                if device == "cpu" and result[1] != "cached" and self.backends.resident_gpu_backend == "omnivoice":
+                    self.backends.mark_gpu_resident(None)
+                self._last_rendered_backend = "omnivoice"
+                return result
+            except ConnectionAbortedError:
+                raise
+            except (RuntimeError, OSError, aiohttp.ClientError):
+                if cached_only or not automatic or self.backends.active != "auto":
+                    raise
+                excluded.add(target)
+                target = self.backends.resolve_backend_for(full_text, category, excluded=excluded)
+                if target == "unavailable" or target in excluded:
+                    raise
+        raise RuntimeError("当前没有可用的语音引擎。")
+
     async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100, emotion: str | None = None):
         started = perf_counter()
         cleaned, _ = self._prepare_spoken_input(text, category)
         prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
-        target_backend = self.backends.resolve_backend_for(cleaned, category)
-        if target_backend in ("streaming_local", "cloud_tts"):
-            if cached_only:
-                if type(room_amount) is not int or not 0 <= room_amount <= 150:
-                    raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
-                if self.closing or disconnected():
-                    raise ConnectionAbortedError()
-                return None
-            waves = await self._render_external_segments(target_backend, (cleaned,), category, prosody, room_amount, disconnected)
-            if timings is not None:
-                timings["tts"] = (perf_counter() - started) * 1000
-            return waves[0]
-
-        await self._ensure_omnivoice_gpu()
-        data, mode = await self._render_many(
-            [self._spoken(text, category)], category, disconnected, cached_only, timings,
-            room_amount=room_amount, emotion=prosody["emotion_id"],
+        if type(room_amount) is not int or not 0 <= room_amount <= 150:
+            raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
+        data, mode = await self._render_routed_segments(
+            (text,), (cleaned,), category, disconnected, cached_only, timings, room_amount, prosody,
         )
-        self._last_rendered_backend = "omnivoice"
         if timings is not None:
             elapsed = (perf_counter() - started) * 1000
             timings["tts"] = elapsed
@@ -574,22 +618,12 @@ class MossSpeech(OmniVoiceWorkerMixin):
                 or sum(map(len, texts)) > 240):
             raise SpeechInputError("需要两个非空文本段，每段最多 160 个字符，合计最多 240 个字符")
         prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
-        target_backend = self.backends.resolve_backend_for("".join(t.strip() for t in texts), category)
-        if target_backend in ("streaming_local", "cloud_tts"):
-            waves = await self._render_external_segments(
-                target_backend, [s.strip() for s in texts], category, prosody, room_amount, disconnected,
-            )
-            return waves, target_backend
-
-        await self._ensure_omnivoice_gpu()
-        result = await self._render_many(
-            [self._spoken(t, category) for t in texts], category, disconnected, False,
-            room_amount=room_amount, emotion=prosody["emotion_id"],
+        return await self._render_routed_segments(
+            texts, [text.strip() for text in texts], category, disconnected, False, None, room_amount, prosody,
         )
-        self._last_rendered_backend = "omnivoice"
-        return result
 
-    async def _render_many(self, texts, category, disconnected, cached_only, timings=None, *, room_amount=100, emotion: str | None = None):
+    async def _render_many(self, texts, category, disconnected, cached_only, timings=None, *, room_amount=100,
+                           emotion: str | None = None, synthesis_device="auto"):
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
             raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
         if self.closing or disconnected():
@@ -643,7 +677,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
                     self._active_cancel_event = cancel_event
                     render_steps = SPEECH_STEPS_FAST if category in _FAST_STEP_CATEGORIES else SPEECH_STEPS
                     req = {"request_id": uuid4().hex, "cancel_file": str(cancel),
-                           "device": "auto", "steps": render_steps, "room": room_amount > 0, "room_amount": room_amount,
+                           "device": synthesis_device, "steps": render_steps, "room": room_amount > 0, "room_amount": room_amount,
                            "speed": prosody["speed"], "warm_voice": prosody["warm_voice"],
                            "flow_smooth": category not in ("verse", "verse-warm"),
                            **({"emotion": emo_id} if emo_id else {})}

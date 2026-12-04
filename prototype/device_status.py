@@ -284,13 +284,16 @@ def panel_cpu_temperature():
 
 def nvidia_readings(output):
     for row in csv.reader(output.splitlines(), skipinitialspace=True):
-        if len(row) != 4:
+        if len(row) not in (4, 5):
             continue
-        index, name, load, heat = (item.strip() for item in row)
+        index, name, load, heat, *memory = (item.strip() for item in row)
         if not index.isdecimal() or not name:
             continue
-        return {"name": name, "percent": bounded_reading(load, 0, 100),
-                "temperature_c": bounded_reading(heat, -20, 125), "source": "NVIDIA"}
+        reading = {"name": name, "percent": bounded_reading(load, 0, 100),
+                   "temperature_c": bounded_reading(heat, -20, 125), "source": "NVIDIA"}
+        if memory:
+            reading["free_vram_mib"] = bounded_reading(memory[0], 0, 1024 * 1024)
+        return reading
     return None
 
 
@@ -301,7 +304,7 @@ def panel_gpu():
     if executable is None:
         return None
     try:
-        output = subprocess.check_output([str(executable), "--query-gpu=index,name,utilization.gpu,temperature.gpu",
+        output = subprocess.check_output([str(executable), "--query-gpu=index,name,utilization.gpu,temperature.gpu,memory.free",
                                           "--format=csv,noheader,nounits"],
                                          encoding="utf-8", errors="replace", stderr=subprocess.DEVNULL,
                                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=1.2)
@@ -324,6 +327,11 @@ class DeviceStatusCache:
         self.hardware = None
         self.hardware_time = 0.0
         self.hardware_job = None
+
+    def recent_free_vram_mib(self):
+        if self.hardware is None or monotonic() - self.hardware_time >= HARDWARE_MAX_AGE:
+            return None
+        return (self.hardware.get("gpu") or {}).get("free_vram_mib")
 
     async def refresh_hardware(self):
         try:

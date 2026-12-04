@@ -30,6 +30,7 @@ import tempfile
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -468,6 +469,76 @@ async def test_probe_backend_all_modes_and_http_rbac() -> None:
 
                         r_cs_bad = await client.post("/api/voice/backends/probe", json={"backend": "nonexistent_engine"})
                         _check(r_cs_bad.status == 400, f"Invalid backend probe expected 400, got {r_cs_bad.status}")
+
+                        config_path = data_dir / "cpu-onnx-tts.json"
+                        config_path.write_text(json.dumps({
+                            "model_type": "zipvoice", "model_dir": "fixture",
+                            "reference_text": "",
+                        }), encoding="utf-8")
+                        model_dir = data_dir / "fixture"
+                        model_dir.mkdir()
+                        for name in ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt", "lexicon.txt", "vocos_24khz.onnx"):
+                            (model_dir / name).touch()
+                        with patch.object(reg, "_persist", side_effect=OSError("fixture write failure")):
+                            failed_switch = await client.post("/api/voice/backends", json={"active": "cpu_onnx"})
+                        assert failed_switch.status == 500 and reg.active == "auto"
+                        assert json.loads(reg.config_path.read_text(encoding="utf-8"))["active"] == "auto"
+                        switched = await client.post("/api/voice/backends", json={"active": "cpu_onnx"})
+                        assert switched.status == 200 and (await switched.json())["active"] == "cpu_onnx"
+                        assert SpeechBackendRegistry(data_dir).active == "cpu_onnx"
+
+                        p_cpu = await client.post("/api/voice/backends/probe", json={"backend": "cpu_onnx"})
+                        result = await p_cpu.json()
+                        assert p_cpu.status == 200 and not result["ok"], result
+                        assert result["code"] == "missing_reference_text" and result["vram_mib"] == 0, result
+                        missing = await client.post("/api/speak", json={"text": "The meter is calibrated."})
+                        result = await missing.json()
+                        assert missing.status == 503 and result["code"] == "missing_reference_text", result
+                        assert not result["ok"] and result.get("error"), result
+
+                        wav = (ROOT / "static" / "music-ack.wav").read_bytes()
+                        with patch.object(reg, "synthesize_cpu_onnx", return_value=wav) as synth:
+                            spoken = await client.post("/api/speak", json={"text": "The meter is calibrated."})
+                            assert spoken.status == 200 and spoken.headers["X-MOSS-Voice"] == "CPU-ONNX"
+                            assert await spoken.read() == wav
+                            batch = await client.post("/api/speak-batch", json={"texts": ["First item.", "Second item."]})
+                            assert batch.status == 200 and batch.headers["X-MOSS-Synthesis"] == "cpu_onnx"
+                            assert batch.headers["X-MOSS-Voice"] == "CPU-ONNX"
+                            await batch.read()
+                            assert synth.await_count == 3 and speech.worker is None
+
+                        await reg.switch_backend(active="auto", streaming_url="", has_streaming_url=True)
+                        with (
+                            patch.object(reg, "_cpu_onnx_status", return_value={"ok": True, "model_type": "zipvoice"}),
+                            patch.object(reg, "synthesize_cpu_onnx", return_value=wav) as synth,
+                            patch.object(speech, "_render_many", side_effect=RuntimeError("fixture engine unavailable")),
+                        ):
+                            short = await client.post("/api/speak", json={"text": "Short response."})
+                            assert short.status == 503 and synth.await_count == 0
+                            await short.read()
+                            reading = await client.post("/api/speak", json={
+                                "text": "The next paragraph describes how the stage microphones are calibrated and records all measured results.",
+                            })
+                            assert reading.status == 200 and reading.headers["X-MOSS-Voice"] == "CPU-ONNX"
+                            assert await reading.read() == wav and synth.await_count == 1
+
+                        with (
+                            patch.object(reg, "_cpu_onnx_status", return_value={"ok": True, "model_type": "zipvoice"}),
+                            patch.object(reg, "_routing_inputs", return_value={
+                                "local_gpu_llm_active": True, "free_vram_mib": 512,
+                            }),
+                            patch.object(reg, "synthesize_cpu_onnx", return_value=wav) as synth,
+                            patch.object(speech, "_render_many", return_value=([wav], "single")) as omni,
+                        ):
+                            short = await client.post("/api/speak", json={"text": "Short response."})
+                            assert short.status == 200 and short.headers["X-MOSS-Voice"] == "OmniVoice"
+                            assert await short.read() == wav and synth.await_count == 0
+                            assert omni.await_args.kwargs["synthesis_device"] == "cpu"
+                            long = await client.post("/api/speak", json={
+                                "text": "The last paragraph summarizes the inspection and describes all equipment measured during the trial.",
+                            })
+                            assert long.status == 200 and long.headers["X-MOSS-Voice"] == "CPU-ONNX"
+                            assert await long.read() == wav and synth.await_count == omni.await_count == 1
             finally:
                 await speech.close()
 

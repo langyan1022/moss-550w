@@ -11,6 +11,7 @@ import aiohttp
 from aiohttp import web
 
 from cognitive_utils import redact_secrets
+from cpu_onnx_tts_engine import CpuOnnxTtsError
 from emotion_tags import list_emotion_catalog, normalize_emotion_id
 from realtime_duplex_bridge import RealtimeDuplexBridge, public_realtime_status
 from voice.pronunciation import entry_key, lexicon_stats, load_entries, save_entries
@@ -21,6 +22,7 @@ from voice_output import SPEECH_RATES, SpeechInputError
 _STREAM_PCM_LIMIT = 960_000
 _STREAM_SESSION_LIMIT = 16
 _STREAM_SESSION_IDLE_SECONDS = 300.0
+_VOICE_HEADER = {"streaming_local": "StreamingLocal", "cloud_tts": "CloudTTS", "cpu_onnx": "CPU-ONNX"}
 
 
 @dataclass
@@ -382,7 +384,7 @@ def install_voice_routes(
             if request.path == "/api/speak-batch":
                 waves, mode = await speech.render_batch(body.get("texts"), disconnected, category=category, **extra)
                 backend_used = getattr(speech, "_last_rendered_backend", "omnivoice")
-                headers["X-MOSS-Voice"] = {"streaming_local": "StreamingLocal", "cloud_tts": "CloudTTS"}.get(backend_used, "OmniVoice")
+                headers["X-MOSS-Voice"] = _VOICE_HEADER.get(backend_used, "OmniVoice")
                 multipart = aiohttp.MultipartWriter("form-data")
                 for index, data in enumerate(waves):
                     part = multipart.append(data, {"Content-Type": "audio/wav"})
@@ -395,7 +397,7 @@ def install_voice_routes(
                                          cached_only=category == "media" and body.get("prefer_cached") is True,
                                          timings=timings, **extra)
             backend_used = getattr(speech, "_last_rendered_backend", "omnivoice")
-            headers["X-MOSS-Voice"] = {"streaming_local": "StreamingLocal", "cloud_tts": "CloudTTS"}.get(backend_used, "OmniVoice")
+            headers["X-MOSS-Voice"] = _VOICE_HEADER.get(backend_used, "OmniVoice")
             headers["Server-Timing"] = ", ".join(f"{name};dur={duration:.1f}" for name, duration in timings.items())
             headers["X-MOSS-Batch-Capable"] = "1" if speech.batch_capable else "0"
             if binary is None:
@@ -406,6 +408,8 @@ def install_voice_routes(
             return web.json_response({"error": str(exc)}, status=400)
         except ConnectionAbortedError:
             return web.Response(status=204)
+        except CpuOnnxTtsError as exc:
+            return web.json_response({**exc.as_dict(), "error": str(exc)}, status=503)
         except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
             return web.json_response({"error": str(exc) or "本机语音合成超时"}, status=503)
 

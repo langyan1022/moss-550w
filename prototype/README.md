@@ -64,6 +64,8 @@ uv sync --frozen --group browser --group media-test --python 3.11.15
 
 主桌面的 OmniVoice 单句与连续播报共用离线发音词典，含 144,628 个有读音提示的词语和 32,570 个成语。遇到同词异读，优先匹配明确的上下文，例如“勤奋好学”读 hào，“简单好学”读 hǎo。聊天和字幕保留原句。用户发音词表可覆盖内置读音，录制好的问候语和状态播报沿用已有缓存。[词库来源](./voice/mandarin_dictionary.NOTICE.md) · [语境词表](./voice/mandarin_pronunciations.json) · [主桌面回归](./verify_mandarin_pronunciation.py)
 
+在 **设置 → 语音与音频 → 语音引擎** 选择 **离线 CPU ONNX TTS** 可在无 GPU 或离线时合成。默认使用 [ZipVoice 配置](./cpu-onnx-tts.default.json)。参考 WAV 使用本地的 3–6 秒单声道语音片段，`reference_text` 需逐字匹配。自定义模型时，在运行数据目录中保存 `cpu-onnx-tts.json`，配置 `model_type`（`zipvoice`、`vits` 或 `matcha`）和 `model_dir`。文件中的相对路径基于配置文件所在目录。自动短答允许 VITS 或 Matcha，ZipVoice 供显式选择和长文兜底。自动模式使用云端短答前，需配置凭据并显式设置 `MOSS_AUTO_CLOUD_TTS=1`。
+
 ### 3. 本地媒体与在线音乐配置
 
 - **本地音乐示例**：将 [`local_media/sources.example.json`](./local_media/sources.example.json) 复制为 `local_media/sources.json` 并填入你的媒体文件夹，或在控制台中通过 **设置 → 媒体库** 新增。

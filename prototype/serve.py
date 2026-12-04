@@ -124,8 +124,12 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
                 speech_idle_seconds=150, speech_standby_seconds=0, default_mic_warm_mode="0",
                 default_session_warm="0", fui_public=None, lan_hosts=(), tls_port=0):
     voice = LocalVoice()
-    speech = MossSpeech(data, idle_seconds=speech_idle_seconds, standby_seconds=speech_standby_seconds)
     device_status = DEFAULT_DEVICE_CACHE
+    speech = MossSpeech(data, idle_seconds=speech_idle_seconds, standby_seconds=speech_standby_seconds,
+                        routing_inputs=lambda: {
+                            "local_gpu_llm_active": local_engine() in {"cuda", "vulkan"},
+                            "free_vram_mib": device_status.recent_free_vram_mib(),
+                        })
     current_weather = CurrentWeatherCache()
     handoffs = moss.jev_handoffs
     runtime_subscribers = set()
