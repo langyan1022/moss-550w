@@ -417,11 +417,20 @@ async def verify_http(root):
 
 class LiveUpstream:
     def __init__(self):
-        self.send_json = AsyncMock()
+        self.events = asyncio.Queue()
+        self.events.put_nowait({"type": "session.created"})
+        self.send_json = AsyncMock(side_effect=self._send)
         self.close = AsyncMock()
 
-    async def __aiter__(self):
-        yield await asyncio.Future()
+    def _send(self, payload):
+        if payload["type"] == "session.update":
+            self.events.put_nowait({"type": "session.updated"})
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self.events.get()
 
     def audio(self):
         return b"".join(
@@ -615,13 +624,16 @@ assert.equal(pendingSocket.closed, true);
 assert.equal(getUserMediaCalls, 0);
 
 const openingMic = client.start();
-socket.onopen();
+socket.onopen?.();
 await flush();
-assert.equal(getUserMediaCalls, 1);
-socket.onmessage({ data: JSON.stringify({ type: 'voiceprint_rejected', reason: 'mismatch' }) });
-assert.deepEqual(rejected, ['mismatch']);
+assert.equal(getUserMediaCalls, 0, 'socket open is insufficient to start the microphone');
+assert.equal(client.interrupt(), false, 'protocol setup cannot be interrupted as an active reply');
 const deliver = event => socket.onmessage({ data: JSON.stringify(event) });
 deliver({ type: 'ready', epoch: 1 });
+await flush();
+assert.equal(getUserMediaCalls, 1);
+deliver({ type: 'voiceprint_rejected', reason: 'mismatch' });
+assert.deepEqual(rejected, ['mismatch']);
 deliver({ type: 'response_started', epoch: 1, response_id: 'original' });
 deliver({ type: 'tool', epoch: 1, response_id: 'original', call_id: 'current-start' });
 assert.equal(client.interrupt(), true);
@@ -642,7 +654,21 @@ assert.equal(stoppedTracks, 1, 'a late microphone stream is released');
 assert.ok(!newSocket.closed && client.isActive(), 'old cancellation leaves the new generation alone');
 client.dispose();
 assert.equal(await restarted, false);
-assert.deepEqual(states, ['connecting', 'idle', 'connecting', 'live', 'live', 'idle', 'connecting', 'idle']);
+assert.deepEqual(states, ['connecting', 'idle', 'connecting', 'live', 'idle', 'connecting', 'idle']);
+
+const errors = [];
+const fallback = createRealtimeLiveClient({ onState: info => { if (info.error) errors.push(info.error); } });
+for (const outcome of ['error', 'close']) {
+  const start = fallback.start();
+  socket.onopen?.();
+  if (outcome === 'error') deliver({ type: 'error', error: 'setup rejected', fallback_local: true });
+  else socket.onclose({ code: 1000, reason: '' });
+  assert.equal(await start, false);
+  assert.equal(getUserMediaCalls, 1, 'failed provider setup must not open the microphone');
+  assert.equal(fallback.isActive(), false);
+}
+assert.deepEqual(errors, ['setup rejected', 'WebSocket closed (1000)']);
+fallback.dispose();
 """
     subprocess.run(
         ["node", "--input-type=module", "-"], input=script, cwd=ROOT, text=True, encoding="utf-8", check=True, timeout=20,

@@ -56,6 +56,20 @@ function computeRms(samples) {
   return Math.sqrt(sum / samples.length);
 }
 
+function decodeServerMessage(rawData) {
+  if (typeof rawData !== 'string') return null;
+  try {
+    const message = JSON.parse(rawData);
+    return message && typeof message === 'object' ? message : null;
+  } catch {
+    return null;
+  }
+}
+
+function serverErrorMessage(message) {
+  return String(message.error || message.message || 'Realtime error');
+}
+
 export function createRealtimeLiveClient({
   wsPath = '/ws/realtime-duplex',
   getMicDeviceId = () => '',
@@ -245,27 +259,13 @@ export function createRealtimeLiveClient({
 
   function handleServerMessage(rawData) {
     if (!active && !connecting) return;
-    if (typeof rawData !== 'string') return;
-    let msg = null;
-    try {
-      msg = JSON.parse(rawData);
-    } catch {
-      return;
-    }
-    if (!msg || typeof msg !== 'object') return;
+    const msg = decodeServerMessage(rawData);
+    if (!msg) return;
     const type = String(msg.type || '');
     const msgEpoch = Number.isInteger(msg.epoch) ? msg.epoch : null;
 
     if (type === 'epoch') {
       handleEpochAdvance(msgEpoch);
-      return;
-    }
-    if (type === 'ready') {
-      if (msgEpoch !== null) epochGuard.syncEpoch(msgEpoch);
-      if (msg.model) modelName = String(msg.model);
-      connecting = false;
-      active = true;
-      emitState('live');
       return;
     }
     if (type === 'response_started') {
@@ -311,7 +311,7 @@ export function createRealtimeLiveClient({
       return;
     }
     if (type === 'error') {
-      const errText = String(msg.error || msg.message || 'Realtime error');
+      const errText = serverErrorMessage(msg);
       stop({ reason: errText, error: errText });
     }
   }
@@ -472,17 +472,21 @@ export function createRealtimeLiveClient({
       sock.binaryType = 'arraybuffer';
       ws = sock;
 
-      await new Promise((resolve, reject) => {
-        function complete(error) {
+      const ready = await new Promise((resolve, reject) => {
+        function complete(error, message) {
           clearTimeout(timer);
           signal.removeEventListener('abort', abort);
           if (error) reject(error);
-          else resolve();
+          else resolve(message);
         }
         const abort = () => complete(signal.reason);
-        const timer = setTimeout(() => complete(new Error('Realtime WebSocket timeout')), 8000);
+        const timer = setTimeout(() => complete(new Error('Realtime session setup timeout')), 8000);
         signal.addEventListener('abort', abort, { once: true });
-        sock.onopen = () => complete();
+        sock.onmessage = ({ data }) => {
+          const message = decodeServerMessage(data);
+          if (message?.type === 'error') complete(new Error(serverErrorMessage(message)));
+          else if (message?.type === 'ready' && Number.isInteger(message.epoch) && message.epoch > 0) complete(null, message);
+        };
         sock.onerror = () => complete(new Error('Realtime WebSocket connection failed'));
         sock.onclose = (ev) => complete(new Error(ev.reason || `WebSocket closed (${ev.code})`));
       });
@@ -491,6 +495,8 @@ export function createRealtimeLiveClient({
         try { sock.close(); } catch { /* ignore */ }
         return false;
       }
+      epochGuard.syncEpoch(ready.epoch);
+      modelName = String(ready.model || '');
 
       sock.onmessage = (ev) => {
         if (runGen !== connectGen || ws !== sock) return;
@@ -527,7 +533,7 @@ export function createRealtimeLiveClient({
   }
 
   function interrupt() {
-    if (!active && !connecting) return false;
+    if (!active) return false;
     const next = epochGuard.nextEpoch();
     responseId = null;
     stopPlaybackSources({ resetCaption: true });

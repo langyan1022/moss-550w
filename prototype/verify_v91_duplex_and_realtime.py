@@ -420,7 +420,9 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
 
         def upstream_script(ws: _FakeUpstreamWS, payload: dict) -> None:
             t = payload.get("type")
-            if t == "input_audio_buffer.append":
+            if t == "session.update":
+                ws.push_event({"type": "session.updated"})
+            elif t == "input_audio_buffer.append":
                 # Simulate initial assistant audio + caption at epoch 1
                 if not any(m.get("type") == "response.cancel" for m in ws.sent):
                     ws.push_event({"type": "response.created", "response": {"id": "response-old"}})
@@ -465,6 +467,7 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
         async def mock_upstream_factory(ws_url: str, headers: dict):
             captured_ws_urls.append((ws_url, dict(headers)))
             ws = _FakeUpstreamWS(upstream_script)
+            ws.push_event({"type": "session.created"})
             upstream_box["last"] = ws
             return ws
 
@@ -557,6 +560,14 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
                             f"Bad upstream ws_url: {ws_url}",
                         )
                         _check(ws_hdrs.get("Authorization") == f"Bearer {FAKE_SECRET}", "Missing Bearer auth header to upstream")
+                        session_update = upstream_box["last"].sent[0]
+                        session = session_update["session"]
+                        _check(
+                            session_update["type"] == "session.update"
+                            and session["voice"] == "longanqian"
+                            and session["input_audio_format"] == session["output_audio_format"] == "pcm",
+                            f"Invalid session update for Qwen-Audio 3.0: {session_update}",
+                        )
 
                         # Send binary PCM16 chunk -> triggers mock upstream sequence
                         await ws.send_bytes(b"\x10\x00" * 320)
@@ -673,6 +684,54 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
                                 _check(err_msg["type"] == "error" and err_msg.get("code") == "unconfigured" and err_msg.get("fallback_local") is True, f"Bad unconfigured msg: {err_msg}")
         finally:
             await speech.close()
+
+
+async def test_realtime_setup_waits_for_provider() -> None:
+    for outcome in ("updated", "rejected", "closed", "client_closed"):
+        configuring = asyncio.Event()
+        upstream = _FakeUpstreamWS(lambda _ws, payload: configuring.set() if payload["type"] == "session.update" else None)
+        upstream.push_event({"type": "session.created"})
+        bridge = RealtimeDuplexBridge(upstream_ws_factory=lambda *_args: upstream, profiles_fn=dict)
+        app = web.Application()
+        app.router.add_get("/ws/realtime-duplex", bridge.handle_websocket)
+
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/ws/realtime-duplex") as ws:
+                await asyncio.wait_for(configuring.wait(), timeout=3)
+                await ws.send_bytes(b"\x01\x02")
+                try:
+                    early = await ws.receive_json(timeout=0.05)
+                except TimeoutError:
+                    pass
+                else:
+                    raise AssertionError(f"Browser received {early['type']} before provider setup was accepted")
+                _check([event["type"] for event in upstream.sent] == ["session.update"], "Pre-ready microphone data escaped")
+
+                if outcome == "client_closed":
+                    await ws.close()
+                    async with asyncio.timeout(2):
+                        while not upstream.closed:
+                            await asyncio.sleep(0.005)
+                    continue
+                if outcome == "closed":
+                    upstream.end_stream()
+                elif outcome == "rejected":
+                    upstream.push_event({"type": "error", "error": {"message": f"bad config token={FAKE_SECRET}"}})
+                else:
+                    upstream.push_event({"type": "session.updated"})
+
+                reply = await ws.receive_json(timeout=3)
+                if outcome == "updated":
+                    _check(reply["type"] == "ready", f"Successful provider setup did not mark browser ready: {reply}")
+                    await ws.send_json({"op": "ping"})
+                    _check((await ws.receive_json(timeout=3))["type"] == "pong", "Normal browser pump did not start")
+                else:
+                    _check(reply["type"] == "error" and reply["code"] == "upstream_unavailable" and reply["fallback_local"],
+                           f"Provider failure did not produce local fallback: {reply}")
+                    _check(FAKE_SECRET not in reply["error"], "Provider setup error leaked a secret")
+                    if outcome == "rejected":
+                        _check("bad config" in reply["error"], "Sanitized provider rejection was lost")
+                    _check((await ws.receive(timeout=3)).type == aiohttp.WSMsgType.CLOSE, "Provider failure did not close browser")
 
 
 async def test_realtime_tool_continuation_is_cancelled() -> None:
@@ -829,6 +888,7 @@ def main() -> None:
     test_ssrf_and_pronunciation_adapter()
     asyncio.run(test_registry_vram_mutex_auto_and_persistence())
     asyncio.run(test_http_backends_and_realtime_ws_e2e())
+    asyncio.run(test_realtime_setup_waits_for_provider())
     asyncio.run(test_realtime_tool_continuation_is_cancelled())
     asyncio.run(test_realtime_tool_provider_event_order())
     asyncio.run(test_realtime_tool_worker_stops_on_close())

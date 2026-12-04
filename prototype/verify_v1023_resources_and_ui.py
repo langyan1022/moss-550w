@@ -353,6 +353,8 @@ import { createMobileEventStream } from './fui/public/js/mobile/event-stream.js'
 const sources = [];
 const timers = new Map();
 const authDeadlines = [];
+const networkListeners = new Map();
+const connectivity = {onLine: true};
 let nextTimer = 0;
 let ownerGeneration = 0;
 let authPrompts = 0;
@@ -360,14 +362,17 @@ const linkEl = {dataset: {}};
 const authorized = {ok: true, json: async () => ({enabled: true, authorized: true})};
 const unauthorized = {ok: true, json: async () => ({enabled: true, authorized: false})};
 let authResponse = authorized;
+Object.defineProperty(globalThis, 'navigator', {value: connectivity});
 AbortSignal.timeout = (delay) => {
   const controller = new AbortController();
   authDeadlines.push({delay, controller});
   return controller.signal;
 };
 Object.assign(globalThis, {
+  window: {addEventListener(type, listener) { networkListeners.set(type, listener); }},
   EventSource: class {
     static CONNECTING = 0;
+    static OPEN = 1;
     static CLOSED = 2;
     readyState = EventSource.CONNECTING;
     constructor() { sources.push(this); }
@@ -398,6 +403,10 @@ const failTerminally = (source) => {
   source.readyState = EventSource.CLOSED;
   return source.onerror();
 };
+function setOnline(online) {
+  connectivity.onLine = online;
+  networkListeners.get(online ? 'online' : 'offline')?.();
+}
 
 stream.connect();
 const initial = sources[0];
@@ -442,6 +451,36 @@ authResponse = unauthorized;
 await failTerminally(sources.at(-1));
 assert.equal(authPrompts, 1, 'renew authorization for the active operator');
 assert.equal(timers.size, 0);
+
+authResponse = authorized;
+stream.connect();
+const original = sources.at(-1);
+original.readyState = EventSource.OPEN;
+const connectedCount = sources.length;
+linkEl.textContent = 'ONLINE';
+setOnline(false);
+assert.equal(original.readyState, EventSource.CLOSED, 'offline drops the half-open stream');
+assert.equal(linkEl.textContent, 'RETRY');
+assert.equal(sources.length, connectedCount);
+setOnline(true);
+setOnline(true);
+assert.equal(sources.length, connectedCount + 1, 'online opens only one current stream');
+
+setOnline(false);
+ownerGeneration++;
+setOnline(true);
+assert.equal(sources.length, connectedCount + 1, 'offline owner cannot reconnect after an identity change');
+
+setOnline(false);
+stream.connect();
+assert.equal(sources.length, connectedCount + 1, 'do not open while browser is offline');
+setOnline(true);
+assert.equal(sources.length, connectedCount + 2, 'explicit connect while offline waits for the network');
+
+setOnline(false);
+stream.close();
+setOnline(true);
+assert.equal(sources.length, connectedCount + 2, 'online cannot reopen an explicitly closed stream');
 """
     run_cmd(["node", "--input-type=module", "-e", script], label="Mobile SSE reconnect and owner scope")
 
@@ -479,10 +518,22 @@ const authChip = target({
 const doc = target();
 const form = target({elements: {namedItem: () => ({})}, querySelector: () => ({})});
 const authInput = {focus: () => focus.push('input')};
-const controller = createMobileAuth({
+const authOptions = {
   doc, authOverlay: popup, authForm: form, authInput, authErr: {}, authChip, shellEl,
   applyRole: () => calls.push('applyRole'), connectLive: () => calls.push('connectLive'), closeLive() {},
-});
+  markOffline: () => calls.push('offline'),
+};
+const restoreTimers = new Map();
+let nextTimer = 0;
+const connectivity = {onLine: true};
+Object.defineProperty(globalThis, 'navigator', {value: connectivity});
+globalThis.setTimeout = (callback, delay) => {
+  restoreTimers.set(++nextTimer, {callback, delay});
+  return nextTimer;
+};
+globalThis.clearTimeout = (id) => restoreTimers.delete(id);
+globalThis.window = target();
+const controller = createMobileAuth(authOptions);
 
 authChip.emit('click');
 assert.deepEqual(focus, ['input']);
@@ -506,8 +557,124 @@ assert.deepEqual(calls, ['applyRole', 'connectLive']);
 assert.equal(popup.hidden, true);
 assert.equal(shellEl.inert, false);
 assert.deepEqual(focus, ['input', 'chip', 'input', 'chip', 'input']);
+
+function startup() {
+  calls.length = 0;
+  assert.equal(restoreTimers.size, 0);
+  connectivity.onLine = true;
+  globalThis.window = target();
+  return createMobileAuth(authOptions);
+}
+
+const online = (available = true) => {
+  connectivity.onLine = available;
+  window.emit(available ? 'online' : 'offline');
+};
+const authStatus = {ok: true, json: async () => ({authorized: true})};
+const cold = startup();
+let getCalls = 0;
+let releaseRetry;
+globalThis.fetch = async (path, options) => {
+  assert.equal(path, '/api/auth/status');
+  assert.equal(options.method, undefined, 'startup must use GET');
+  if (++getCalls === 1) throw new TypeError('offline');
+  return new Promise((resolve) => { releaseRetry = resolve; });
+};
+await cold.restore();
+assert.deepEqual(calls, ['offline']);
+assert.equal(restoreTimers.size, 1);
+online();
+online();
+assert.equal(restoreTimers.size, 0, 'online wakes immediately and cancels the pending timer');
+assert.equal(getCalls, 2, 'dedupe online events while auth is pending');
+releaseRetry(authStatus);
+await new Promise(setImmediate);
+assert.deepEqual(calls, ['offline', 'applyRole', 'connectLive']);
+online();
+assert.equal(getCalls, 2, 'established sessions are handled by the stream');
+
+const withoutEvent = startup();
+getCalls = 0;
+globalThis.fetch = async () => {
+  if (++getCalls < 3) throw new TypeError('server unreachable');
+  return authStatus;
+};
+await withoutEvent.restore();
+for (let attempt = 1; attempt <= 2; attempt++) {
+  assert.equal(restoreTimers.size, 1);
+  const [[id, {callback, delay}]] = restoreTimers;
+  assert.equal(delay, 4000);
+  restoreTimers.delete(id);
+  await callback();
+}
+assert.equal(getCalls, 3);
+assert.deepEqual(calls, ['offline', 'offline', 'applyRole', 'connectLive']);
+
+const offlineAtLoad = startup();
+getCalls = 0;
+globalThis.fetch = async () => { getCalls++; return authStatus; };
+online(false);
+await offlineAtLoad.restore();
+assert.equal(getCalls, 0, 'cold offline starts without a fetch or timer');
+assert.equal(restoreTimers.size, 0);
+online();
+await new Promise(setImmediate);
+assert.deepEqual(calls, ['offline', 'applyRole', 'connectLive']);
+
+const interrupted = startup();
+const deadlines = [];
+AbortSignal.timeout = (delay) => {
+  const controller = new AbortController();
+  deadlines.push({delay, controller});
+  return controller.signal;
+};
+getCalls = 0;
+globalThis.fetch = async (_path, {signal}) => {
+  if (++getCalls === 1) {
+    return new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+    });
+  }
+  return authStatus;
+};
+const initial = interrupted.restore();
+online();
+assert.equal(getCalls, 1);
+assert.equal(deadlines[0].delay, 5000);
+deadlines[0].controller.abort();
+await initial;
+await new Promise(setImmediate);
+assert.equal(getCalls, 2, 'retain an online event that preceded the transport failure');
+
+for (const cancel of [(auth) => auth.stopRestore(), () => authChip.emit('click')]) {
+  const pending = startup();
+  let release;
+  getCalls = 0;
+  globalThis.fetch = async () => {
+    getCalls++;
+    return new Promise((resolve) => { release = resolve; });
+  };
+  const check = pending.restore();
+  cancel(pending);
+  authInput.value = 'ABCD';
+  release(authStatus);
+  await check;
+  online();
+  assert.equal(getCalls, 1);
+  assert.equal(authInput.value, 'ABCD', 'pending startup must not reset manually entered credentials');
+  assert.deepEqual(calls, []);
+}
+
+const denied = startup();
+getCalls = 0;
+globalThis.fetch = async () => { getCalls++; return {ok: false, status: 403}; };
+await denied.restore();
+online();
+assert.equal(getCalls, 1, 'permission rejection is terminal for automatic startup');
+assert.equal(popup.hidden, false);
+assert.deepEqual(calls, []);
 """
-    run_cmd(["node", "--input-type=module", "-e", script], label="Mobile auth dismissal focus")
+    run_cmd(["node", "--input-type=module", "-e", script], label="Mobile auth focus and offline startup")
 
 
 async def main() -> None:

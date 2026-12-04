@@ -7,6 +7,9 @@ export function createMobileAuth({
   const authPassword = authForm.elements.namedItem('password');
   const authSubmit = authForm.querySelector('[type="submit"]');
   let authRequiredMode = true;
+  let restoreState = 'initial';
+  let onlineWhileRestoring = false;
+  let restoreTimer = 0;
 
   function setAuthPasswordRequired(required) {
     authPassword.value = '';
@@ -14,7 +17,18 @@ export function createMobileAuth({
     if (required) authPassword.focus();
   }
 
+  function clearRestoreTimer() {
+    clearTimeout(restoreTimer);
+    restoreTimer = 0;
+  }
+
+  function stopRestore() {
+    restoreState = 'stopped';
+    clearRestoreTimer();
+  }
+
   function openAuthPrompt(msg, { switchMode = false } = {}) {
+    stopRestore();
     authRequiredMode = !switchMode;
     if (!switchMode) {
       closeLive();
@@ -82,25 +96,53 @@ export function createMobileAuth({
   });
 
   async function restore() {
-    try {
-      const r = await fetch('/api/auth/status', { cache: 'no-store' });
-      if (r.status === 401 || r.status === 403) {
-        openAuthPrompt('');
-        return false;
+    if (restoreState === 'loading' || restoreState === 'stopped') return;
+    clearRestoreTimer();
+    if (navigator.onLine === false) {
+      restoreState = 'offline';
+      markOffline();
+      return;
+    }
+    restoreState = 'loading';
+    onlineWhileRestoring = false;
+    const signal = AbortSignal.timeout(5000);
+    const response = await fetch('/api/auth/status', { cache: 'no-store', signal }).catch(() => null);
+    const info = response?.ok ? await response.json().catch(() => null) : null;
+    if (restoreState !== 'loading') return;
+    if (response?.status === 401 || response?.status === 403) {
+      openAuthPrompt('');
+      return;
+    }
+    if (!response || (!info && signal.aborted)) {
+      restoreState = 'offline';
+      markOffline();
+      if (navigator.onLine !== false) {
+        if (onlineWhileRestoring) void restore();
+        else restoreTimer = setTimeout(restore, 4000);
       }
-      if (r.ok) {
-        const info = await r.json();
-        if (info.authorized !== true) {
-          openAuthPrompt('');
-          return false;
-        }
-        applyRole(info);
-        return true;
-      }
-    } catch { /* report offline below */ }
-    markOffline();
-    return false;
+      return;
+    }
+    stopRestore();
+    if (!info) {
+      markOffline();
+      return;
+    }
+    if (info.authorized !== true) {
+      openAuthPrompt('');
+      return;
+    }
+    applyRole(info);
+    connectLive();
   }
 
-  return { openAuthPrompt, restore };
+  window.addEventListener('online', () => {
+    if (restoreState === 'loading') onlineWhileRestoring = true;
+    if (restoreState === 'offline') void restore();
+  });
+  window.addEventListener('offline', () => {
+    onlineWhileRestoring = false;
+    clearRestoreTimer();
+  });
+
+  return { openAuthPrompt, restore, stopRestore };
 }

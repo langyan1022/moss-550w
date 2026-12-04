@@ -2,21 +2,44 @@ export function createMobileEventStream({ linkEl, getOwnerGeneration, onState, o
   let eventSource = null;
   let reconnectTimer = 0;
   let sseDisconnected = false;
+  let activeGeneration = null;
 
-  function close() {
+  function disconnectSource() {
     clearTimeout(reconnectTimer);
     reconnectTimer = 0;
-    if (eventSource) {
-      eventSource.close();
-      eventSource = null;
-    }
+    const source = eventSource;
+    eventSource = null;
+    source?.close();
+  }
+
+  function currentOwner() {
+    return activeGeneration !== null && activeGeneration === getOwnerGeneration();
+  }
+
+  function markRetry() {
+    sseDisconnected = true;
+    linkEl.dataset.state = 'warn';
+    linkEl.textContent = 'RETRY';
+  }
+
+  function close() {
+    activeGeneration = null;
+    disconnectSource();
   }
 
   function connect() {
-    close();
+    activeGeneration = getOwnerGeneration();
+    openSource();
+  }
+
+  function openSource() {
+    disconnectSource();
+    if (navigator.onLine === false) {
+      markRetry();
+      return;
+    }
     const source = eventSource = new EventSource('/api/events');
-    const generation = getOwnerGeneration();
-    const current = () => eventSource === source && generation === getOwnerGeneration();
+    const current = () => eventSource === source && currentOwner();
     let authChecking = false;
     source.addEventListener('open', () => {
       if (!current()) return;
@@ -50,9 +73,7 @@ export function createMobileEventStream({ linkEl, getOwnerGeneration, onState, o
     });
     source.onerror = async () => {
       if (!current()) return;
-      sseDisconnected = true;
-      linkEl.dataset.state = 'warn';
-      linkEl.textContent = 'RETRY';
+      markRetry();
       if (authChecking) return;
       authChecking = true;
       try {
@@ -74,10 +95,19 @@ export function createMobileEventStream({ linkEl, getOwnerGeneration, onState, o
       // CONNECTING already retries in the browser. A closed source needs a replacement.
       if (!current() || source.readyState !== EventSource.CLOSED || reconnectTimer) return;
       reconnectTimer = setTimeout(() => {
-        if (current() && source.readyState === EventSource.CLOSED) connect();
+        if (current() && source.readyState === EventSource.CLOSED) openSource();
       }, 4000);
     };
   }
+
+  window.addEventListener('offline', () => {
+    if (!currentOwner()) return;
+    disconnectSource();
+    markRetry();
+  });
+  window.addEventListener('online', () => {
+    if (currentOwner() && !eventSource) openSource();
+  });
 
   return { connect, close };
 }

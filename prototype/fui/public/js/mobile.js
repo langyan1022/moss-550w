@@ -646,6 +646,7 @@ newChatBtn.addEventListener('click', () => {
 
 document.addEventListener('visibilitychange', () => mediaBarCtrl.onVisibilityChange());
 window.addEventListener('pagehide', () => {
+  authSession.stopRestore();
   voiceBridge.teardown();
   tacticalUi.teardown();
   mediaBarCtrl.teardown();
@@ -703,7 +704,4 @@ function applyRole(info) {
   tacticalUi.setRole(isAdminRole, activeOwnerCode);
 }
 
-void authSession.restore().then((ready) => {
-  if (!ready) return;
-  connectLive();
-});
+void authSession.restore();

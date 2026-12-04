@@ -41,7 +41,7 @@ import model_catalog
 
 
 DEFAULT_REALTIME_MODEL = "qwen-audio-3.0-realtime-plus"
-DEFAULT_REALTIME_VOICE = "Cherry"
+DEFAULT_REALTIME_VOICE = "longanqian"
 DEFAULT_REALTIME_INSTRUCTIONS = (
     "你是 MOSS（550W），正在与操作员进行自然、简洁、低延迟的中文全双工实时语音对话。"
     "回复请口语化、简短直接，必要时调用安全只读工具查证事实，切勿编造或泄露任何密钥与敏感信息。"
@@ -65,6 +65,8 @@ REALTIME_HOST_ONLY_TOOLS: frozenset[str] = frozenset({"query_calendar", "list_ti
 MAX_BINARY_CHUNK_BYTES = 640_000
 MAX_TOOL_OUTPUT_CHARS = 2000
 _MAX_PENDING_TOOL_CALLS = 8
+_SESSION_SETUP_TIMEOUT_S = 8
+_WS_TERMINAL_TYPES = (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR)
 _PCM_BYTES_PER_MS = 32  # 16 kHz mono PCM16
 _VAD_FRAME_BYTES = 10 * _PCM_BYTES_PER_MS
 _VOICEPRINT_WINDOW_BYTES = 550 * _PCM_BYTES_PER_MS
@@ -294,8 +296,6 @@ def _decode_upstream_event(msg: Any) -> dict[str, Any] | None:
         except ValueError:
             return None
     msg_type = getattr(msg, "type", None)
-    if msg_type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-        return None
     if msg_type == aiohttp.WSMsgType.TEXT:
         try:
             parsed = json.loads(msg.data)
@@ -303,6 +303,12 @@ def _decode_upstream_event(msg: Any) -> dict[str, Any] | None:
         except (TypeError, ValueError):
             return None
     return None
+
+
+def _upstream_error_message(event: dict[str, Any]) -> str:
+    error = event.get("error")
+    message = error.get("message") if isinstance(error, dict) else error
+    return redact_secrets(str(message or "云端实时通道异常"))[:300]
 
 
 @dataclass
@@ -390,8 +396,8 @@ class RealtimeDuplexBridge:
                 "modalities": ["text", "audio"],
                 "instructions": self.instructions,
                 "voice": self.voice_name,
-                "input_audio_format": "pcm16",
-                "output_audio_format": "pcm16",
+                "input_audio_format": "pcm",
+                "output_audio_format": "pcm",
                 "input_audio_transcription": {"model": "gummy-realtime-v1"},
                 "turn_detection": {
                     "type": "server_vad",
@@ -403,6 +409,44 @@ class RealtimeDuplexBridge:
                 "tool_choice": "auto",
             },
         }
+
+    async def _configure_upstream(self, upstream_ws: Any, browser_ws: web.WebSocketResponse) -> bool:
+        async def wait_for_ack() -> None:
+            try:
+                async with asyncio.timeout(_SESSION_SETUP_TIMEOUT_S):
+                    await self._send_upstream(upstream_ws, self._session_update_payload())
+                    async for raw_msg in upstream_ws:
+                        if getattr(raw_msg, "type", None) in _WS_TERMINAL_TYPES:
+                            break
+                        event = _decode_upstream_event(raw_msg) or {}
+                        if event.get("type") == "session.updated":
+                            return
+                        if event.get("type") == "error":
+                            raise RuntimeError(_upstream_error_message(event))
+            except TimeoutError as exc:
+                raise TimeoutError("等待云端确认实时语音会话超时") from exc
+            raise ConnectionError("云端实时通道在确认会话前已关闭")
+
+        async def wait_for_browser_close() -> None:
+            # The microphone protocol starts after ready. Consume only to notice an early disconnect.
+            async for _ in browser_ws:
+                if await self._close_revoked(browser_ws):
+                    return
+
+        setup = asyncio.create_task(wait_for_ack())
+        browser_close = asyncio.create_task(wait_for_browser_close())
+        tasks = (setup, browser_close)
+        try:
+            done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if browser_close in done:
+                browser_close.result()
+                return False
+            setup.result()
+            return True
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _handle_function_call(
         self,
@@ -528,12 +572,7 @@ class RealtimeDuplexBridge:
                 return
             event = _decode_upstream_event(raw_msg)
             if event is None:
-                if getattr(raw_msg, "type", None) in (
-                    aiohttp.WSMsgType.CLOSE,
-                    aiohttp.WSMsgType.CLOSING,
-                    aiohttp.WSMsgType.CLOSED,
-                    aiohttp.WSMsgType.ERROR,
-                ):
+                if getattr(raw_msg, "type", None) in _WS_TERMINAL_TYPES:
                     break
                 continue
             ev_type = str(event.get("type") or "").strip()
@@ -626,11 +665,9 @@ class RealtimeDuplexBridge:
                 response.pending_tools += 1
                 self._tool_work_ready.set()
             elif ev_type == "error":
-                err_obj = event.get("error")
-                raw_err = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj or "云端实时通道异常")
                 await self._send_browser(
                     browser_ws,
-                    {"type": "error", "epoch": self.output_epoch, "error": redact_secrets(str(raw_err))[:300]},
+                    {"type": "error", "epoch": self.output_epoch, "error": _upstream_error_message(event)},
                 )
 
     async def _pump_browser(self, browser_ws: web.WebSocketResponse, upstream_ws: Any) -> None:
@@ -781,7 +818,8 @@ class RealtimeDuplexBridge:
 
             if await self._close_revoked(browser_ws):
                 return browser_ws
-            await self._send_upstream(upstream_ws, self._session_update_payload())
+            if not await self._configure_upstream(upstream_ws, browser_ws):
+                return browser_ws
             await self._send_browser(
                 browser_ws,
                 {
