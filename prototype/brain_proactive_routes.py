@@ -50,7 +50,10 @@ def install_brain_proactive_routes(
         owner = owner_for(request)
         accepted = bool((await read_optional_dict(request, silent=True)).get("accepted"))
         ok = moss.pulse.dismiss_alert(aid, owner_code=owner, accepted=accepted)
-        return json_resp({"dismissed": ok, "accepted": accepted, "pulse": moss.pulse.status_snapshot(owner_code=owner)})
+        result = {"dismissed": ok, "accepted": accepted}
+        if (request.get("moss_identity") or {}).get("role") == "CS":
+            result["pulse"] = moss.pulse.status_snapshot(owner_code=owner)
+        return json_resp(result)
 
     async def push_vapid_key(request):
         owner = owner_for(request)
@@ -60,8 +63,13 @@ def install_brain_proactive_routes(
         owner = owner_for(request)
         try:
             body = await read_dict(request)
+            if body.get("owner_code") is not None and str(body["owner_code"]) != owner:
+                return err_resp("授权身份已切换", 409)
             sub = body.get("subscription") if isinstance(body.get("subscription"), dict) else body
-            return json_resp(moss.webpush.subscribe(sub, owner_code=owner, user_agent=request.headers.get("User-Agent", "")))
+            return json_resp(moss.webpush.subscribe(
+                sub, owner_code=owner, user_agent=request.headers.get("User-Agent", ""),
+                rebind=body.get("rebind") is True,
+            ))
         except ValueError as exc:
             return err_resp(str(exc), 400)
 
@@ -69,6 +77,8 @@ def install_brain_proactive_routes(
         owner = owner_for(request)
         try:
             body = await read_dict(request)
+            if body.get("owner_code") is not None and str(body["owner_code"]) != owner:
+                return err_resp("授权身份已切换", 409)
             ok = moss.webpush.unsubscribe(str(body.get("endpoint") or ""), owner_code=owner)
             return json_resp({"unsubscribed": ok, "count": moss.webpush.subscription_count(owner_code=owner)})
         except ValueError as exc:
@@ -118,7 +128,8 @@ def install_brain_proactive_routes(
     app.add_routes([
         web.post("/api/proactive/config", proactive_config), web.post("/api/proactive/digest/flush", proactive_digest_flush),
         web.post("/api/proactive/bandit/reset", proactive_bandit_reset), web.post("/api/proactive/briefing", proactive_briefing),
-        web.post(r"/api/proactive/alerts/{alert_id:[0-9]{1,9}}/dismiss", proactive_dismiss), web.get("/api/push/vapid-key", push_vapid_key),
+        web.post(r"/api/proactive/alerts/{alert_id:[0-9]{1,9}}/dismiss", proactive_dismiss, name="proactive_alert_dismiss"),
+        web.get("/api/push/vapid-key", push_vapid_key),
         web.post("/api/push/subscribe", push_subscribe), web.post("/api/push/unsubscribe", push_unsubscribe),
         web.post("/api/push/test", push_test), web.post("/api/push/feedback", push_feedback),
     ])

@@ -16,12 +16,16 @@ import asyncio
 from datetime import datetime, timedelta
 import io
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
-from time import perf_counter
+from time import perf_counter, time
+from types import SimpleNamespace
+from unittest.mock import patch
 import zipfile
 
+from aiohttp import DummyCookieJar
 from aiohttp.test_utils import TestClient, TestServer
 
 from core import Moss, summarize_omitted_turns
@@ -30,7 +34,9 @@ from holo_kernel import run_holo
 from holojarvis_runtime.brain import Brain
 from music_prefs import MusicPrefsStore, load_lrc_for_media_path, parse_sleep_timer_minutes
 from recurring_tasks import RecurringTaskStore, parse_schedule_spec
+from request_security import is_trusted_loopback
 from serve import application
+from testkit import local_test_transport
 
 
 async def test_parallel_tools_and_trace():
@@ -677,7 +683,8 @@ async def test_v62_streaming_asr_rbac_and_cascade_cleanup():
                             "Origin": f"http://127.0.0.1:{port}",
                             "Content-Type": "application/json",
                         },
-                    ).clone(remote="192.168.50.99")
+                        transport=local_test_transport("192.168.50.99"),
+                    )
                     req._read_bytes = raw_b  # aiohttp cached body shortcut for req.json()
                     return await verify_handler(req)
                 r_bad_pw = await _mock_remote_verify({"code": "MOSS", "password": "wrong"})
@@ -709,6 +716,85 @@ async def test_v62_streaming_asr_rbac_and_cascade_cleanup():
     return "Streaming ASR HTTP + C runtime-log 403 + /api/rsi/eval + cascade user delete OK"
 
 
+async def test_revocable_identity_and_health():
+    def accepted(peer, local, headers=None):
+        req = SimpleNamespace(remote=peer, transport=local_test_transport(peer, local), headers=headers or {})
+        return is_trusted_loopback(req)
+
+    assert accepted("127.0.0.1", "127.0.0.1") and accepted("::1", "::1")
+    assert not accepted("127.0.0.1", "192.0.2.10")
+    assert not accepted("192.0.2.9", "127.0.0.1")
+    for forwarded in ("X-Forwarded-For", "Forwarded", "X-Real-IP"):
+        assert not accepted("127.0.0.1", "127.0.0.1", {forwarded: ""})
+
+    with tempfile.TemporaryDirectory(prefix="moss-session-") as temp, patch.dict(
+        os.environ, {"MOSS_ADMIN_PASS": "", "MOSS_LAN_CS_LOCAL_ONLY": "0"},
+    ):
+        root = Path(temp)
+        moss = Moss(root, "http://127.0.0.1:0/v1", "fixture", prefer_cloud=False)
+        instance_token = "test-instance-credential"
+        try:
+            app = application(moss, lambda: "standby", root, 0, instance_token, asyncio.Event(), lan_hosts=("192.0.2.10",))
+            async with TestClient(TestServer(app), cookie_jar=DummyCookieJar()) as client:
+                async def request(method, path, cookie="", *, json_body=None, extra=None, status=200):
+                    headers = {"Host": "127.0.0.1:0", "Origin": "http://127.0.0.1:0", **(extra or {})}
+                    if cookie:
+                        headers["Cookie"] = f"moss_auth={cookie}"
+                    async with client.request(method, path, headers=headers, json=json_body) as rsp:
+                        assert rsp.status == status, (path, rsp.status, await rsp.text())
+                        return await rsp.json(), rsp.cookies.get("moss_auth")
+
+                async def login(code):
+                    _, cookie = await request("POST", "/api/auth/verify", json_body={"code": code})
+                    return cookie.value
+
+                async def config(cookie, **changes):
+                    body, renewed = await request("POST", "/api/auth/config", cookie, json_body=changes)
+                    return body, renewed.value
+
+                body, old_cs = await config("", scope="all", lan_cs_local_only=False)
+                assert not body["lan_cs_local_only"] and body["effective_lan_cs_local_only"]
+                one, two = await login("OP01"), await login("OP02")
+                prefs = "/api/console-settings/prefs"
+                public = "/api/health"
+                private = "/api/health/diagnostics"
+                for cookie in ("", one, old_cs):
+                    payload, _ = await request("GET", public, cookie)
+                    assert payload == {"status": "ok", "ok": True}
+                await request("GET", private, one, status=403)
+                await request("GET", private, status=401)
+                diag, _ = await request("GET", private, old_cs)
+                assert diag["pid"] == os.getpid() and diag["app"] == "moss-local-chat"
+                instance_diag, _ = await request("GET", private, extra={"X-MOSS-Instance-Token": instance_token})
+                assert instance_diag["pid"] == diag["pid"] and instance_diag["app"] == diag["app"]
+                async with client.get(private, headers={
+                    "Host": "127.0.0.1:0", "Cookie": f"moss_auth={old_cs}", "X-MOSS-Instance-Token": "outdated",
+                }) as response:
+                    assert response.status == 403
+                await request("POST", "/api/auth/logout", one, json_body={})
+                await request("GET", prefs, one, status=401)
+                await request("GET", prefs, two)
+                one = await login("OP01")
+                body, new_cs = await config(old_cs, admin_pass="test-password")
+                assert not body["effective_lan_cs_local_only"]
+                await request("GET", prefs, old_cs, status=401)
+                await request("GET", prefs, new_cs)
+                body, local_cs = await config(new_cs, lan_cs_local_only=True)
+                assert body["effective_lan_cs_local_only"]
+                await request("GET", prefs, new_cs, status=401)
+                await request("GET", prefs, local_cs)
+                for cookie in (one, two):
+                    await request("GET", prefs, cookie)
+                with patch.dict(os.environ, {"MOSS_ADMIN_PASS": "test-env-password"}):
+                    await request("GET", prefs, local_cs, status=401)
+                    await request("GET", prefs, two)
+                with patch("console_settings.time", return_value=time() + 31 * 86400):
+                    await request("GET", prefs, two, status=401)
+        finally:
+            await moss.close()
+    return "Scoped session revocation, expiry, loopback policy and health privacy OK"
+
+
 async def main():
     res = {
         "parallel_tools": await test_parallel_tools_and_trace(),
@@ -718,6 +804,7 @@ async def main():
         "recurring_tasks": test_recurring_tasks(),
         "music_prefs_lrc_sleep": test_music_prefs_lrc_sleep(),
         "auth_cs_c_rbac": await test_auth_rbac_and_persistence_http(),
+        "revocable_identity_and_health": await test_revocable_identity_and_health(),
         "operator_isolation": await test_operator_conversation_isolation(),
         "concurrent_sse_and_speak_batch": await test_concurrent_sse_and_speak_batch(),
         "v62_stream_asr_rbac_cascade": await test_v62_streaming_asr_rbac_and_cascade_cleanup(),

@@ -281,7 +281,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
                       reply_context_turn=None, reply_context_goal=None, reply_context_request_id=None,
                       window_context=None, image_context=None, browser_location=None, configured_location=None,
                       owner_code=None, background_weather=False, weather_request_id=None,
-                      background_delegate=False, delegate_request_id=None):
+                      background_delegate=False, delegate_request_id=None, trusted_loopback=False):
         owner = self.normalize_owner(owner_code)
         target_chat = self.active_chat_for(owner)
         if not isinstance(text, str) or not text.strip() or len(text) > 1200 or len(text.encode("utf-8")) > 2700:
@@ -340,6 +340,8 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
                     tool_started_at=None, receipt_at=None, replied_at=None, receipt_ms=None, reply_ms=None)
         if active:
             return self._record_transport(turn, transport, player, transport_request_id, queued_player)
+        if trusted_loopback is True:
+            turn["_screen_trusted_loopback"] = True
         if image_context is not None:
             source_id, image, (width, height) = image_context
             if source_id != "composer_attach":

@@ -233,9 +233,11 @@ class WindowsReminders:
             owner = json.loads((self.data / "instance.json").read_text(encoding="utf-8"))
             if owner["port"] != self.port:
                 return None
-            with LOCAL_HTTP.open(f"http://127.0.0.1:{self.port}/api/health", timeout=1) as res:
+            request = Request(f"http://127.0.0.1:{self.port}/api/health/diagnostics")
+            request.add_unredirected_header("X-MOSS-Instance-Token", owner["token"])
+            with LOCAL_HTTP.open(request, timeout=1) as res:
                 health = json.load(res)
-            if health["pid"] == owner["pid"] and health["app"] == "moss-local-chat":
+            if health["ok"] and health["pid"] == owner["pid"] and health["app"] == "moss-local-chat":
                 return owner
         except (OSError, ValueError, KeyError):
             pass

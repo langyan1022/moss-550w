@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Sequence
 import re
 from typing import Any
 
-from brain.registry import IDEMPOTENT_READONLY_TOOLS
+from brain.registry import IDEMPOTENT_READONLY_TOOLS, tools_with_effect
 from semantic_intent import detect_semantic_action_claim, is_semantic_action_request
 from tool_result import ToolResult, tool_result_ok
 
@@ -70,9 +70,12 @@ def detect_unverified_action_claim(
     attempted = {receipt.tool_name for receipt in receipts} if receipts is not None else done
     if receipts is None and (media or {}).get("selected"):
         done.update(_MEDIA_TOOLS)
+    note_mutations = tools_with_effect(resource="notes", effect="mutate")
     claim = detect_semantic_action_claim(
         user_text, reply_text, available_tools, done,
-        protect_note_write="manage_note" in done or bool(attempted & IDEMPOTENT_READONLY_TOOLS),
+        protect_note_write=bool((done & note_mutations) or (attempted & IDEMPOTENT_READONLY_TOOLS)),
+        note_creation_tools=tools_with_effect(resource="notes", effect="create"),
+        note_mutation_tools=note_mutations,
     )
     if claim is None:
         return None
@@ -118,7 +121,11 @@ async def verify_or_retry_action_claim(
         attempted_ingest = any(receipt.tool_name == "ingest_knowledge" for receipt in results)
         return (searched if searched and not attempted_ingest else violation.fallback_reply), violation.tool_name
     done_tools = {r.tool_name for r in receipts if r.ok} if receipts is not None else set(executed_tools)
-    if not is_semantic_action_request(user_text, violation.tool_name, done_tools=done_tools):
+    note_creation = violation.tool_name in tools_with_effect(resource="notes", effect="create")
+    if not is_semantic_action_request(
+        user_text, violation.tool_name, done_tools=done_tools, note_creation=note_creation,
+        note_mutation_tools=tools_with_effect(resource="notes", effect="mutate") if note_creation else (),
+    ):
         return violation.fallback_reply, violation.tool_name
 
     dispatched = False

@@ -13,13 +13,15 @@ import re
 import secrets
 import sqlite3
 from tempfile import NamedTemporaryFile
-from time import monotonic
+from time import monotonic, time
 
 from aiohttp import web
 import aiohttp
 
+import hermes_bridge
 from media_chat import json_command
 from model_catalog import SPECS, allowed, profiles
+from request_security import is_trusted_loopback
 from secret_store import SecretStoreError, app_config_dir, protect_secret
 
 
@@ -27,7 +29,15 @@ def provider_path():
     return app_config_dir() / "chat-providers.json"
 
 
-def save_provider(provider_id, current, url, model, secret):
+async def save_provider(provider_id, current, url, model, secret, *, moss, enabled=None):
+    if provider_id == "hermes":
+        update = {"base_url": url, "model": model}
+        if secret is not None:
+            update["api_key"] = secret
+        if enabled is not None:
+            update["enabled"] = enabled
+        await hermes_bridge.save_config(moss.db, update, db_lock=moss._db_lock)
+        return
     if not isinstance(url, str) or len(url) > 512 or not allowed(provider_id, url):
         raise ValueError("请输入该服务商的官方 HTTPS API 地址。")
     if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9_./:-]{1,128}", model):
@@ -87,7 +97,7 @@ def new_source(body):
     return {"id": f"library-{identity}", "label": label.strip(), "kind": kind, "path": path}
 
 
-def install_console_settings(app, moss):
+def install_console_settings(app, moss, *, lan_exposed=lambda: False):
     scan_task = None
     scan = {"state": "idle"}
 
@@ -118,6 +128,7 @@ def install_console_settings(app, moss):
         "show_opening", "show_cloud_counts",
     })
     ADMIN_CODE = "MOSS"
+    SESSION_TTL = 30 * 86400
 
     with (nullcontext() if moss.db.in_transaction else moss.db):
         moss.db.execute(
@@ -136,6 +147,9 @@ def install_console_settings(app, moss):
             moss.db.execute("ALTER TABLE auth_users ADD COLUMN label TEXT NOT NULL DEFAULT ''")
         if "disabled" not in existing_cols:
             moss.db.execute("ALTER TABLE auth_users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
+        moss.db.execute(
+            "CREATE TABLE IF NOT EXISTS auth_session_versions (code TEXT PRIMARY KEY, version INTEGER NOT NULL)"
+        )
         moss.db.execute(
             """CREATE TABLE IF NOT EXISTS console_prefs (
                 key TEXT PRIMARY KEY,
@@ -235,35 +249,77 @@ def install_console_settings(app, moss):
         if "lan_cs_local_only" not in cfg:
             cfg["lan_cs_local_only"] = os.environ.get("MOSS_LAN_CS_LOCAL_ONLY") == "1"
             changed = True
+        if "global_ver" not in cfg:
+            cfg["global_ver"] = 0
+            changed = True
         if changed:
             _pref_set("_auth_gate", cfg)
         return cfg
 
-    def _sign_session(secret_hex: str, code: str, role: str) -> str:
-        msg = f"moss-550w-id:{code}:{role}".encode("utf-8")
-        sig = hmac.new(secret_hex.encode("ascii"), msg, hashlib.sha256).hexdigest()
-        return f"{code}.{role}.{sig}"
+    def _code_version(code):
+        row = moss.db.execute("SELECT version FROM auth_session_versions WHERE code=?", (code,)).fetchone()
+        return row[0] if row else 0
 
-    def _parse_session(cookie: str, secret_hex: str) -> tuple[str, str] | None:
-        if not cookie or cookie.count(".") != 2:
+    def _revoke_code(code):
+        moss.db.execute(
+            "INSERT INTO auth_session_versions(code, version) VALUES (?, 1) "
+            "ON CONFLICT(code) DO UPDATE SET version=version+1",
+            (code,),
+        )
+
+    def _session_version(cfg, code, role):
+        return (int(cfg.get("global_ver", 0)) if role == "CS" else 0, _code_version(code))
+
+    def _session_mac(secret, payload, role):
+        message = f"moss-550w-session-v2:{payload}".encode("ascii")
+        key = secret.encode("ascii")
+        if role == "CS":
+            # Keep an environment password out of persisted settings while binding it to CS sessions.
+            key += b"\0" + os.environ.get("MOSS_ADMIN_PASS", "").encode()
+        return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+    def _set_session(response, request, cfg, code, role):
+        global_ver, code_ver = _session_version(cfg, code, role)
+        iat = int(time())
+        payload = f"{code}.{role}.{global_ver}.{code_ver}.{iat}.{iat + SESSION_TTL}"
+        value = f"{payload}.{_session_mac(cfg['secret'], payload, role)}"
+        response.set_cookie(
+            "moss_auth", value, max_age=SESSION_TTL, httponly=True, samesite="Lax",
+            secure=(request.scheme == "https"), path="/",
+        )
+
+    def _parse_session(cookie: str, cfg) -> tuple[str, str] | None:
+        if not cookie or len(cookie) > 160 or not cookie.isascii() or cookie.count(".") != 6:
             return None
-        code, role, sig = cookie.split(".", 2)
-        if not re.fullmatch(r"[A-Z0-9]{4}", code) or role not in ("CS", "C"):
+        code, role, global_ver, code_ver, iat, exp, sig = cookie.split(".")
+        if not re.fullmatch(r"[A-Z0-9]{4}", code) or role != ("CS" if code == ADMIN_CODE else "C"):
             return None
-        expected_role = "CS" if code == ADMIN_CODE else "C"
-        if role != expected_role:
+        if not all(value.isdecimal() for value in (global_ver, code_ver, iat, exp)):
             return None
-        expected = _sign_session(secret_hex, code, role)
-        if not hmac.compare_digest(cookie, expected):
+        if not hmac.compare_digest(sig, _session_mac(cfg["secret"], cookie.rsplit(".", 1)[0], role)):
+            return None
+        issued, expires = int(iat), int(exp)
+        if not issued <= time() < expires or expires - issued != SESSION_TTL:
+            return None
+        if (int(global_ver), int(code_ver)) != _session_version(cfg, code, role):
             return None
         return code, role
+
+    def _lan_local_only(cfg):
+        stored = bool(cfg["lan_cs_local_only"]) or os.environ.get("MOSS_LAN_CS_LOCAL_ONLY") == "1"
+        return stored or (lan_exposed() and not cfg.get("admin_pass_hash") and not os.environ.get("MOSS_ADMIN_PASS"))
 
     def _resolve_identity(request) -> tuple[bool, dict]:
         cfg = _auth_cfg()
         enabled = bool(cfg.get("enabled", True))
         scope = cfg.get("scope") if cfg.get("scope") in ("lan", "all") else "lan"
-        is_local = request.remote in {"127.0.0.1", "::1"}
-        parsed = _parse_session(request.cookies.get("moss_auth") or "", cfg["secret"])
+        is_local = is_trusted_loopback(request)
+        cookie = request.cookies.get("moss_auth") or ""
+        parsed = _parse_session(cookie, cfg)
+        if parsed and parsed[1] == "CS" and not is_local and (
+            _lan_local_only(cfg) or not (cfg.get("admin_pass_hash") or os.environ.get("MOSS_ADMIN_PASS"))
+        ):
+            parsed = None
         if parsed is not None:
             code, role = parsed
             if role != "CS":
@@ -278,7 +334,7 @@ def install_console_settings(app, moss):
                 "code": code, "role": role, "is_admin": role == "CS",
                 "via": "cookie",
             }
-        if not enabled or (scope == "lan" and is_local):
+        if not cookie and is_local and (not enabled or scope == "lan"):
             return True, {
                 "enabled": enabled, "scope": scope, "authorized": True,
                 "code": ADMIN_CODE, "role": "CS", "is_admin": True,
@@ -364,14 +420,12 @@ def install_console_settings(app, moss):
                 _verify_failures.setdefault(remote, []).append(now_m)
                 return reply({"ok": False, "error": "授权码须为 4 位字母或数字（不区分大小写）。"}, status=400)
             cfg = _auth_cfg()
-            is_local_req = remote in ("127.0.0.1", "::1", "local")
+            is_local_req = is_trusted_loopback(request)
             if raw_code == ADMIN_CODE and not is_local_req:
                 env_pass = os.environ.get("MOSS_ADMIN_PASS") or ""
                 pass_hash = _hash_pass(cfg["secret"], env_pass) if env_pass else str(cfg.get("admin_pass_hash") or "")
                 supplied_pass = str(body.get("password") or body.get("admin_pass") or "")
-                if bool(cfg.get("lan_cs_local_only")) or (
-                    os.environ.get("MOSS_LAN_CS_LOCAL_ONLY") == "1"
-                ):
+                if _lan_local_only(cfg) or not pass_hash:
                     _verify_failures.setdefault(remote, []).append(now_m)
                     return reply({"error": "局域网已禁用默认 CS 授权，仅允许 C 级访客或从本机登录 CS。", "required_role": "local"}, status=403)
                 if pass_hash and not hmac.compare_digest(_hash_pass(cfg["secret"], supplied_pass), pass_hash):
@@ -382,7 +436,6 @@ def install_console_settings(app, moss):
                 _verify_failures.setdefault(remote, []).append(now_m)
                 return reply({"ok": False, "error": f"授权码 {raw_code} 已被管理员停用，请联系 CS 管理员。"}, status=403)
             if raw_code != ADMIN_CODE and existing_u is None:
-                is_local_req = remote in ("127.0.0.1", "::1", "local")
                 cap = 30 if is_local_req else 10
                 if len(recent_prov) >= cap:
                     return reply({"ok": False, "error": "新授权码注册过于频繁，请稍后再试。"}, status=429)
@@ -390,57 +443,54 @@ def install_console_settings(app, moss):
             user = _ensure_user(raw_code)
             _verify_failures.pop(remote, None)
             code, role = user["code"], user["role"]
-            sig = _sign_session(cfg["secret"], code, role)
             prefs = _user_prefs(code)
             # Ensure this operator has an isolated active chat without leaking other operators' sessions.
             active_cid = moss.active_chat_for(code)
-            # Restore this operator's saved companion personality scoped to their own identity
+            resp = reply({
+                "ok": True, "authorized": True, "enabled": bool(cfg.get("enabled", True)),
+                "scope": cfg.get("scope", "lan"), "code": code, "role": role,
+                "is_admin": role == "CS", "last_chat_id": active_cid or user["last_chat_id"], "prefs": prefs,
+            })
+            _set_session(resp, request, cfg, code, role)
+            # Restore this operator's saved companion personality scoped to their own identity.
             saved_pers = prefs.get("personality_id")
             if isinstance(saved_pers, str) and saved_pers:
                 try:
                     await moss.select_personality(saved_pers, owner_code=code)
                 except Exception:
                     pass
-            resp = reply({
-                "ok": True, "authorized": True, "enabled": bool(cfg.get("enabled", True)),
-                "scope": cfg.get("scope", "lan"), "code": code, "role": role,
-                "is_admin": role == "CS", "last_chat_id": active_cid or user["last_chat_id"], "prefs": prefs,
-            })
-            resp.set_cookie(
-                "moss_auth", sig, max_age=30 * 86400, httponly=True, samesite="Lax",
-                secure=(request.scheme == "https"), path="/",
-            )
             return resp
         except ValueError as err:
             return reply({"error": str(err)}, status=400)
 
     async def auth_config(request):
-        ok, ident = _resolve_identity(request)
-        if not ok or ident.get("role") != "CS":
-            return reply({"error": "仅 CS 管理员可修改访问授权策略。", "required_role": "CS"}, status=403)
         try:
             body = await body_for(request)
+            ok, ident = _resolve_identity(request)
+            if not ok or ident.get("role") != "CS":
+                return reply({"error": "仅 CS 管理员可修改访问授权策略。", "required_role": "CS"}, status=403)
             cfg = _auth_cfg()
             enabled = bool(body.get("enabled", cfg.get("enabled", True)))
             scope = body.get("scope") if body.get("scope") in ("lan", "all") else (cfg.get("scope") or "lan")
             lan_cs_local = bool(body.get("lan_cs_local_only", cfg.get("lan_cs_local_only", False)))
+            old_settings = (cfg["lan_cs_local_only"], str(cfg.get("admin_pass_hash") or ""))
             cfg["enabled"] = enabled
             cfg["scope"] = scope
             cfg["lan_cs_local_only"] = lan_cs_local
             if isinstance(body.get("admin_pass"), str):
                 raw_pw = body["admin_pass"].strip()
                 cfg["admin_pass_hash"] = _hash_pass(cfg["secret"], raw_pw) if raw_pw else ""
-            _pref_set("_auth_gate", cfg)
+            if old_settings != (lan_cs_local, str(cfg.get("admin_pass_hash") or "")):
+                cfg["global_ver"] = int(cfg.get("global_ver", 0)) + 1
+            with moss._db_lock:
+                _pref_set("_auth_gate", cfg)
             resp = reply({
                 "enabled": enabled, "scope": scope, "lan_cs_local_only": lan_cs_local,
+                "effective_lan_cs_local_only": _lan_local_only(cfg),
                 "has_admin_pass": bool(cfg.get("admin_pass_hash") or os.environ.get("MOSS_ADMIN_PASS")),
                 "authorized": True, "code": ident["code"], "role": "CS", "is_admin": True,
             })
-            sig = _sign_session(cfg["secret"], ADMIN_CODE, "CS")
-            resp.set_cookie(
-                "moss_auth", sig, max_age=30 * 86400, httponly=True, samesite="Lax",
-                secure=(request.scheme == "https"), path="/",
-            )
+            _set_session(resp, request, cfg, ADMIN_CODE, "CS")
             return resp
         except ValueError as err:
             return reply({"error": str(err)}, status=400)
@@ -448,6 +498,10 @@ def install_console_settings(app, moss):
     async def auth_logout(request):
         if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
             raise web.HTTPForbidden()
+        with moss._db_lock, (nullcontext() if moss.db.in_transaction else moss.db):
+            authorized, identity = _resolve_identity(request)
+            if authorized and identity["via"] == "cookie":
+                _revoke_code(identity["code"])
         resp = reply({"ok": True, "authorized": False})
         resp.del_cookie("moss_auth", path="/", httponly=True, samesite="Lax", secure=(request.scheme == "https"))
         return resp
@@ -466,6 +520,7 @@ def install_console_settings(app, moss):
             if target == ADMIN_CODE:
                 return reply({"error": "不可删除终极管理员授权码 MOSS。"}, status=400)
             with moss._db_lock, (nullcontext() if moss.db.in_transaction else moss.db):
+                _revoke_code(target)
                 moss.db.execute("DELETE FROM auth_users WHERE code=?", (target,))
                 moss.db.execute("DELETE FROM console_prefs WHERE key LIKE ?", (f"user:{target}:%",))
                 moss.db.execute("DELETE FROM operator_chats WHERE owner_code=?", (target,))
@@ -524,6 +579,8 @@ def install_console_settings(app, moss):
                 if "label" in body:
                     moss.db.execute("UPDATE auth_users SET label=? WHERE code=?", (label, target))
                 if "disabled" in body and target != ADMIN_CODE:
+                    if disabled:
+                        _revoke_code(target)
                     moss.db.execute("UPDATE auth_users SET disabled=? WHERE code=?", (1 if disabled else 0, target))
             return reply({"users": _list_auth_users()})
         except ValueError as err:
@@ -535,6 +592,11 @@ def install_console_settings(app, moss):
             if key in SPECS:
                 url = profile.url if allowed(key, profile.url) else SPECS[key][2]
                 rows.append({**profile.public(), "base_url": url})
+        hermes = hermes_bridge.public_config(hermes_bridge.get_config(moss.db, db_lock=moss._db_lock))
+        rows.append({
+            "id": "hermes", "label": "Hermes", "base_url": hermes["base_url"], "model": hermes["model"],
+            "available": hermes["enabled"], "enabled": hermes["enabled"], "has_key": hermes["has_api_key"],
+        })
         return {
             "providers": rows,
             "selected": moss.model_id,
@@ -550,17 +612,22 @@ def install_console_settings(app, moss):
                 moss.set_local_cloud_cascade(bool(body.get("local_cloud_cascade")))
                 return reply(provider_state())
             provider_id = body.get("id")
-            if not isinstance(provider_id, str) or provider_id not in SPECS:
+            if not isinstance(provider_id, str) or (provider_id not in SPECS and provider_id != "hermes"):
                 raise ValueError("未知模型服务商。")
             moss._check_idle()
             url = body.get("base_url")
             model = body.get("model")
-            save_provider(provider_id, moss.cloud[provider_id], url.strip().rstrip("/") if isinstance(url, str) else url,
-                          model.strip() if isinstance(model, str) else model, body.get("api_key") or None)
+            await save_provider(
+                provider_id, moss.cloud.get(provider_id), url.strip().rstrip("/") if isinstance(url, str) else url,
+                model.strip() if isinstance(model, str) else model, body.get("api_key") or None,
+                moss=moss, enabled=body.get("enabled"),
+            )
         except ValueError as error:
             return reply({"error": str(error)}, status=400)
         except (OSError, SecretStoreError):
             return reply({"error": "无法保存本机模型设置。"}, status=500)
+        if provider_id == "hermes":
+            return reply(provider_state())
         moss.cloud[provider_id] = profiles()[provider_id]
         retired = moss.clients.pop(provider_id, None)
         if getattr(moss, "provider_health", None) is not None:

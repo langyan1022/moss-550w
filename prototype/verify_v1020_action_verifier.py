@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
@@ -155,10 +155,20 @@ def test_read_only_lookup_requires_note_intent() -> None:
     with patch("semantic_intent.embed_text_neural", return_value=None):
         _check(detect_unverified_action_claim(user_text=explicit_request, receipts=[lookup], **params) is None,
                "Without a reliable semantic verdict, the verifier must not force a write after lookup")
-    with patch("semantic_intent.is_semantic_save_note_request", return_value=True) as positive_intent:
+    with patch("semantic_intent.is_semantic_action_request", return_value=True) as positive_intent:
         violation = detect_unverified_action_claim(user_text=explicit_request, receipts=[lookup], **params)
         _check(violation is not None and violation.tool_name == "save_note", "Positive note intent must allow correction")
-        positive_intent.assert_called_once_with(explicit_request)
+        positive_intent.assert_called_once_with(
+            explicit_request, "save_note", note_creation=True, note_mutation_tools=frozenset({"manage_note"}),
+        )
+    note = TOOL_BY_NAME["save_note"]
+    _check((note.effect, note.resource) == ("create", "notes"), "Registry must classify note creation")
+    _check(TOOL_BY_NAME["search_notes"].effect == "read" and TOOL_BY_NAME["manage_note"].effect == "mutate",
+           "Registry must distinguish note reads and mutations")
+    with patch.dict(TOOL_BY_NAME, {"save_note": replace(note, effect="mutate")}):
+        violation = detect_unverified_action_claim(user_text=explicit_request, receipts=[lookup], **params)
+        _check(violation is not None and violation.tool_name == "save_note",
+               "The creation-specific guard must follow registry metadata")
     for reply, question in (
         ("核实过了，Iolite M4 型夹具的锁紧扭矩是 7.4，单位 N·m。", "沿着刚才那份资料，报一下扭矩值和单位。"),
         ("翻阅完毕，报告里的标定压力为 3.2 MPa。", "从前次那份工艺单上找出工具的适用压力。"),

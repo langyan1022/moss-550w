@@ -25,6 +25,7 @@ from device_status import DEFAULT_DEVICE_CACHE
 from jev_handoff import DRAFT_HANDOFF_ENABLED
 from local_model_discovery import resolve_local_model_spec
 from mcp_configured import MCP_DATA
+from request_security import is_trusted_loopback
 from runtime_log import BackendLogHub, RuntimeLog
 from voice_input import LocalVoice
 from voice_output import MossSpeech
@@ -137,15 +138,17 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     moss.jobs.on_log = backend_log.emit
     moss.iot.on_log = backend_log.emit
     runtime = RuntimeLog(moss.db, on_emit=backend_log.emit, has_observers=lambda: bool(backend_log.subscribers))
-    lan_host_list = [h.strip() for h in (lan_hosts or ()) if h and h.strip() not in {"127.0.0.1", "localhost", "0.0.0.0"}]
+    lan_host_list = [h.strip() for h in (lan_hosts or ()) if h and h.strip() not in {"127.0.0.1", "::1", "localhost", "0.0.0.0"}]
+    listening = {"lan_exposed": bool(lan_host_list)}
     listen_summary = ", ".join(["127.0.0.1", *lan_host_list])
     backend_log.emit(f"MOSS 550W backend listening {listen_summary}:{port} model={moss.model_id}", source="SYS", level="ok")
     wake = BrowserWake(token)
     last_auto_dream = [0.0]
     boot_monotonic = perf_counter()
-    accepted_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", *(f"{h}:{port}" for h in lan_host_list)}
+    host_names = {"127.0.0.1", "[::1]", "localhost", *(f"[{h}]" if ":" in h else h for h in lan_host_list)}
+    accepted_hosts = {f"{host}:{port}" for host in host_names}
     if tls_port:
-        accepted_hosts.update({f"127.0.0.1:{tls_port}", f"localhost:{tls_port}", *(f"{h}:{tls_port}" for h in lan_host_list)})
+        accepted_hosts.update(f"{host}:{tls_port}" for host in host_names)
     speech_prepare = os.environ.get("MOSS_SPEECH_PREPARE", "1") == "1"
     mic_warm_mode = os.environ.get("MOSS_SPEECH_MIC_WARM", default_mic_warm_mode)
     speech_mic_warm = speech_prepare and mic_warm_mode in {"1", "activity"}
@@ -217,6 +220,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         return entry
 
     ADMIN_GET_PATHS = frozenset({
+        "/api/health/diagnostics",
         "/api/online-music/config", "/api/console-settings/providers",
         "/api/console-settings/library", "/api/iot/config",
         "/api/notes", "/api/sag", "/api/soul", "/api/soul/export",
@@ -261,15 +265,21 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         if request.host not in accepted_hosts or (origin and origin != f"{request.scheme}://{request.host}"):
             raise web.HTTPForbidden()
         auth_check = request.app.get("moss_auth_check")
-        is_internal_callback = (
-            request.remote in {"127.0.0.1", "::1"}
-            and request.path in {"/api/timer-notification", "/api/shutdown", "/api/wake/activate", "/api/wake/status"}
-        )
+        local = is_trusted_loopback(request)
+        probe_credential = request.headers.get("X-MOSS-Instance-Token") if request.path == "/api/health/diagnostics" else None
+        instance_probe = probe_credential is not None
+        if instance_probe and not (
+            local and token and hmac.compare_digest(probe_credential.encode(), token.encode())
+        ):
+            raise web.HTTPForbidden()
+        is_internal_callback = local and request.path in {
+            "/api/timer-notification", "/api/shutdown", "/api/wake/activate", "/api/wake/status",
+        }
         needs_auth = (
             (request.path.startswith(("/api/", "/media/", "/drafts/", "/ws/"))
              or request.path in {"/conversation/runtime-log", "/fui/local-weather"})
             and request.path not in {"/api/health", "/api/auth/status", "/api/auth/verify", "/api/auth/logout", "/api/push/feedback"}
-            and not is_internal_callback
+            and not (is_internal_callback or instance_probe)
         )
         is_hw_device = False
         if (
@@ -292,6 +302,8 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
             )
         if is_hw_device:
             request["moss_identity"] = {"code": moss.DEFAULT_OWNER, "role": "HW", "device": True}
+        elif instance_probe:
+            request["moss_identity"] = {"code": moss.DEFAULT_OWNER, "role": "CS", "via": "instance"}
         elif auth_check and needs_auth:
             authed, ident = auth_check(request)
             if not authed:
@@ -306,7 +318,8 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
                 admin_write_blocked = request.method in {"POST", "DELETE", "PUT"} and (
                     p in ADMIN_WRITE_PATHS or p.startswith(ADMIN_WRITE_PREFIXES)
                 )
-                if admin_get_blocked or admin_write_blocked:
+                own_dismiss = request.method == "POST" and request.match_info.route.name == "proactive_alert_dismiss"
+                if admin_get_blocked or (admin_write_blocked and not own_dismiss):
                     return web.json_response(
                         {"error": "当前为 C 级普通权限，仅可设置工牌、定位、频谱及陪伴语气；该系统配置需 CS 管理员授权。",
                          "required_role": "CS", "role": ident.get("role", "C")},
@@ -333,7 +346,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         started = perf_counter()
         path = request.path
         should_log = (path.startswith(("/api/", "/media/")) and path not in {
-            "/api/events", "/api/runtime-log/stream", "/api/device-status", "/api/health",
+            "/api/events", "/api/runtime-log/stream", "/api/device-status", "/api/health", "/api/health/diagnostics",
         })
         try:
             response = await handler(request)
@@ -400,7 +413,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         raise web.HTTPNotFound()
 
     async def shutdown(request):
-        if request.remote not in {"127.0.0.1", "::1"}:
+        if not is_trusted_loopback(request):
             raise web.HTTPForbidden()
         try:
             body = await _read_json_dict(request)
@@ -433,6 +446,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
             await asyncio.to_thread(moss.sag_folder_watcher.stop)
 
     app = web.Application(middlewares=[local_requests], client_max_size=16 * 1024 * 1024)
+    app["moss_listening"] = listening
     app.cleanup_ctx.append(watch_knowledge_folders)
     app["moss_voice_service"] = voice
     app["moss_speech_service"] = speech
@@ -489,7 +503,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     install_brain_v11_routes(app, moss, read_dict=_read_json_dict, device_status=device_status)
     install_online_music_routes(app, moss)
     from console_settings import install_console_settings
-    install_console_settings(app, moss)
+    install_console_settings(app, moss, lan_exposed=lambda: listening["lan_exposed"])
     if fui_public is not None:
         from fui_routes import install_fui
         install_fui(app, fui_public)
@@ -634,6 +648,7 @@ async def run(args):
                     bound_tls.append(h)
                 except OSError as exc:
                     print(f"WARN: LAN HTTPS bind failed on {h}:{tls_port}: {exc}", flush=True)
+        app["moss_listening"]["lan_exposed"] = bool(set(bound_lan + bound_tls) - {"::1"})
         if not isolated_fui:
             moss.timers.enable_windows(data, args.port, startup=args)
             if moss.timers.windows:
@@ -649,14 +664,6 @@ async def run(args):
         await moss.sync_reminders()
         lan_note = ("  LAN: " + ", ".join(f"http://{h}:{args.port}/" for h in bound_lan)) if bound_lan else ""
         tls_note = ("  HTTPS: " + ", ".join(f"https://{h}:{tls_port}/" for h in bound_tls)) if bound_tls else ""
-        if bound_lan:
-            try:
-                ag_row = moss.db.execute("SELECT value FROM console_prefs WHERE key='_auth_gate'").fetchone()
-                ag_cfg = json.loads(ag_row[0]) if ag_row else {}
-                if not ag_cfg.get("lan_cs_local_only") and not ag_cfg.get("admin_pass_hash") and not os.environ.get("MOSS_ADMIN_PASS") and os.environ.get("MOSS_LAN_CS_LOCAL_ONLY") != "1":
-                    print("WARN: LAN 模式使用默认 CS 授权码 MOSS；如需加固，请在 /api/auth/config 开启 lan_cs_local_only 或设置 MOSS_ADMIN_PASS。", flush=True)
-            except Exception:
-                pass
         print(f"MOSS http://127.0.0.1:{args.port}/{lan_note}{tls_note}", flush=True)
         await stopped.wait()
 

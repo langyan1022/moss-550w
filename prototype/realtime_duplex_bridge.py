@@ -331,6 +331,8 @@ class RealtimeDuplexBridge:
         self.voice_name = str(voice_name or DEFAULT_REALTIME_VOICE).strip() or DEFAULT_REALTIME_VOICE
         self.instructions = str(instructions or DEFAULT_REALTIME_INSTRUCTIONS)
         self.output_epoch: int = 1
+        self._response_id: str | None = None
+        self._seen_responses: set[str] = set()
         self._epoch_lock = asyncio.Lock()
 
     async def _send_browser(self, browser_ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
@@ -347,6 +349,7 @@ class RealtimeDuplexBridge:
         """Monotonically increment session output_epoch and notify browser immediately."""
         async with self._epoch_lock:
             self.output_epoch += 1
+            self._response_id = None
             epoch = self.output_epoch
         await self._send_browser(browser_ws, {"type": "epoch", "epoch": epoch, "reason": reason})
         return epoch
@@ -484,15 +487,28 @@ class RealtimeDuplexBridge:
             ev_type = str(event.get("type") or "").strip()
             if not ev_type:
                 continue
+            response = event.get("response")
+            response_id = event.get("response_id") or (response.get("id") if isinstance(response, dict) else None)
+            current_response = isinstance(response_id, str) and response_id == self._response_id
+            scope = {"epoch": self.output_epoch, "response_id": response_id}
 
             if ev_type == "input_audio_buffer.speech_started":
                 await self.bump_epoch(browser_ws, reason="speech_started")
+            elif ev_type == "response.created":
+                if not isinstance(response_id, str) or not response_id or response_id in self._seen_responses:
+                    continue
+                self._seen_responses.add(response_id)
+                self._response_id = response_id
+                await self._send_browser(browser_ws, {"type": "response_started", **scope})
+            elif ev_type == "response.done" and current_response:
+                self._response_id = None
+                await self._send_browser(browser_ws, {"type": "response_ended", **scope})
             elif ev_type in ("response.audio.delta", "response.output_audio.delta"):
                 delta = event.get("delta")
-                if isinstance(delta, str) and delta:
+                if current_response and isinstance(delta, str) and delta:
                     await self._send_browser(
                         browser_ws,
-                        {"type": "audio", "epoch": self.output_epoch, "audio": delta, "sample_rate": 24000},
+                        {"type": "audio", **scope, "audio": delta, "sample_rate": 24000},
                     )
             elif ev_type in (
                 "response.audio_transcript.delta",
@@ -500,12 +516,12 @@ class RealtimeDuplexBridge:
                 "response.text.delta",
             ):
                 delta = event.get("delta")
-                if isinstance(delta, str) and delta:
+                if current_response and isinstance(delta, str) and delta:
                     await self._send_browser(
                         browser_ws,
                         {
                             "type": "caption",
-                            "epoch": self.output_epoch,
+                            **scope,
                             "role": "assistant",
                             "delta": delta,
                             "final": False,
@@ -516,12 +532,14 @@ class RealtimeDuplexBridge:
                 "response.output_audio_transcript.done",
                 "response.text.done",
             ):
+                if not current_response:
+                    continue
                 text = str(event.get("transcript") or event.get("text") or "")
                 await self._send_browser(
                     browser_ws,
                     {
                         "type": "caption",
-                        "epoch": self.output_epoch,
+                        **scope,
                         "role": "assistant",
                         "text": text,
                         "final": True,
@@ -540,7 +558,7 @@ class RealtimeDuplexBridge:
                             "final": True,
                         },
                     )
-            elif ev_type == "response.function_call_arguments.done":
+            elif ev_type == "response.function_call_arguments.done" and current_response:
                 await self._handle_function_call(upstream_ws, browser_ws, event)
             elif ev_type == "error":
                 err_obj = event.get("error")

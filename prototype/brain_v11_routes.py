@@ -12,6 +12,8 @@ import screen_companion
 from cognitive_utils import redact_secrets
 from cpu_tts_benchmark import benchmark_cpu_onnx_tts
 from cpu_tts_router import vram_routing_snapshot
+from model_endpoint import describe_model_endpoint
+from sleep_llm_distiller import set_sleep_distill_preference, sleep_distill_preference
 from system_readiness import build_system_readiness
 
 
@@ -88,16 +90,41 @@ def install_brain_v11_routes(app, moss, *, read_dict, device_status):
     async def voiceprint_clear(request, owner):
         return respond(await asyncio.to_thread(moss.voiceprint.clear_samples))
 
+    def screen_target():
+        provider = moss.model_id
+        if provider == "local":
+            url = moss.local_base
+        else:
+            url = getattr(moss.cloud.get(provider), "url", "")
+        return {"provider": provider, **describe_model_endpoint(url, moss.model_name)}
+
     @owner_only
     async def screen_status(request, owner):
         config = screen_companion.get_screen_companion_config(moss.db, moss._db_lock)
-        return respond({"ok": True, **config})
+        return respond({"ok": True, **config, "target": screen_target()})
 
     @owner_only
     async def screen_config(request, owner):
         body = await read_dict(request)
         config = screen_companion.update_screen_companion_config(moss.db, moss._db_lock, body)
-        return respond({"ok": True, **config})
+        return respond({"ok": True, **config, "target": screen_target()})
+
+    async def sleep_distill_settings(request):
+        ident = request.get("moss_identity") or {}
+        owner = ident.get("code")
+        if not owner or ident.get("role") not in {"C", "CS"}:
+            return respond({"error": "此操作需要登录。"}, 403)
+        try:
+            if request.method == "POST":
+                body = await read_dict(request)
+                if set(body) != {"enabled"}:
+                    raise ValueError("请求体必须提供 enabled 布尔值。")
+                settings = set_sleep_distill_preference(moss.db, owner, body["enabled"], db_lock=moss._db_lock)
+            else:
+                settings = sleep_distill_preference(moss.db, owner, db_lock=moss._db_lock)
+        except (TypeError, ValueError) as exc:
+            return respond({"error": redact_secrets(str(exc))}, 400)
+        return respond({"ok": True, **settings})
 
     @owner_only
     async def heartbeat_status(request, owner):
@@ -158,6 +185,8 @@ def install_brain_v11_routes(app, moss, *, read_dict, device_status):
         web.delete("/api/voice/voiceprint/samples", voiceprint_clear),
         web.get("/api/brain/screen-companion", screen_status),
         web.post("/api/brain/screen-companion/config", screen_config),
+        web.get("/api/brain/sleep-distill", sleep_distill_settings),
+        web.post("/api/brain/sleep-distill/config", sleep_distill_settings),
         web.get("/api/brain/heartbeat", heartbeat_status),
         web.post("/api/brain/heartbeat/rules", heartbeat_save),
         web.delete(r"/api/brain/heartbeat/rules/{rule_id:[0-9]{1,18}}", heartbeat_delete),

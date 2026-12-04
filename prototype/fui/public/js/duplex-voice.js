@@ -291,6 +291,21 @@ export function createDuplexVoice(output, {
     control.dispatchEvent(new Event('change'));
   }
 
+  let wakePreference = wake.checked, bargePreference = wakeInterrupt.checked;
+  let localVoiceSuspended = false;
+
+  function applyLocalVoicePreferences() {
+    const wakeOn = !localVoiceSuspended && wakePreference;
+    const bargeOn = !localVoiceSuspended && bargePreference;
+    if (getMode() === 'live') {
+      setChecked(wake, wakeOn);
+      setChecked(wakeInterrupt, bargeOn);
+    } else {
+      output.setWakeEnabled(wakeOn);
+      output.setBargeInEnabled(bargeOn);
+    }
+  }
+
   return {...output,
     toggleMic() {
       if (getMode() !== 'live') return output.toggleMic();
@@ -305,6 +320,7 @@ export function createDuplexVoice(output, {
       capture.pause?.('连接中断，已暂停语音监听。');
     },
     connectionRestored() {
+      applyLocalVoicePreferences();
       capture.resumeWake?.();
     },
     isMicActive: () => getMode() === 'live' ? recordState : output.isMicActive(),
@@ -325,8 +341,24 @@ export function createDuplexVoice(output, {
         }
       }
     },
-    setWakeEnabled: enabled => getMode() === 'live' ? setChecked(wake, enabled) : output.setWakeEnabled(enabled),
-    setBargeInEnabled: enabled => getMode() === 'live' ? setChecked(wakeInterrupt, enabled) : output.setBargeInEnabled(enabled),
+    setWakeEnabled(enabled) {
+      wakePreference = Boolean(enabled);
+      if (!localVoiceSuspended) applyLocalVoicePreferences();
+    },
+    setBargeInEnabled(enabled) {
+      bargePreference = Boolean(enabled);
+      if (!localVoiceSuspended) applyLocalVoicePreferences();
+    },
+    suspendLocalVoice() {
+      if (localVoiceSuspended) return;
+      localVoiceSuspended = true;
+      applyLocalVoicePreferences();
+    },
+    resumeLocalVoice() {
+      if (!localVoiceSuspended) return;
+      localVoiceSuspended = false;
+      applyLocalVoicePreferences();
+    },
     acceptWake,
     observeState(state, options) {
       const switched = (lastChat && state.chat_id !== lastChat) || (lastOwner && state.owner_code !== lastOwner);

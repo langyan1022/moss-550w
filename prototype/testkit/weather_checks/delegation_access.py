@@ -86,6 +86,9 @@ async def run(folder):
         await check("disable_owner", admin, "POST", "/api/auth/users", 200, {"code": "QA01", "disabled": True})
         await check("revoked_cookie", alice, "POST", "/api/cancel-weather", 401, cancel)
         await check("reenable_owner", admin, "POST", "/api/auth/users", 200, {"code": "QA01", "disabled": False})
+        await check("reenabled_cookie_remains_revoked", alice, "POST", "/api/cancel-weather", 401, cancel)
+        renewed = await check("sign_in_reenabled_owner", alice, "POST", "/api/auth/verify", 200, {"code": "QA01"})
+        assert renewed["code"] == identity["code"] and renewed["last_chat_id"] == chat
         for label in ("cancel_owned", "cancel_again"):
             state = await check(label, alice, "POST", "/api/cancel-weather", 200, cancel)
             assert state["turns"][0]["weather_job"]["status"] == "cancelled"

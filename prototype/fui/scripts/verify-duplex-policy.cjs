@@ -41,6 +41,9 @@ async function main() {
   assert.equal(epoch.syncEpoch(3), 5);
   assert.equal(epoch.isCurrent(5), true);
   assert.equal(epoch.isCurrent(2), false);
+  epoch.reset();
+  assert.equal(epoch.syncEpoch(1), 1);
+  assert.equal(epoch.isStale(5), true);
 
   // ── 2. Statement vs question/confirm detection & playback utterance classification (24 cases) ──
   assert.equal(isStatementSpeech('今天北京晴，最高气温二十二度。'), true);

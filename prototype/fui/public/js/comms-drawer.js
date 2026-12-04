@@ -86,7 +86,12 @@ export function createCommsDrawerController({ onModeChange } = {}) {
     if (tabEl) {
       tabEl.setAttribute('aria-expanded', String(state.open));
       tabEl.dataset.drawerOpen = String(state.open);
+      if (!state.open) tabEl.inert = false;
     }
+    if (!state.open && drawerEl.contains(document.activeElement)) tabEl?.focus({ preventScroll: true });
+    drawerEl.inert = !state.open;
+    if (state.open && tabEl && document.activeElement === tabEl) collapseBtn?.focus({ preventScroll: true });
+    if (tabEl) tabEl.inert = state.open;
     if (detachBtn) {
       const isFloat = state.mode === 'float';
       detachBtn.setAttribute('aria-pressed', String(isFloat));

@@ -1,8 +1,7 @@
-const SCREEN = '/api/brain/screen-companion';
-const HEARTBEAT = '/api/brain/heartbeat';
+import { HEARTBEAT, SCREEN, SLEEP, createV11AutonomyForms } from './v11-autonomy-forms.js';
+
 const BRIDGE = '/api/brain/hermes-bridge';
 const MIRROR = '/api/brain/hermes-interop';
-const BRIEFING_SLUG = 'morning-briefing-0830';
 
 export function createV11AutonomyView({ root, apiJson, isAdmin, t, onSkillApproved }) {
   const states = {};
@@ -45,7 +44,7 @@ export function createV11AutonomyView({ root, apiJson, isAdmin, t, onSkillApprov
     const [key, params] = state.messages[scope] || [];
     const el = node('p', 'moss-card__meta moss-v11-status', key ? tr(key, params) : '');
     el.dataset.status = scope;
-    el.dataset.state = key === 'failed' ? 'warn' : 'idle';
+    el.dataset.state = ['failed', 'mirror_error'].includes(key) ? 'warn' : 'idle';
     el.tabIndex = -1;
     el.setAttribute('role', 'status');
     return el;
@@ -59,39 +58,51 @@ export function createV11AutonomyView({ root, apiJson, isAdmin, t, onSkillApprov
     return section;
   }
 
-  function action(state, scope, name, key, path, body, apply, { id, pressed } = {}) {
+  function action(state, scope, name, key, path, body, apply, { id, pressed, method = 'POST', form } = {}) {
     const button = label('button', 'fui-btn', key);
-    button.type = 'button';
+    button.type = form ? 'submit' : 'button';
     button.dataset.action = name;
     if (id != null) button.dataset.ruleId = id;
     if (pressed != null) button.setAttribute('aria-pressed', String(pressed));
     button.disabled = Boolean(state.pending || state.busy);
-    button.addEventListener('click', async () => {
-      if (!allowed() || state.pending || state.busy || state.box.hidden) return;
+    (form || button).addEventListener(form ? 'submit' : 'click', async (event) => {
+      event.preventDefault();
+      if (!allowed() || state.pending || state.busy || state.box.hidden ||
+          ![...state.box.querySelectorAll('button')].includes(button)) return;
       const revision = state.revision;
       state.busy = true;
       state.messages[scope] = ['loading'];
       const output = state.box.querySelector(`[data-status="${scope}"]`);
       output.textContent = tr('loading');
       output.dataset.state = 'idle';
-      for (const control of state.box.querySelectorAll('button')) control.disabled = true;
+      const controls = [...state.box.querySelectorAll('button')].filter((control) => !control.disabled);
+      for (const control of controls) control.disabled = true;
+      let failed = false;
       try {
-        const result = await apiJson(path, { method: 'POST', ...(body == null ? {} : { body: JSON.stringify(body) }) });
+        const payload = typeof body === 'function' ? body() : body;
+        const result = await apiJson(path, { method, ...(payload == null ? {} : { body: JSON.stringify(payload) }) });
         if (revision !== state.revision || !allowed()) return;
         if (result?.ok === false) throw new Error('Action failed');
         state.messages[scope] = apply(result) || ['ready'];
       } catch {
+        failed = true;
         if (revision === state.revision && allowed()) state.messages[scope] = ['failed'];
       } finally {
         if (revision === state.revision) {
           state.busy = false;
-          const { activeElement, body: pageBody } = root.ownerDocument;
-          const restoreFocus = root.open && (activeElement === button || activeElement === pageBody);
-          draw(state);
-          if (restoreFocus && !state.box.hidden) {
-            const replacement = [...state.box.querySelectorAll('button')].find((el) =>
-              el.dataset.action === name && el.dataset.ruleId === button.dataset.ruleId);
-            (replacement || state.box.querySelector(`[data-status="${scope}"]`))?.focus();
+          if (form && failed && allowed()) {
+            output.textContent = tr('failed');
+            output.dataset.state = 'warn';
+            for (const control of controls) control.disabled = false;
+          } else {
+            const { activeElement, body: pageBody } = root.ownerDocument;
+            const restoreFocus = root.open && (activeElement === button || activeElement === pageBody);
+            draw(state);
+            if (restoreFocus && !state.box.hidden) {
+              const replacement = [...state.box.querySelectorAll('button')].find((el) =>
+                el.dataset.action === name && el.dataset.ruleId === button.dataset.ruleId);
+              (replacement || state.box.querySelector(`[data-status="${scope}"]`))?.focus();
+            }
           }
         }
       }
@@ -108,56 +119,10 @@ export function createV11AutonomyView({ root, apiJson, isAdmin, t, onSkillApprov
       { ...fields, enabled: !enabled }, apply, { id, pressed: enabled });
   }
 
-  function renderScreen(state) {
-    const { screen } = state.data;
-    const controls = screen ? [
-      badge(tr(screen.enabled ? 'on' : 'off'), screen.enabled ? 'ok' : 'idle'),
-      toggle(state, 'screen', 'screen-toggle', `${SCREEN}/config`, screen.enabled, {}, (result) => {
-        state.data.screen = result;
-      }),
-      badge(tr('screen_exclusions', { count: screen.blocked_apps?.length ?? 0 }), 'idle'),
-    ] : [available(screen)];
-    return group(state, 'screen', 'screen', controls, label('p', 'moss-card__meta', 'screen_guard'));
-  }
-
-  function renderHeartbeat(state) {
-    const { heartbeat } = state.data;
-    if (!heartbeat) return group(state, 'heartbeat', 'heartbeat', [available(heartbeat)]);
-    const rules = heartbeat.rules || [];
-    const controls = rules.some((rule) => rule.slug === BRIEFING_SLUG) ? [] : [
-      action(state, 'heartbeat', 'heartbeat-preset', 'heartbeat_preset', `${HEARTBEAT}/rules`, {
-        slug: BRIEFING_SLUG, name: tr('heartbeat_preset_name'), kind: 'morning_briefing', schedule_expr: 'daily:08:30',
-      }, (result) => { heartbeat.rules = [...rules, result.rule]; }),
-    ];
-    const list = node('ul', 'moss-modal-list');
-    const rows = rules.map((rule) => {
-      const row = node('li', 'moss-modal-row');
-      const main = node('div', 'moss-modal-row__main');
-      main.append(node('p', 'moss-modal-row__text', rule.name), node('p', 'moss-card__meta fui-num', rule.schedule_expr));
-      row.append(main, toggle(state, 'heartbeat', 'heartbeat-toggle', `${HEARTBEAT}/rules`, rule.enabled, { id: rule.id },
-        (result) => { heartbeat.rules = rules.map((item) => item.id === rule.id ? result.rule : item); }, rule.id),
-      action(state, 'heartbeat', 'heartbeat-run', 'dry_run', `${HEARTBEAT}/rules/${encodeURIComponent(rule.id)}/run`,
-        { dry_run: true }, (result) => [result.triggered ? 'would_trigger' : 'would_skip'], { id: rule.id }));
-      return row;
-    });
-    list.append(...(rows.length ? rows : [label('li', 'moss-card__meta', 'heartbeat_empty')]));
-    return group(state, 'heartbeat', 'heartbeat', controls, list);
-  }
-
-  function renderDistill(state) {
-    const run = action(state, 'distill', 'distill', 'distill', '/api/brain/consolidate', { llm_distill: true }, (result) => {
-      const semantic = result.consolidation?.sleep_llm;
-      if (!semantic || semantic.ok === false) return ['failed'];
-      if (semantic.skipped) return [semantic.skipped === 'no_llm' ? 'unavailable' : 'distill_skipped'];
-      return ['distill_result', { facts: semantic.facts_added, rules: semantic.lessons_added, conflicts: semantic.conflicts_found }];
-    });
-    const section = node('div', 'moss-row moss-row--tight moss-v11-distill');
-    section.append(run, status(state, 'distill'));
-    return section;
-  }
+  const forms = createV11AutonomyForms({ node, label, badge, tr, available, group, action, toggle });
 
   function renderPulse(state) {
-    state.box.replaceChildren(renderScreen(state), renderHeartbeat(state), renderDistill(state));
+    state.box.replaceChildren(forms.renderScreenSettings(state), forms.renderHeartbeatRules(state), forms.renderDistillation(state));
   }
 
   function renderProposals(state, bridge) {
@@ -171,9 +136,10 @@ export function createV11AutonomyView({ root, apiJson, isAdmin, t, onSkillApprov
       row.append(detail);
       for (const decision of ['approve', 'reject']) {
         const path = `${BRIDGE}/proposals/${encodeURIComponent(proposal.id)}/${decision}`;
-        row.append(action(state, 'proposals', `hermes-${decision}`, decision, path, null, () => {
+        row.append(action(state, 'proposals', `hermes-${decision}`, decision, path, null, (result) => {
           bridge.pending_proposals = bridge.pending_proposals.filter((item) => item.id !== proposal.id);
           if (decision === 'approve') onSkillApproved?.();
+          if (result?.mirror_error) return ['mirror_error', { detail: result.mirror_error }];
         }, { id: proposal.id }));
       }
       list.append(row);
@@ -240,7 +206,7 @@ export function createV11AutonomyView({ root, apiJson, isAdmin, t, onSkillApprov
     }
   }
 
-  mount('pulse', 'brain-v11-pulse-box', '#brain-world-model', { screen: SCREEN, heartbeat: HEARTBEAT }, renderPulse);
+  mount('pulse', 'brain-v11-pulse-box', '#brain-world-model', { screen: SCREEN, heartbeat: HEARTBEAT, sleep: SLEEP }, renderPulse);
   mount('jobs', 'brain-v11-hermes-box', '#brain-skills-list', { bridge: BRIDGE, mirror: MIRROR }, renderJobs);
   return { refresh, reset, refreshI18n: () => Object.values(states).filter(({ box }) => !box.hidden).forEach(draw) };
 }

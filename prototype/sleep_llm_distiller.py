@@ -16,6 +16,7 @@ import numpy as np
 from cognitive_utils import SAFETY_BYPASS_RE, normalize_owner_code, redact_secrets
 from hermes_interop import sync_memory_markdown_mirror
 from memory_store import ignore_personal_memory
+from model_endpoint import describe_model_endpoint
 from sag_embedding import (
     NEURAL_VECTOR_DIM, VECTOR_DIM, build_search_scope_clauses, embed_text_local, embed_text_neural,
 )
@@ -45,7 +46,44 @@ def _clean(value, limit: int) -> str:
     return redact_secrets(value).strip()[:limit] if isinstance(value, str) else ""
 
 
+def sleep_distill_target() -> dict[str, str]:
+    return describe_model_endpoint(
+        os.environ.get("MOSS_SLEEP_LLM_BASE_URL", ""), os.environ.get("MOSS_SLEEP_LLM_MODEL", ""),
+    )
+
+
+def _init_preferences(db) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS sleep_distill_preferences (
+        owner_code TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
+    )""")
+
+
+def _opted_in(db, owner) -> bool:
+    row = db.execute("SELECT enabled FROM sleep_distill_preferences WHERE owner_code=?", (owner,)).fetchone()
+    return row is not None and row[0] == 1
+
+
+def sleep_distill_preference(db, owner_code, *, db_lock=None) -> dict:
+    owner = normalize_owner_code(owner_code)
+    with db_lock or _DB_LOCK:
+        _init_preferences(db)
+        enabled = _opted_in(db, owner)
+    return {"owner_code": owner, "enabled": enabled, "target": sleep_distill_target()}
+
+
+def set_sleep_distill_preference(db, owner_code, enabled, *, db_lock=None) -> dict:
+    if type(enabled) is not bool:
+        raise ValueError("enabled must be a boolean")
+    owner = normalize_owner_code(owner_code)
+    with db_lock or _DB_LOCK, db:
+        _init_preferences(db)
+        db.execute("""INSERT INTO sleep_distill_preferences(owner_code, enabled) VALUES (?, ?)
+                      ON CONFLICT(owner_code) DO UPDATE SET enabled=excluded.enabled""", (owner, enabled))
+    return {"owner_code": owner, "enabled": enabled, "target": sleep_distill_target()}
+
+
 def _init_schema(db) -> None:
+    _init_preferences(db)
     db.execute("""CREATE TABLE IF NOT EXISTS sleep_distilled_turns (
         owner_code TEXT, turn_id TEXT, distilled_at TEXT, PRIMARY KEY(owner_code, turn_id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS sleep_llm_budget (
@@ -150,7 +188,7 @@ class _OfflineModel(Exception):
 def _configured_model(max_tokens: int):
     base_url = os.environ.get("MOSS_SLEEP_LLM_BASE_URL", "").strip()
     model = os.environ.get("MOSS_SLEEP_LLM_MODEL", "").strip()
-    if not base_url or not model:
+    if describe_model_endpoint(base_url, model)["kind"] == "unconfigured":
         return None
 
     async def complete(system_prompt, user_prompt):
@@ -330,7 +368,8 @@ async def run_sleep_llm_distillation(db, *, sag, soul=None, rsi=None, data_dir=N
                                      llm_fn=None, daily_token_budget=12000, max_turns=24, db_lock=None) -> dict:
     """Distill conversations with an async or sync two-argument JSON completion callback."""
     if not _RUN_LOCK.acquire(blocking=False):
-        return {"ok": True, "skipped": "in_progress"}
+        return {"ok": True, "owner_code": normalize_owner_code(owner_code),
+                "target": sleep_distill_target(), "skipped": "in_progress"}
     try:
         return await _run(db, sag, soul, rsi, data_dir, normalize_owner_code(owner_code), llm_fn,
                           max(0, int(daily_token_budget)), max(0, int(max_turns)),
@@ -345,11 +384,14 @@ async def _run(db, sag, soul, rsi, data_dir, owner, llm_fn, token_budget, max_tu
     with lock, db:
         _init_schema(db)
         tokens_used, runs = _budget(db, day)
-        stats = {"ok": True, "owner_code": owner, "tokens_used": tokens_used, "runs": runs}
+        stats = {"ok": True, "owner_code": owner, "target": sleep_distill_target(),
+                 "tokens_used": tokens_used, "runs": runs}
+        if not _opted_in(db, owner):
+            return dict(stats, skipped="opt_in_required")
         if tokens_used >= token_budget:
             return dict(stats, skipped="budget_exhausted")
         if llm_fn is None and _configured_model(0) is None:
-            return dict(stats, skipped="no_llm")
+            return dict(stats, skipped="endpoint_unconfigured")
         turns = _recent_turns(db, owner, max_turns)
         prior = (_existing_memory(db, owner, sag, prompt_only=True)
                  + _existing_beliefs(soul, owner, prompt_only=True)) if turns else []
@@ -360,10 +402,12 @@ async def _run(db, sag, soul, rsi, data_dir, owner, llm_fn, token_budget, max_tu
         return dict(stats, skipped="budget_exhausted")
     fn = llm_fn or _configured_model(max_output)
     if fn is None:
-        return dict(stats, skipped="no_llm")
+        return dict(stats, skipped="endpoint_unconfigured")
 
     reserve = input_tokens + max_output
     with lock, db:
+        if not _opted_in(db, owner):
+            return dict(stats, skipped="opt_in_required")
         db.execute("INSERT OR IGNORE INTO sleep_llm_budget(day, updated_at) VALUES (?, ?)", (day, now))
         cur = db.execute("""UPDATE sleep_llm_budget SET tokens_used=tokens_used+?, runs=runs+1, updated_at=?
                             WHERE day=? AND tokens_used+?<=?""", (reserve, now, day, reserve, token_budget))
@@ -388,7 +432,7 @@ async def _run(db, sag, soul, rsi, data_dir, owner, llm_fn, token_budget, max_tu
             charged = input_tokens + min(max_output, _estimate_tokens(raw))
     except _OfflineModel:
         charged = 0
-        outcome = {"skipped": "no_llm"}
+        outcome = {"skipped": "endpoint_unreachable"}
     except Exception as exc:
         outcome = {"ok": False, "error": "llm_request_failed", "error_type": type(exc).__name__}
     finally:
@@ -412,6 +456,8 @@ async def _run(db, sag, soul, rsi, data_dir, owner, llm_fn, token_budget, max_tu
     try:
         with lock, db:
             db.execute("BEGIN IMMEDIATE")
+            if not _opted_in(db, owner):
+                return dict(stats, skipped="opt_in_required")
             evidence = {eid: tid for eid, (tid, previous_doc) in evidence.items() if db.execute(
                 """SELECT 1 FROM turns t JOIN chats c ON c.id=t.chat_id
                    WHERE t.id=? AND t.doc=? AND c.owner_code=? AND NOT EXISTS (

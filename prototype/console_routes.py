@@ -66,8 +66,13 @@ def install_console_routes(
         return state_response(owner_code=req_owner(request), headers={"Cache-Control": "no-store"})
 
     async def health(request):
+        return web.json_response({"status": "ok", "ok": True}, headers={"Cache-Control": "no-store"})
+
+    async def health_diagnostics(request):
+        if (request.get("moss_identity") or {}).get("role") != "CS":
+            raise web.HTTPForbidden()
         return web.json_response({
-            "app": "moss-local-chat", "status": "ok", "pid": os.getpid(), "model": moss.model_name, "model_id": moss.model_id,
+            "app": "moss-local-chat", "status": "ok", "ok": True, "pid": os.getpid(), "model": moss.model_name, "model_id": moss.model_id,
             "personality_id": moss.personality_id,
             "agent_mode": "holojarvis", "local_engine": local_engine(),
             "qwen_backend": qwen_backend, "vulkan_device": vulkan_device, "allow_cpu": allow_cpu,
@@ -77,7 +82,7 @@ def install_console_routes(
             "provider_health": moss.provider_health.snapshot(),
             "memory_backend": "mem0" if moss.index else "sqlite",
             "memory_url": moss.index.url if moss.index else None,
-        })
+        }, headers={"Cache-Control": "no-store"})
 
     async def device_readings(request):
         sample = await device_status.read()
@@ -384,6 +389,7 @@ def install_console_routes(
 
     app.add_routes([
         web.get("/api/health", health),
+        web.get("/api/health/diagnostics", health_diagnostics),
         web.get("/api/state", state),
         web.get("/api/tactical-mode", tactical_mode_get),
         web.post("/api/tactical-mode", tactical_mode_post),

@@ -296,15 +296,19 @@ async def verify_http(root):
             assert (await request("POST", f"{API}/verify", **pcm))["allowed"]
             assert (await request("POST", f"{API}/verify", **wav))["allowed"]
 
-            def assert_rejected(payload, *, reason="mismatch"):
+            def assert_rejected(payload, *, reason="mismatch", include_scores=True):
                 assert payload["text"] == "" and payload["voiceprint_rejected"] is True, payload
-                assert payload["voiceprint_score"] == 0 and payload["voiceprint_threshold"] == .66, payload
+                if include_scores:
+                    assert payload["voiceprint_score"] == 0 and payload["voiceprint_threshold"] == .66, payload
+                else:
+                    assert "voiceprint_score" not in payload and "voiceprint_threshold" not in payload, payload
                 assert payload["voiceprint_reason"] == reason, payload
 
             path = "/api/transcribe"
             for preview in ("1", "0"):
                 assert_rejected(await request("POST", path, data=to_wav(rejected_pcm), cookie=visitor,
-                                              extra={"Content-Type": "audio/wav", "X-MOSS-ASR-Preview": preview}))
+                                              extra={"Content-Type": "audio/wav", "X-MOSS-ASR-Preview": preview}),
+                                include_scores=False)
             voice.transcribe.assert_not_awaited()
             assert (await request("POST", path, **wav))["text"] == "one-shot ASR"
             voice.transcribe.assert_awaited_once()
@@ -326,6 +330,8 @@ async def verify_http(root):
             voice.stream_reset.assert_not_awaited()
             visitor_sid = (await request("POST", f"{stream}/start", cookie=visitor, json={}))["session"]
             await request("POST", f"{stream}/chunk?session={visitor_sid}", 403, **pcm)
+            assert_rejected(await request("POST", commit, cookie=visitor, json={"session": visitor_sid, "preview": True}),
+                            reason="too_short", include_scores=False)
 
             await request("POST", chunk, **{**pcm, "data": rejected_pcm})
             assert_rejected(await request("POST", commit, json={"session": sid, "preview": True}))
@@ -355,6 +361,13 @@ async def verify_http(root):
                 await ws.send_bytes(matched_pcm)
                 assert (await ws_commit("commit", 4))["text"] == "stream ASR"
                 voice.stream_commit.assert_awaited_once()
+
+            async with client.ws_connect("/ws/voice", headers={**headers, "Cookie": f"moss_auth={visitor}"}) as ws:
+                await ws.send_bytes(rejected_pcm)
+                await ws.send_json({"op": "preview", "seq": 1})
+                preview = await ws.receive_json(timeout=3)
+                assert preview["seq"] == 1 and preview["type"] == "preview"
+                assert_rejected(preview, include_scores=False)
 
             long_pcm = b"\x02\x01" * 16_000 + b"\x00\x02" * (24 * 16_000)
             with patch.object(moss.voiceprint, "verify_audio", return_value={"allowed": True, "gated": True}) as verify:

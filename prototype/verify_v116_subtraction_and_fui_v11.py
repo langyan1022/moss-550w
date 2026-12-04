@@ -177,10 +177,12 @@ test('inline autonomy supports CS actions and blocks C, including stale controls
   pulse.dataset.brainPane = 'pulse';
   jobs.dataset.brainPane = 'jobs';
   dialog.append(pulse, jobs);
-  let role = 'C', approved = 0;
+  let role = 'C', approved = 0, dryRuns = 0, sleepEnabled = false;
   const calls = [];
-  const rule = { id: 7, slug: 'fixture', name: 'Check capacity', enabled: true, schedule_expr: 'daily:09:15' };
-  const screen = { ok: true, enabled: false, blocked_apps: ['secret.exe'] };
+  const rule = { id: 7, slug: 'fixture', name: 'Check capacity', enabled: true, schedule_expr: 'daily:09:15',
+    last_evaluated_at: '2026-11-02T09:16:00Z', last_delivered_at: '2026-11-02T09:15:00Z' };
+  const target = { kind: 'local', model: 'test-local-model', endpoint: 'http://127.0.0.1:8080/v1' };
+  const screen = { ok: true, enabled: false, blocked_apps: ['secret.exe'], max_chars: 680, allow_remote_capture: false, target };
   const bridge = { ok: true, enabled: true, write_approval_required: true, model: 'fixture-model', pending_proposals: [
     { id: 'one', name: 'Proposed skill one', markdown: '# First SKILL.md' },
     { id: 'two', name: 'Proposed skill two', markdown: '# Second SKILL.md' },
@@ -188,16 +190,24 @@ test('inline autonomy supports CS actions and blocks C, including stale controls
   const defaultRule = { id: 8, name: 'Morning briefing', enabled: true, schedule_expr: 'daily:08:30', slug: 'morning-briefing-0830' };
   const responses = {
     '/api/brain/screen-companion': screen,
-    '/api/brain/screen-companion/config': { ...screen, enabled: true },
+    '/api/brain/screen-companion/config': (body) => ({ ...screen, enabled: true, ...body }),
     '/api/brain/heartbeat': { ok: true, rules: [rule] },
-    '/api/brain/heartbeat/rules': (body) => ({ ok: true, rule: body.id ? { ...rule, enabled: body.enabled } : defaultRule }),
-    '/api/brain/heartbeat/rules/7/run': { ok: true, triggered: true },
-    '/api/brain/consolidate': { consolidation: { sleep_llm: { ok: true, facts_added: 2, lessons_added: 1, conflicts_found: 0 } } },
+    '/api/brain/heartbeat/rules': (body) => ({ ok: true, rule: body.id ? { ...rule, enabled: body.enabled }
+      : body.slug === 'morning-briefing-0830' ? defaultRule : { id: 9, enabled: true, ...body } }),
+    '/api/brain/heartbeat/rules/7/run': () => (++dryRuns === 1 ? { ok: true, triggered: true }
+      : { ok: true, triggered: false, skipped: 'muted' }),
+    '/api/brain/heartbeat/rules/9': { ok: true },
+    '/api/brain/sleep-distill': { ok: true, enabled: false, target },
+    '/api/brain/sleep-distill/config': (body) => ({ ok: true, enabled: (sleepEnabled = body.enabled), target }),
+    '/api/brain/consolidate': () => ({
+      consolidation: { sleep_llm: sleepEnabled ? { ok: true, facts_added: 2, lessons_added: 1, conflicts_found: 0 }
+        : { ok: true, skipped: 'opt_in_required' } },
+    }),
     '/api/brain/hermes-bridge': bridge,
     '/api/brain/hermes-interop': { ok: true, files: ['MEMORY.md'], skill_count: 2 },
     '/api/brain/hermes-interop/sync': { ok: true, memory: { files: ['MEMORY.md', 'SOUL.md'] }, skills: { skill_count: 3 } },
     '/api/brain/hermes-bridge/probe': { ok: true, reachable: true, latency_ms: 12 },
-    '/api/brain/hermes-bridge/proposals/one/approve': { ok: true },
+    '/api/brain/hermes-bridge/proposals/one/approve': { ok: true, mirror_error: 'Test mirror target unavailable.' },
     '/api/brain/hermes-bridge/proposals/two/reject': { ok: true },
   };
   const view = createV11AutonomyView({
@@ -220,8 +230,11 @@ test('inline autonomy supports CS actions and blocks C, including stale controls
   role = 'CS';
   await view.refresh('pulse');
   await view.refresh('jobs');
-  assert.equal(calls.filter(({ method }) => method === 'GET').length, 4);
+  assert.equal(calls.filter(({ method }) => method === 'GET').length, 5);
   assert.match(pulseBox.textContent, /Screen companion.*Off.*1 app exclusions.*Sensitive windows.*HEARTBEAT.md.*Check capacity/);
+  assert.match(pulseBox.textContent, /Last evaluated.*Last delivered/);
+  assert.deepEqual(pulseBox.querySelectorAll('time').map((item) => item.attributes.datetime),
+    [rule.last_evaluated_at, rule.last_delivered_at]);
   assert.match(hermesBox.textContent, /Hermes bridge.*Manual review.*Proposed skill one.*SKILL.md.*Proposed skill two/);
   const button = (box, action) => {
     const control = box.querySelectorAll('button').find((el) => el.dataset.action === action);
@@ -233,15 +246,51 @@ test('inline autonomy supports CS actions and blocks C, including stale controls
     await settle();
     assert.deepEqual(calls.at(-1), { path: '/api/brain/' + path, method: 'POST', body });
   };
+  const field = (form, tag, name) => form.querySelectorAll(tag).find((item) => item.name === name);
+  const formByLabel = (name) => pulseBox.querySelectorAll('form').find((form) => form.attributes['aria-label'] === name);
+  const submit = async (form) => {
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+  };
   await click(pulseBox, 'screen-toggle', 'screen-companion/config', { enabled: true });
   assert.equal(button(pulseBox, 'screen-toggle').attributes['aria-pressed'], 'true');
+  const screenForm = formByLabel('Screen companion');
+  field(screenForm, 'textarea', 'blocked_apps').value = 'Ledger.exe\n  Incident log  ';
+  field(screenForm, 'input', 'max_chars').value = '880';
+  field(screenForm, 'input', 'allow_remote_capture').checked = true;
+  await submit(screenForm);
+  assert.deepEqual(calls.at(-1), {
+    path: '/api/brain/screen-companion/config', method: 'POST',
+    body: { blocked_apps: ['Ledger.exe', 'Incident log'], max_chars: 880, allow_remote_capture: true },
+  });
+  assert.match(pulseBox.textContent, /Local model.*test-local-model.*127\.0\.0\.1/);
   await click(pulseBox, 'heartbeat-run', 'heartbeat/rules/7/run', { dry_run: true });
   assert.match(pulseBox.textContent, /Rule would trigger/);
+  await click(pulseBox, 'heartbeat-run', 'heartbeat/rules/7/run', { dry_run: true });
+  assert.match(pulseBox.textContent, /alert type is muted/);
   await click(pulseBox, 'heartbeat-toggle', 'heartbeat/rules', { id: 7, enabled: false });
   assert.equal(button(pulseBox, 'heartbeat-toggle').attributes['aria-pressed'], 'false');
   await click(pulseBox, 'heartbeat-preset', 'heartbeat/rules', {
     slug: 'morning-briefing-0830', name: 'Morning briefing', kind: 'morning_briefing', schedule_expr: 'daily:08:30',
   });
+  const heartbeatForm = formByLabel('Add rule');
+  field(heartbeatForm, 'input', 'rule_name').value = 'Night shift handoff';
+  field(heartbeatForm, 'select', 'kind').value = 'hardware_guard';
+  field(heartbeatForm, 'input', 'schedule_expr').value = 'interval:45m';
+  await submit(heartbeatForm);
+  const { slug, ...created } = calls.at(-1).body;
+  assert.match(slug, /^rule-/);
+  assert.deepEqual(created, { name: 'Night shift handoff', kind: 'hardware_guard', schedule_expr: 'interval:45m' });
+  assert.match(pulseBox.textContent, /Night shift handoff/);
+  const remove = pulseBox.querySelectorAll('button').find((control) =>
+    control.dataset.action === 'heartbeat-remove' && Number(control.dataset.ruleId) === 9);
+  remove.dispatchEvent(new Event('click'));
+  await settle();
+  assert.deepEqual(calls.at(-1), { path: '/api/brain/heartbeat/rules/9', method: 'DELETE', body: undefined });
+  assert.doesNotMatch(pulseBox.textContent, /Night shift handoff/);
+  await click(pulseBox, 'distill', 'consolidate', { llm_distill: true });
+  assert.match(pulseBox.textContent, /enable consolidation for this operator/);
+  await click(pulseBox, 'sleep-toggle', 'sleep-distill/config', { enabled: true });
   await click(pulseBox, 'distill', 'consolidate', { llm_distill: true });
   assert.match(pulseBox.textContent, /Facts 2 · Rules 1 · Conflicts 0/);
   await click(hermesBox, 'hermes-probe', 'hermes-bridge/probe');
@@ -250,6 +299,8 @@ test('inline autonomy supports CS actions and blocks C, including stale controls
   assert.match(hermesBox.textContent, /Mirror files 2 · Skills 3/);
   await click(hermesBox, 'hermes-approve', 'hermes-bridge/proposals/one/approve');
   assert.doesNotMatch(hermesBox.textContent, /Proposed skill one/);
+  assert.match(hermesBox.textContent, /Mirror warning.*Test mirror target unavailable/);
+  assert.equal(hermesBox.querySelector('[data-status="proposals"]').dataset.state, 'warn');
   await click(hermesBox, 'hermes-reject', 'hermes-bridge/proposals/two/reject');
   assert.match(hermesBox.textContent, /No pending skill proposals/);
   assert.equal(approved, 1);

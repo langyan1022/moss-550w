@@ -536,7 +536,7 @@
                 <span class="boot-step__badge" id="step-health-badge">WAIT</span>
               </div>
               <div class="boot-step__name">HEALTH</div>
-              <div class="boot-step__sub">/api/health 就绪校验</div>
+              <div class="boot-step__sub">后端实例就绪校验</div>
             </li>
             <li class="boot-step" id="step-handoff" data-state="wait">
               <div class="boot-step__top">
@@ -727,7 +727,7 @@
         statusTextEl.textContent = status.detail || (
           idx === 0 ? '正在定位本地 Python 与工作区…'
             : idx === 1 ? '正在静默拉起 MOSS serve.py 后端…'
-              : '正在校验 /api/health 就绪状态…'
+              : '正在校验后端实例就绪状态…'
         );
       }
 

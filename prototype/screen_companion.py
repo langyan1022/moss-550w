@@ -28,16 +28,22 @@ def init_schema(db, *, db_lock=None) -> None:
             enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
             include_keyframe INTEGER NOT NULL DEFAULT 0 CHECK(include_keyframe IN (0, 1)),
             max_chars INTEGER NOT NULL DEFAULT 680 CHECK(max_chars BETWEEN 200 AND 1200),
-            blocked_apps TEXT NOT NULL DEFAULT '[]'
+            blocked_apps TEXT NOT NULL DEFAULT '[]',
+            allow_remote_capture INTEGER NOT NULL DEFAULT 0 CHECK(allow_remote_capture IN (0, 1))
         )""")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(screen_companion_config)")}
+        if "allow_remote_capture" not in columns:
+            db.execute("""ALTER TABLE screen_companion_config ADD COLUMN allow_remote_capture
+                        INTEGER NOT NULL DEFAULT 0 CHECK(allow_remote_capture IN (0, 1))""")
 
 
 def _read_config(db) -> dict:
-    row = db.execute("SELECT enabled, include_keyframe, max_chars, blocked_apps "
+    row = db.execute("SELECT enabled, include_keyframe, max_chars, blocked_apps, allow_remote_capture "
                      "FROM screen_companion_config WHERE id = 1").fetchone()
     if row is None:
-        return {"enabled": False, "include_keyframe": False, "max_chars": DEFAULT_MAX_CHARS, "blocked_apps": []}
-    enabled, include_keyframe, max_chars, blocked_json = row
+        return {"enabled": False, "include_keyframe": False, "max_chars": DEFAULT_MAX_CHARS,
+                "blocked_apps": [], "allow_remote_capture": False}
+    enabled, include_keyframe, max_chars, blocked_json, allow_remote_capture = row
     try:
         blocked_apps = json.loads(blocked_json)
         if not isinstance(blocked_apps, list) or not all(isinstance(app, str) for app in blocked_apps):
@@ -45,7 +51,8 @@ def _read_config(db) -> dict:
     except (TypeError, ValueError):
         enabled, blocked_apps = False, []  # Fail closed if the security exclusions cannot be read.
     return {"enabled": enabled == 1, "include_keyframe": include_keyframe == 1,
-            "max_chars": max_chars, "blocked_apps": blocked_apps}
+            "max_chars": max_chars, "blocked_apps": blocked_apps,
+            "allow_remote_capture": allow_remote_capture == 1}
 
 
 def get_screen_companion_config(db, db_lock) -> dict:
@@ -62,9 +69,9 @@ def update_screen_companion_config(db, db_lock, config: Mapping) -> dict:
     if not isinstance(config, Mapping):
         raise ValueError("screen companion config must be an object")
     changes = dict(config)
-    if changes.keys() - {"enabled", "include_keyframe", "max_chars", "blocked_apps"}:
+    if changes.keys() - {"enabled", "include_keyframe", "max_chars", "blocked_apps", "allow_remote_capture"}:
         raise ValueError("unknown screen companion config field")
-    for key in ("enabled", "include_keyframe"):
+    for key in ("enabled", "include_keyframe", "allow_remote_capture"):
         if key in changes and not isinstance(changes[key], bool):
             raise ValueError(f"{key} must be a boolean")
     if "max_chars" in changes:
@@ -81,11 +88,12 @@ def update_screen_companion_config(db, db_lock, config: Mapping) -> dict:
         init_schema(db)
         current = {**_read_config(db), **changes}
         db.execute("""INSERT INTO screen_companion_config
-            (id, enabled, include_keyframe, max_chars, blocked_apps) VALUES (1, ?, ?, ?, ?)
+            (id, enabled, include_keyframe, max_chars, blocked_apps, allow_remote_capture) VALUES (1, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, include_keyframe=excluded.include_keyframe,
-            max_chars=excluded.max_chars, blocked_apps=excluded.blocked_apps""",
+            max_chars=excluded.max_chars, blocked_apps=excluded.blocked_apps,
+            allow_remote_capture=excluded.allow_remote_capture""",
             (current["enabled"], current["include_keyframe"], current["max_chars"],
-             json.dumps(current["blocked_apps"], ensure_ascii=False)))
+             json.dumps(current["blocked_apps"], ensure_ascii=False), current["allow_remote_capture"]))
         return current
 
 

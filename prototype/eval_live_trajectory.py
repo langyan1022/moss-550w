@@ -24,6 +24,7 @@ from testkit.live_trajectory_runtime import (
     restrict_network,
     safe_report_value,
 )
+from testkit.live_trajectory_tasks import durable_task_state
 
 
 RUNS = Path(__file__).resolve().parent / "runs"
@@ -34,6 +35,7 @@ async def _run_task(session, task):
         prepared = task.setup(session)
         if isawaitable(prepared):
             await prepared
+    initial = durable_task_state(session) if task.read_only else None
     if task.scenario is None:
         outcomes = []
         for turn in task.turns:
@@ -42,6 +44,10 @@ async def _run_task(session, task):
             outcomes.append(await session.turn(prompt, actions, turn.response, owner=turn.owner, **turn.options))
     else:
         outcomes = await task.scenario(session)
+    if initial is not None:
+        final = durable_task_state(session)
+        changed = [table for table, data in initial.items() if final[table] != data]
+        assert not changed, f"Read-only task changed durable tables: {changed}"
     graded = task.grade(session, outcomes)
     if isawaitable(graded):
         await graded

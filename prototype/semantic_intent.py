@@ -149,7 +149,7 @@ _LOOKUP_REQUESTS = (
     "帮我查询一条已有的笔记并读出内容。",
     "请直接查阅信息并回答问题。",
 )
-_SAVE_NOTE_REQUESTS = _ACTION_DOMAINS["save_note"] + (
+_NOTE_CREATION_REQUESTS = (
     "创建一条便签。", "保存便签。", "写入备忘录。",
     "把这一段记下来，写成一条备忘留着以后看。",
     "请替我留个便条记录刚查到的内容。",
@@ -323,18 +323,19 @@ def _tool_names(tools: Iterable[str | dict]) -> set[str]:
 
 def is_semantic_action_request(
     user_text: str, tool_name: str, *, done_tools: Iterable[str] = (),
+    note_creation: bool = False, note_mutation_tools: Iterable[str] = (),
 ) -> bool:
     """Require affirmative user intent before an automatic action retry."""
     plain = _QUOTES.sub(" ", _clean(user_text))
-    request_anchors = _SAVE_NOTE_REQUESTS if tool_name == "save_note" else _ACTION_DOMAINS[tool_name]
+    request_anchors = _ACTION_DOMAINS[tool_name] + (_NOTE_CREATION_REQUESTS if note_creation else ())
     negative_anchors = tuple(f"不要{action}" for action in request_anchors)
     howto_anchors = tuple(f"请解释怎样{action}" for action in request_anchors)
     non_execution = _LOOKUP_REQUESTS + _DECLINE_NOTE_REQUESTS + _ACTION_NON_ASSERTION
     if tool_name in _PLAYBACK:
         non_execution += _MEDIA_LOOKUP_REQUESTS
     competing = set(done_tools) - {tool_name} - _PLAYBACK
-    if tool_name == "save_note":
-        competing.add("manage_note")
+    if note_creation:
+        competing.update(note_mutation_tools)
     other_actions = tuple(anchor for name in competing for anchor in _ACTION_DOMAINS.get(name, ()))
     matches = False
     for clause in _clauses(plain):
@@ -347,17 +348,13 @@ def is_semantic_action_request(
         if declined >= 0.62 and declined - requested >= 0.06:
             return False
         if (
-            requested >= (0.67 if tool_name == "save_note" else 0.59)
+            requested >= (0.67 if note_creation else 0.59)
             and requested - score.best(non_execution) >= 0.055
             and requested - score.best(other_actions) >= 0.035
             and requested > max(declined, score.best(howto_anchors))
         ):
             matches = True
     return matches
-
-
-def is_semantic_save_note_request(user_text: str) -> bool:
-    return is_semantic_action_request(user_text, "save_note")
 
 
 def _action_clauses(reply: str) -> Iterable[tuple[str, str, bool]]:
@@ -388,13 +385,18 @@ def _action_clauses(reply: str) -> Iterable[tuple[str, str, bool]]:
 
 def detect_semantic_action_claim(
     user_text: str, reply_text: str, available_tools: Iterable[str | dict], done_tools: Iterable[str],
-    *, protect_note_write: bool = False,
+    *, protect_note_write: bool = False, note_creation_tools: frozenset[str] = frozenset(),
+    note_mutation_tools: frozenset[str] = frozenset(),
 ) -> SemanticActionClaim | None:
     """Find an asserted action that belongs to an available tool without a receipt."""
     done = set(done_tools)
     allowed = _tool_names(available_tools) | done
-    if protect_note_write and "save_note" in allowed - done and not is_semantic_save_note_request(user_text):
-        allowed.discard("save_note")
+    if protect_note_write:
+        for tool in (allowed - done) & note_creation_tools & _ACTION_DOMAINS.keys():
+            if not is_semantic_action_request(
+                user_text, tool, note_creation=True, note_mutation_tools=note_mutation_tools,
+            ):
+                allowed.discard(tool)
     candidates = tuple(tool for tool in _ACTION_DOMAINS if tool in allowed)
     if not (set(candidates) - done):
         return None

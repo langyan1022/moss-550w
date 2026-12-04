@@ -20,7 +20,7 @@ from sag_embedding import format_auto_recall_evidence, format_search_evidence
 from sag_folder_watcher import KnowledgeFolderWatcher
 from sag_reranker import rerank_sag_hits
 from sag_sources import add_knowledge_folder, sync_knowledge_folder
-from sleep_llm_distiller import run_sleep_llm_distillation
+from sleep_llm_distiller import run_sleep_llm_distillation, set_sleep_distill_preference, sleep_distill_preference
 
 
 SECRET = "sk-v112-F9u3XtE4JQ5rbL7m"
@@ -91,8 +91,12 @@ async def verify_sleep(moss, data: Path) -> None:
         return json.dumps(extraction, ensure_ascii=False)
 
     kwargs = dict(sag=moss.sag, soul=moss.soul, rsi=moss.rsi, data_dir=data, db_lock=moss._db_lock)
+    opted_out = await run_sleep_llm_distillation(db, **kwargs, llm_fn=llm)
+    assert opted_out["ok"] and opted_out["skipped"] == "opt_in_required" and not calls, opted_out
+    set_sleep_distill_preference(db, "MOSS", True, db_lock=moss._db_lock)
+    assert not sleep_distill_preference(db, "OP02", db_lock=moss._db_lock)["enabled"]
     offline = await run_sleep_llm_distillation(db, **kwargs)
-    assert offline["ok"] and offline["skipped"] == "no_llm", offline
+    assert offline["ok"] and offline["skipped"] == "endpoint_unconfigured", offline
     first, concurrent = await asyncio.gather(*(
         run_sleep_llm_distillation(db, **kwargs, llm_fn=llm) for _ in range(2)
     ))
@@ -118,6 +122,9 @@ async def verify_sleep(moss, data: Path) -> None:
     assert repeated["ok"] and repeated["facts_deduplicated"] == 1 and repeated["facts_added"] == 0, repeated
     used, runs = db.execute("SELECT tokens_used,runs FROM sleep_llm_budget").fetchone()
     assert used > 0 and runs == 2, (used, runs)
+    guest_opt_out = await run_sleep_llm_distillation(db, **kwargs, llm_fn=llm, owner_code="OP02")
+    assert guest_opt_out["skipped"] == "opt_in_required" and len(calls) == 2
+    set_sleep_distill_preference(db, "OP02", True, db_lock=moss._db_lock)
     exhausted = await run_sleep_llm_distillation(db, **kwargs, llm_fn=llm, owner_code="OP02", daily_token_budget=used)
     assert exhausted["ok"] and exhausted["skipped"] == "budget_exhausted" and len(calls) == 2, exhausted
 
@@ -159,6 +166,12 @@ async def verify_consolidation(moss) -> None:
         used_before, = moss.db.execute("SELECT tokens_used FROM sleep_llm_budget").fetchone()
         with patch.dict(os.environ, {"MOSS_SLEEP_LLM_BASE_URL": str(upstream.make_url("/v1")),
                                      "MOSS_SLEEP_LLM_MODEL": "sleep-test"}):
+            skipped = await moss.consolidator.run_consolidation_async(owner_code=owner, enable_llm=True)
+            assert skipped["sleep_llm"]["skipped"] == "opt_in_required" and not calls, skipped
+            preference = set_sleep_distill_preference(moss.db, owner, True, db_lock=moss._db_lock)
+            assert preference["target"] == {
+                "kind": "local", "model": "sleep-test", "endpoint": str(upstream.make_url("/")).rstrip("/"),
+            }, preference
             malformed = await moss.consolidator.run_consolidation_async(owner_code=owner, enable_llm=True)
             assert malformed["sleep_llm"]["error"] == "invalid_llm_output", malformed
             assert not moss.db.execute("SELECT 1 FROM sleep_distilled_turns WHERE turn_id=?", (evidence_id,)).fetchone()
@@ -167,6 +180,77 @@ async def verify_consolidation(moss) -> None:
         used_after, = moss.db.execute("SELECT tokens_used FROM sleep_llm_budget").fetchone()
     assert len(calls) == 2 and used_after == used_before + 2 * 174, (len(calls), used_before, used_after)
     print("  [OK] opt-in consolidation, OpenAI-compatible JSON transport and retry after malformed output")
+
+
+async def verify_opt_out_during_distillation(moss) -> None:
+    owner = "OP04"
+    evidence_id = "sleep-revoked"
+    statement = "The bypass valve uses a four millimeter retaining pin."
+    put_turn(moss.db, evidence_id, statement, owner=owner)
+    lock = moss._db_lock
+    set_sleep_distill_preference(moss.db, owner, True, db_lock=lock)
+
+    async def revoke_during_request(_system, prompt):
+        assert evidence_id in prompt
+        set_sleep_distill_preference(moss.db, owner, False, db_lock=lock)
+        return {"facts": [{"content": statement, "category": "fact", "confidence": 0.93,
+                           "evidence_turn_id": evidence_id}], "lessons": [], "conflicts": []}
+
+    result = await run_sleep_llm_distillation(
+        moss.db, sag=moss.sag, soul=moss.soul, owner_code=owner, db_lock=lock, llm_fn=revoke_during_request,
+    )
+    assert result["skipped"] == "opt_in_required", result
+    assert not moss.db.execute("SELECT 1 FROM sleep_distilled_turns WHERE turn_id=?", (evidence_id,)).fetchone()
+    assert not moss.db.execute("SELECT 1 FROM sag_events WHERE owner_code=? AND source='sleep_llm'", (owner,)).fetchone()
+    with patch.dict(os.environ, {"MOSS_SLEEP_LLM_BASE_URL": "https://fixture:secret@example.invalid/private?key=token",
+                                 "MOSS_SLEEP_LLM_MODEL": "destination-fixture"}):
+        target = sleep_distill_preference(moss.db, owner, db_lock=lock)["target"]
+    assert target == {"kind": "cloud", "model": "destination-fixture", "endpoint": "https://example.invalid"}
+    print("  [OK] revocation discards in-flight distillation and endpoint status omits secrets")
+
+
+async def verify_scheduled_review_permissions(moss) -> None:
+    from brain.registry import TOOL_BY_NAME, scheduled_tool_action_allowed
+
+    assert scheduled_tool_action_allowed("review_self_lessons", {"action": "list"})
+    assert scheduled_tool_action_allowed("review_self_lessons", {})
+    assert not scheduled_tool_action_allowed("review_self_lessons", {"action": "iterate"})
+    assert not scheduled_tool_action_allowed("review_self_lessons", {"action": "retire"})
+    actions = ("review_self_lessons", "consolidate_world_model", "play_song")
+    schemas = [TOOL_BY_NAME[name].schema for name in actions]
+
+    async def fake_holo(**kwargs):
+        dispatch = kwargs["dispatch"]
+        for action in ("iterate", "retire"):
+            denied = await dispatch("review_self_lessons", {"action": action, "lesson_id": 5})
+            assert denied.status == "denied", denied
+        listed = await dispatch("review_self_lessons", {"action": "list"})
+        assert listed.status != "denied", listed
+        previous_reads = latest.call_count
+        snapshot = await dispatch("consolidate_world_model", {})
+        assert snapshot.ok and str(snapshot) == "已有世界模型快照。", snapshot
+        assert latest.call_count == previous_reads + 1
+        playback = await dispatch("play_song", {"title": "Night Ferry"})
+        assert playback.status == "denied", playback
+        return "NO_ALERT"
+
+    with (
+        patch("brain.engine.select_tools_for_turn", return_value=schemas),
+        patch("assistant_brain.run_holo", side_effect=fake_holo),
+        patch.object(moss, "run_rsi_cycle") as iterate,
+        patch.object(moss.rsi, "retire_lesson") as retire,
+        patch.object(moss.consolidator, "run_consolidation_async") as consolidate,
+        patch.object(moss.consolidator, "latest_snapshot", return_value={
+            "summary": "已有世界模型快照。", "world_model": {},
+        }) as latest,
+    ):
+        result = await moss.ask_scheduled_prompt("检查已登记的迭代经验。", extra_allowed_tools=list(actions))
+        assert result["reply"] == "NO_ALERT", result
+    iterate.assert_not_called()
+    retire.assert_not_called()
+    consolidate.assert_not_called()
+    assert all(call.kwargs == {"owner_code": "MOSS"} for call in latest.call_args_list)
+    print("  [OK] scheduled capability checks action verbs and denies persistent or playback effects")
 
 
 def verify_ranking(sag, root: Path) -> None:
@@ -254,6 +338,18 @@ async def verify_watcher(moss, root: Path, data: Path) -> None:
                     assert status["synced_folders"] >= 1 and status["total_changes"] >= 3, status
                 else:
                     assert "watcher" not in payload
+        guest_headers = {**headers, "Cookie": f"moss_auth={cookie}"}
+        async with client.get("/api/brain/sleep-distill", headers=guest_headers) as response:
+            settings = await response.json()
+            assert response.status == 200 and settings["owner_code"] == "OP02" and settings["enabled"], settings
+        async with client.post("/api/brain/sleep-distill/config", headers=guest_headers,
+                               json={"enabled": False, "owner_code": "MOSS"}) as response:
+            assert response.status == 400, await response.text()
+        async with client.post("/api/brain/sleep-distill/config", headers=guest_headers,
+                               json={"enabled": False}) as response:
+            settings = await response.json()
+            assert response.status == 200 and settings["owner_code"] == "OP02" and not settings["enabled"]
+        assert sleep_distill_preference(moss.db, "MOSS", db_lock=moss._db_lock)["enabled"]
     assert not watcher.status()["running"]
     print("  [OK] stat-only idle scans, add/update/delete sync, watcher lifecycle and CS/C HTTP permissions")
 
@@ -266,6 +362,8 @@ async def main(root: Path) -> None:
     try:
         await verify_sleep(moss, data)
         await verify_consolidation(moss)
+        await verify_scheduled_review_permissions(moss)
+        await verify_opt_out_during_distillation(moss)
         with patch("sag_reranker._cross_encoder_scores", return_value=None):
             verify_ranking(moss.sag, root)
             verify_neural_passages()

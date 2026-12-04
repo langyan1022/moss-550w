@@ -21,7 +21,7 @@ KINDS = frozenset({"morning_briefing", "folder_digest", "calendar_guard", "hardw
 _DEFAULT_LOCK = RLock()
 _PAYLOAD_LIMIT = 8192
 _BRIEFING_LIMIT = 185
-_RETRY_REASONS = {"dnd", "quiet_hours", "cooldown", "disabled", "hardware_unavailable"}
+_RETRY_REASONS = {"dnd", "quiet_hours", "cooldown", "disabled", "hardware_unavailable", "muted"}
 
 
 def _now(now_dt=None):
@@ -59,8 +59,27 @@ def _create_schema(db):
         created_at TEXT NOT NULL,
         last_checked_at TEXT,
         folder_snapshot_json TEXT,
+        last_evaluated_at TEXT,
+        last_delivered_at TEXT,
         UNIQUE(owner_code, slug)
     )""")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(heartbeat_rules)")}
+    migrations = {
+        "last_evaluated_at": "COALESCE(last_checked_at, last_run_at)",
+        "last_delivered_at": "last_run_at",
+    }
+    pending = [(column, legacy) for column, legacy in migrations.items() if column not in columns]
+    if pending:
+        db.execute("SAVEPOINT heartbeat_migration")
+        try:
+            for column, legacy in pending:
+                db.execute(f"ALTER TABLE heartbeat_rules ADD COLUMN {column} TEXT")
+                db.execute(f"UPDATE heartbeat_rules SET {column} = {legacy}")
+        except BaseException:
+            db.execute("ROLLBACK TO heartbeat_migration")
+            raise
+        finally:
+            db.execute("RELEASE heartbeat_migration")
 
 
 def init_schema(db, *, db_lock=None):
@@ -281,6 +300,9 @@ def _suppression(rule, config, now, force):
         return None
     if not rule.get("enabled", True):
         return "disabled"
+    alert_kind = f"heartbeat_{rule['kind']}".lower()
+    if alert_kind in {str(kind).strip().lower() for kind in config.get("muted_kinds") or ()}:
+        return "muted"
     if not rule.get("quiet_respect", True):
         return None
     if config["dnd"]:
@@ -291,7 +313,7 @@ def _suppression(rule, config, now, force):
         minute = now.hour * 60 + now.minute
         if (start <= minute < end) or (start > end and (minute >= start or minute < end)):
             return "quiet_hours"
-    previous = _parse_stamp(rule.get("last_run_at"), now.tzinfo)
+    previous = _parse_stamp(rule.get("last_delivered_at") or rule.get("last_run_at"), now.tzinfo)
     if previous and now.timestamp() - previous.timestamp() < _cooldown(rule.get("cooldown_minutes", 60)) * 60:
         return "cooldown"
     return None
@@ -331,7 +353,7 @@ def _folder_changes(db, rule, owner, options, now):
         previous = json.loads(saved)
         changed = {key for key in previous.keys() | current.keys() if previous.get(key) != current.get(key)}
     else:
-        since = _parse_stamp(rule.get("last_run_at") or rule.get("created_at"), now.tzinfo)
+        since = _parse_stamp(rule.get("last_delivered_at") or rule.get("last_run_at") or rule.get("created_at"), now.tzinfo)
         changed = set(current) if since is None else {
             str(folder["id"]) for folder in folders
             if (created := _parse_stamp(folder.get("created_at"), now.tzinfo)) and created > since
@@ -489,9 +511,25 @@ def evaluate_heartbeat_rule(rule, *, db, sag=None, watcher=None, pulse_config=No
     return result
 
 
+def _record_evaluation(db, rule, now, status, *, slot_consumed=False, delivered=False, fingerprint=None):
+    timestamp = _stamp(now)
+    completed_at = timestamp if slot_consumed else rule["last_checked_at"]
+    delivered_at = timestamp if delivered else rule["last_delivered_at"]
+    snapshot = json.dumps(fingerprint) if fingerprint is not None else rule["folder_snapshot_json"]
+    record = (timestamp, delivered_at, completed_at, status, snapshot)
+    if record == tuple(rule[key] for key in (
+        "last_evaluated_at", "last_delivered_at", "last_checked_at", "last_status", "folder_snapshot_json",
+    )):
+        return
+    with nullcontext() if db.in_transaction else db:
+        db.execute("""UPDATE heartbeat_rules SET last_evaluated_at=?, last_delivered_at=?, last_checked_at=?,
+            last_status=?, folder_snapshot_json=?, last_run_at=? WHERE owner_code=? AND id=?""",
+                   (*record, delivered_at, rule["owner_code"], rule["id"]))
+
+
 def run_heartbeat_rule(db, owner_code, rule_id, *, db_lock=None, sag=None, watcher=None, pulse_config=None,
                        now_dt=None, force=False, due_only=False, readiness=None, hardware=None):
-    """Evaluate and record a fresh owner-scoped rule atomically on the shared connection."""
+    """Evaluate a fresh rule. Scheduled runs wait for Pulse to confirm delivery."""
     lock = db_lock or getattr(sag, "_lock", None) or _DEFAULT_LOCK
     owner, now = normalize_owner_code(owner_code), _now(now_dt)
     with lock:
@@ -503,14 +541,29 @@ def run_heartbeat_rule(db, owner_code, rule_id, *, db_lock=None, sag=None, watch
             return _skip("not_due")
         config = {**DEFAULT_CONFIG, **(pulse_config or {})}
         result, fingerprint = _evaluate(rule, db, watcher, config, now, force, readiness, hardware)
-        status = "triggered" if result["triggered"] else result["skipped"]
-        checked_at = rule["last_checked_at"] if status in _RETRY_REASONS else _stamp(now)
-        last_run_at = _stamp(now) if result["triggered"] else rule["last_run_at"]
-        snapshot = json.dumps(fingerprint) if fingerprint is not None else rule["folder_snapshot_json"]
-        if (last_run_at, status, checked_at, snapshot) != (rule["last_run_at"], rule["last_status"],
-                                                           rule["last_checked_at"], rule["folder_snapshot_json"]):
-            with nullcontext() if db.in_transaction else db:
-                db.execute("""UPDATE heartbeat_rules SET last_run_at=?, last_status=?, last_checked_at=?,
-                    folder_snapshot_json=? WHERE owner_code=? AND id=?""",
-                           (last_run_at, status, checked_at, snapshot, owner, rule_id))
+        awaiting_delivery = due_only and result["triggered"]
+        status = result.get("skipped") or ("pending_delivery" if awaiting_delivery else "triggered")
+        _record_evaluation(
+            db, rule, now, status, slot_consumed=not awaiting_delivery and status not in _RETRY_REASONS,
+            delivered=result["triggered"] and not awaiting_delivery,
+            fingerprint=None if awaiting_delivery else fingerprint,
+        )
+        if awaiting_delivery:
+            result["_delivery_snapshot"] = fingerprint
         return {**result, "rule": _public_rule(_get_rule(db, owner, rule_id))}
+
+
+def deliver_scheduled_heartbeat(db, result, *, db_lock, now_dt, emit):
+    """Deliver on the Pulse event loop and finalize only the evaluation that still owns this slot."""
+    prepared = result["rule"]
+    now = _now(now_dt)
+    with db_lock:
+        rule = _get_rule(db, prepared["owner_code"], prepared["id"])
+        if rule is None or _public_rule(rule) != prepared or not heartbeat_rule_due(rule, now):
+            return
+        delivered = bool(emit(result["payload"], prepared))
+        _record_evaluation(
+            db, rule, now, "delivered" if delivered else "not_delivered",
+            slot_consumed=delivered, delivered=delivered,
+            fingerprint=result.get("_delivery_snapshot") if delivered else None,
+        )

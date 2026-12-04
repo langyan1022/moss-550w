@@ -1,5 +1,5 @@
 const MOSS_CACHE_PREFIX = 'moss-fui-';
-const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.1.5-shell-v1`;
+const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.2-shell-v1`;
 const PRECACHE_URLS = [
   '/mobile',
   '/vendor/fui.css',
@@ -103,8 +103,11 @@ self.addEventListener('push', (event) => {
       payload.body = event.data.text() || payload.body;
     }
   }
-  event.waitUntil(
-    self.registration.showNotification(payload.title || 'MOSS 550W', {
+  event.waitUntil((async () => {
+    const state = await caches.open('moss-push-session-v1');
+    const owner = await (await state.match('/moss-push-owner'))?.text();
+    if (owner && payload.owner_code !== owner) return;
+    await self.registration.showNotification(payload.title || 'MOSS 550W', {
       body: payload.body || '',
       icon: '/vendor/logos/550w.svg',
       badge: '/vendor/logos/550w.svg',
@@ -120,8 +123,8 @@ self.addEventListener('push', (event) => {
         owner_code: payload.owner_code || 'MOSS',
         action_token: payload.action_token || '',
       },
-    }),
-  );
+    });
+  })());
 });
 
 function sendSwAlertFeedback(data, accepted) {

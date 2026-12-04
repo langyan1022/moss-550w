@@ -30,7 +30,7 @@ for (let i=0; i<32000; i++) wave.writeInt16LE(Math.round(2000*Math.sin(i/12)),44
       if (p.startsWith('/conversation-assets/')) return route.fulfill({path:path.join(root,'static',p.slice(1)),contentType:'text/javascript'});
       if (p.startsWith('/js/') || p.startsWith('/vendor/') || p.startsWith('/static/'))
         return route.fulfill({path:path.join(p.startsWith('/static/')?root:path.join(root,'fui/public'), p.slice(1)),contentType:'text/javascript'});
-      if (p === '/api/health') return route.fulfill({json:{app:'moss-local-chat'}});
+      if (p === '/api/health') return route.fulfill({json:{status:'ok',ok:true}});
       if (p === '/api/state') return route.fulfill({json:state});
       if (p === '/api/message') { requests.push(route); return; }
       if (p.startsWith('/api/speak')) {

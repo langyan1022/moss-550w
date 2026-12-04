@@ -134,27 +134,33 @@ impl BackendManager {
 
     pub fn probe_health_with_timeout(&self, timeout: Duration) -> Option<HealthProbe> {
         let client = build_loopback_client(timeout)?;
-        let base_url = {
+        let (base_url, prototype_dir) = {
             let guard = self.lock_inner();
-            guard.url.clone()
+            (guard.url.clone(), guard.prototype_dir.clone())
         };
-        let health_url = format!("{base_url}/api/health");
-        let response = client.get(&health_url).send().ok()?;
+        let instance_path = prototype_dir?.join("data").join("instance.json");
+        let instance: Value = serde_json::from_str(&fs::read_to_string(instance_path).ok()?).ok()?;
+        if instance.get("port").and_then(Value::as_u64) != Some(BACKEND_PORT.into()) {
+            return None;
+        }
+        let token = instance.get("token").and_then(Value::as_str).filter(|t| !t.is_empty())?;
+        let health_url = format!("{base_url}/api/health/diagnostics");
+        let response = client.get(&health_url).header("X-MOSS-Instance-Token", token).send().ok()?;
         if response.status() != reqwest::StatusCode::OK {
             return None;
         }
         let payload: Value = response.json().ok()?;
         let app_name = payload.get("app").and_then(Value::as_str)?;
         let ready = payload.get("status").and_then(Value::as_str) == Some("ok")
-            || payload.get("ok").and_then(Value::as_bool) == Some(true);
+            && payload.get("ok").and_then(Value::as_bool) == Some(true);
         if app_name != EXPECTED_HEALTH_APP || !ready {
             return None;
         }
-        let pid = payload
-            .get("pid")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok());
-        Some(HealthProbe { pid })
+        let pid = payload.get("pid").and_then(Value::as_u64)?;
+        if instance.get("pid").and_then(Value::as_u64) != Some(pid) {
+            return None;
+        }
+        Some(HealthProbe { pid: Some(u32::try_from(pid).ok()?) })
     }
 
     pub fn ensure_started(&self) -> BackendStatus {
@@ -283,7 +289,7 @@ impl BackendManager {
             guard.child = Some(child);
         }
 
-        // 5. Poll /api/health up to 30 seconds.
+        // 5. Poll authenticated instance health up to 30 seconds.
         let deadline = Instant::now() + Duration::from_secs(HEALTH_POLL_TIMEOUT_SECS);
         while Instant::now() < deadline {
             if self.shutdown_requested.load(Ordering::SeqCst) {
@@ -338,7 +344,7 @@ impl BackendManager {
             guard.pid = None;
             guard.state = "error".to_string();
             guard.detail = format!(
-                "Timed out waiting {}s for MOSS 550W /api/health. Check desktop-shell.log.",
+                "Timed out waiting {}s for MOSS 550W instance health. Check desktop-shell.log.",
                 HEALTH_POLL_TIMEOUT_SECS
             );
             (child, snapshot_from_guard(&guard))

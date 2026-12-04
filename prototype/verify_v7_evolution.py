@@ -406,7 +406,7 @@ async def verify_mobile_offline_shell(cli: TestClient, sw_script: str) -> None:
             assert not missing, (path, sorted(missing))
 
 
-async def test_pillar_5_bandit_pwa_and_push(moss: Moss, cli: TestClient, cs_cookie: str, origin: str):
+async def test_pillar_5_bandit_pwa_and_push(moss: Moss, cli: TestClient, cs_cookie: str, c_cookie: str, origin: str):
     ctx = "desk_morning"
     moss.pulse.record_bandit_outcome("ram_low", ctx, accepted=False)
     moss.pulse.record_bandit_outcome("ram_low", ctx, accepted=False)
@@ -440,6 +440,32 @@ async def test_pillar_5_bandit_pwa_and_push(moss: Moss, cli: TestClient, cs_cook
     }
     r_sub = await cli.post("/api/push/subscribe", json=sub, headers={"Origin": origin}, cookies={"moss_auth": cs_cookie})
     assert r_sub.status == 200 and (await r_sub.json()).get("subscribed") is True
+
+    async def mobile_post(path, payload, cookie=c_cookie):
+        return await cli.post(path, json=payload, headers={"Origin": origin}, cookies={"moss_auth": cookie})
+
+    # A browser subscription may follow a signed-in operator only with its existing keys.
+    switch = {"subscription": sub, "owner_code": "ALFA", "rebind": True}
+    assert (await mobile_post("/api/push/subscribe", {**switch, "owner_code": "MOSS"})).status == 409
+    assert (await mobile_post("/api/push/subscribe", {**switch, "rebind": False})).status == 400
+    assert moss.webpush.subscription_count(owner_code="MOSS") == 1
+    assert (await mobile_post("/api/push/subscribe", switch)).status == 200
+    assert moss.webpush.subscription_count(owner_code="MOSS") == 0
+    assert moss.webpush.subscription_count(owner_code="ALFA") == 1
+    assert (await mobile_post("/api/push/subscribe", {**switch, "owner_code": "MOSS"}, cs_cookie)).status == 200
+
+    def alert(owner):
+        return moss.pulse._emit_alert(kind="fixture-check", level="info", title="Fixture reminder",
+                                      body="Test", dedup_key=f"verify-v7-{owner}", cooldown_sec=0,
+                                      owner_code=owner, bypass_budget=True)
+
+    own, other = alert("ALFA"), alert("MOSS")
+    assert own and other
+    own_response = await mobile_post(f"/api/proactive/alerts/{own['id']}/dismiss", {"accepted": False})
+    foreign_response = await mobile_post(f"/api/proactive/alerts/{other['id']}/dismiss", {"accepted": False})
+    assert own_response.status == foreign_response.status == 200
+    assert await own_response.json() == {"dismissed": True, "accepted": False}
+    assert await foreign_response.json() == {"dismissed": False, "accepted": False}
 
     class _Resp410:
         status_code = 410
@@ -527,7 +553,7 @@ async def main():
                     test_pillar_4_cognitive_and_slots(moss)
                     print("[v7 4/6] Bi-temporal sqlite-vec SAG + ACE/MemRL RSI + Brain slots PASS")
 
-                    await test_pillar_5_bandit_pwa_and_push(moss, cli, cs_cookie, origin)
+                    await test_pillar_5_bandit_pwa_and_push(moss, cli, cs_cookie, c_cookie, origin)
                     print("[v7 5/6] Contextual Bandit + PWA + VAPID WebPush PASS")
 
                     await test_pillar_6_uia_ha_satellite_and_rbac(cli, cs_cookie, c_cookie, origin, mcp_port)

@@ -6,13 +6,22 @@ import asyncio
 from datetime import datetime
 from functools import partial
 
-from heartbeat_rules import heartbeat_rule_due, list_heartbeat_rules, run_heartbeat_rule
+from heartbeat_rules import deliver_scheduled_heartbeat, heartbeat_rule_due, list_heartbeat_rules, run_heartbeat_rule
 from system_readiness import build_system_readiness
 
 
 async def tick_heartbeat_rules(moss, *, hardware=None, now_dt=None, on_error=None):
     owner = moss.DEFAULT_OWNER
     now_dt = now_dt or datetime.now().astimezone()
+    def emit(payload, rule):
+        respect_quiet = rule["quiet_respect"]
+        return moss.pulse._emit_alert(
+            kind=f"heartbeat_{payload['kind']}", level=payload.get("level", "info"),
+            title=payload["title"], body=payload["text"],
+            dedup_key=f"heartbeat:{owner}:{rule['id']}", cooldown_sec=0, bypass_budget=True,
+            respect_quiet=respect_quiet, respect_dnd=respect_quiet, owner_code=owner, _hour=now_dt.hour,
+        )
+
     rules = list_heartbeat_rules(moss.db, owner, db_lock=moss._db_lock)
     for rule in rules:
         try:
@@ -31,14 +40,7 @@ async def tick_heartbeat_rules(moss, *, hardware=None, now_dt=None, on_error=Non
                 await asyncio.gather(run, return_exceptions=True)
                 raise
             if result and result["triggered"]:
-                payload = result["payload"]
-                respect_quiet = result["rule"]["quiet_respect"]
-                moss.pulse._emit_alert(
-                    kind=f"heartbeat_{payload['kind']}", level=payload.get("level", "info"),
-                    title=payload["title"], body=payload["text"],
-                    dedup_key=f"heartbeat:{owner}:{rule['id']}", cooldown_sec=0, bypass_budget=True,
-                    respect_quiet=respect_quiet, respect_dnd=respect_quiet, owner_code=owner, _hour=now_dt.hour,
-                )
+                deliver_scheduled_heartbeat(moss.db, result, db_lock=moss._db_lock, now_dt=now_dt, emit=emit)
         except Exception as exc:
             if on_error is None:
                 raise

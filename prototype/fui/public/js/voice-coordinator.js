@@ -268,6 +268,7 @@ export function createVoiceCoordinator({
       realtimeActive = Boolean(info.active);
       voiceSpeaking = Boolean(info.speaking);
       voiceMicActive = Boolean(info.active);
+      if ((info.state === 'idle' || info.state === 'error') && info.reason !== 'pagehide') voice.resumeLocalVoice?.();
       if (Number.isFinite(info.epoch)) realtimeEpoch = Math.max(0, Math.round(info.epoch));
       hudPopups.notifySpeechState?.({ active: voiceSpeaking });
       getBenBen()?.updateContext({ speaking: voiceSpeaking, micActive: voiceMicActive });
@@ -365,6 +366,7 @@ export function createVoiceCoordinator({
     if (meetingMuted) setMeetingMute(false);
     voice.stopMic();
     voice.interrupt();
+    voice.suspendLocalVoice?.();
     return realtimeClient.start();
   }
 

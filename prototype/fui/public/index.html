@@ -1325,6 +1325,12 @@
                       aria-describedby="set-provider-key-help">
                   </label>
                   <p class="moss-card__meta" id="set-provider-key-help" data-i18n="console.key_note">留空保留已保存的密钥。</p>
+                  <div id="set-provider-enabled-row" hidden>
+                    <label class="fui-check">
+                      <input type="checkbox" name="enabled" disabled>
+                      <span data-i18n="console.hermes_enabled">启用 Hermes 桥接</span>
+                    </label>
+                  </div>
                   <button class="fui-btn fui-btn--primary" type="submit" data-i18n="console.save_provider">保存服务配置</button>
                 </fieldset>
                 <p class="moss-card__meta moss-console-settings__status" id="set-provider-feedback" role="status" hidden></p>

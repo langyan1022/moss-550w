@@ -422,26 +422,33 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
             if t == "input_audio_buffer.append":
                 # Simulate initial assistant audio + caption at epoch 1
                 if not any(m.get("type") == "response.cancel" for m in ws.sent):
-                    ws.push_event({"type": "response.audio.delta", "delta": base64.b64encode(b"\x01\x02" * 80).decode("ascii")})
-                    ws.push_event({"type": "response.audio_transcript.delta", "delta": "正在为你查询"})
+                    ws.push_event({"type": "response.created", "response": {"id": "response-old"}})
+                    ws.push_event({"type": "response.audio.delta", "response_id": "response-old",
+                                   "delta": base64.b64encode(b"\x01\x02" * 80).decode("ascii")})
+                    ws.push_event({"type": "response.audio_transcript.delta", "response_id": "response-old", "delta": "正在为你查询"})
                     # Trigger server VAD barge-in -> epoch increments to 2
                     ws.push_event({"type": "input_audio_buffer.speech_started"})
-                    ws.push_event({"type": "response.audio_transcript.delta", "delta": "已切换新话题"})
+                    ws.push_event({"type": "response.created", "response": {"id": "response-current"}})
+                    ws.push_event({"type": "response.audio_transcript.delta", "response_id": "response-old", "delta": "延迟到达的字幕"})
+                    ws.push_event({"type": "response.audio_transcript.delta", "response_id": "response-current", "delta": "已切换新话题"})
                     # Trigger safe tool call + host-only tool call + forbidden write tool call
                     ws.push_event({
                         "type": "response.function_call_arguments.done",
+                        "response_id": "response-current",
                         "call_id": "call_time_1",
                         "name": "get_time",
                         "arguments": json.dumps({"location": ""}),
                     })
                     ws.push_event({
                         "type": "response.function_call_arguments.done",
+                        "response_id": "response-current",
                         "call_id": "call_cal_2",
                         "name": "query_calendar",
                         "arguments": json.dumps({"day": "today"}),
                     })
                     ws.push_event({
                         "type": "response.function_call_arguments.done",
+                        "response_id": "response-current",
                         "call_id": "call_write_3",
                         "name": "perform_ui_action",
                         "arguments": json.dumps({"action": "invoke", "target_name": "Delete"}),
@@ -542,7 +549,7 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
                         await ws.send_bytes(b"\x10\x00" * 320)
 
                         collected: list[dict] = []
-                        while len(collected) < 8:
+                        while len(collected) < 10:
                             collected.append(await ws.receive_json(timeout=5))
 
                         # Verify audio & first caption at epoch 1, then speech_started -> epoch 2, then second caption at epoch 2
@@ -551,6 +558,9 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
                         _check(("caption", 1) in types, f"Missing caption@epoch1: {types}")
                         _check(("epoch", 2) in types, f"Missing epoch@2 on speech_started: {types}")
                         _check(("caption", 2) in types, f"Missing caption@epoch2 after barge-in: {types}")
+                        _check([(m.get("response_id"), m.get("delta")) for m in collected if m["type"] == "caption"]
+                               == [("response-old", "正在为你查询"), ("response-current", "已切换新话题")],
+                               "Caption delivery must be scoped to the response and epoch")
 
                         # Verify get_time executed & redacted, query_calendar RBAC-blocked, perform_ui_action not-whitelisted
                         tool_msgs = [m for m in collected if m["type"] == "tool"]
@@ -582,7 +592,7 @@ async def test_http_backends_and_realtime_ws_e2e() -> None:
                         ready_cs = await ws_cs.receive_json(timeout=5)
                         _check(ready_cs["type"] == "ready" and "query_calendar" in ready_cs["tools"] and "list_timers" in ready_cs["tools"], f"CS missing host safe tools: {ready_cs}")
                         await ws_cs.send_bytes(b"\x20\x00" * 160)
-                        cs_msgs = [await ws_cs.receive_json(timeout=5) for _ in range(9)]
+                        cs_msgs = [await ws_cs.receive_json(timeout=5) for _ in range(11)]
                         _check(
                             [n for n, _, _ in tool_invocations] == ["get_time", "query_calendar"],
                             f"CS should execute get_time + query_calendar only, got {tool_invocations}",

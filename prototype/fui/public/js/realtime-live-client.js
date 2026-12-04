@@ -69,6 +69,7 @@ export function createRealtimeLiveClient({
   onVoiceprintRejected,
 } = {}) {
   const epochGuard = createOutputEpoch(0);
+  let responseId = null;
   let ws = null;
   let active = false;
   let connecting = false;
@@ -235,18 +236,15 @@ export function createRealtimeLiveClient({
   }
 
   function handleEpochAdvance(nextEpoch) {
-    if (Number.isInteger(nextEpoch)) epochGuard.syncEpoch(nextEpoch);
-    else epochGuard.nextEpoch();
+    if (!Number.isInteger(nextEpoch) || nextEpoch <= epochGuard.currentEpoch()) return;
+    epochGuard.syncEpoch(nextEpoch);
+    responseId = null;
     stopPlaybackSources({ resetCaption: true });
     if (active) emitState('live');
   }
 
   function handleServerMessage(rawData) {
     if (!active && !connecting) return;
-    if (rawData instanceof ArrayBuffer) {
-      enqueuePcm16(new Uint8Array(rawData), DEFAULT_OUTPUT_RATE, epochGuard.currentEpoch());
-      return;
-    }
     if (typeof rawData !== 'string') return;
     let msg = null;
     try {
@@ -270,8 +268,19 @@ export function createRealtimeLiveClient({
       emitState('live');
       return;
     }
+    if (type === 'response_started') {
+      if (!epochGuard.isCurrent(msgEpoch) || typeof msg.response_id !== 'string' || !msg.response_id) return;
+      responseId = msg.response_id;
+      captionBuffer = '';
+      return;
+    }
+    const belongsToResponse = responseId !== null && msg.response_id === responseId && epochGuard.isCurrent(msgEpoch);
+    if (type === 'response_ended') {
+      if (belongsToResponse) responseId = null;
+      return;
+    }
     if (type === 'audio') {
-      if (msgEpoch !== null && !epochGuard.isCurrent(msgEpoch)) return;
+      if (!belongsToResponse) return;
       const b64 = msg.audio || msg.pcm || msg.data || msg.delta || '';
       const bytes = decodeBase64ToBytes(b64);
       const rate = Number(msg.sample_rate || msg.sampleRate || DEFAULT_OUTPUT_RATE);
@@ -279,7 +288,7 @@ export function createRealtimeLiveClient({
       return;
     }
     if (type === 'caption') {
-      if (msgEpoch !== null && !epochGuard.isCurrent(msgEpoch)) return;
+      if (!belongsToResponse) return;
       if (typeof msg.delta === 'string' && msg.delta) {
         captionBuffer += msg.delta;
       } else if (typeof msg.text === 'string') {
@@ -447,6 +456,8 @@ export function createRealtimeLiveClient({
     const { signal } = controller;
     connecting = true;
     active = false;
+    epochGuard.reset();
+    responseId = null;
     captionBuffer = '';
     emitState('connecting');
 
@@ -518,6 +529,7 @@ export function createRealtimeLiveClient({
   function interrupt() {
     if (!active && !connecting) return false;
     const next = epochGuard.nextEpoch();
+    responseId = null;
     stopPlaybackSources({ resetCaption: true });
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
@@ -535,6 +547,7 @@ export function createRealtimeLiveClient({
     const wasOn = active || connecting;
     active = false;
     connecting = false;
+    responseId = null;
     const sock = ws;
     ws = null;
     if (sock) {

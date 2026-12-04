@@ -203,10 +203,16 @@ button.moss-lex-cell:hover {
   align-items: center;
 }
 .moss-brain-autonomy .moss-modal-row__main { overflow-wrap: anywhere; }
-.moss-v11-distill {
-  padding-top: var(--fui-space-2);
-  border-top: 1px solid var(--fui-line-2);
+.moss-v11-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--fui-space-2);
 }
+.moss-v11-form .fui-ctl { flex: 1 1 10rem; }
+.moss-v11-form .fui-ctl:has(textarea) { flex-basis: 100%; }
+.moss-v11-form [hidden] { display: none; }
+.moss-v11-target { overflow-wrap: anywhere; }
 .moss-v11-status:empty { display: none; }
 .moss-v11-status[data-state="warn"] { color: var(--fui-warn); }
 .moss-v11-skill-doc {

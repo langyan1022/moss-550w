@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from brain.handler_core import _device_cache
 from brain.math_date_tools import _safe_int
-from brain.registry import TOOL_BY_NAME, ab as _ab
+from brain.registry import TOOL_BY_NAME, scheduled_tool_action_allowed, ab as _ab
 from brain.web_tools import run_web_search
 from cognitive_utils import SAG_PUBLIC_SOURCES
 from device_status import GIB
@@ -241,6 +241,8 @@ async def _h_record_self_lesson(ctx: BrainTurnContext, args: dict) -> ToolResult
 async def _h_review_self_lessons(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
         return ToolResult.denied("当前为非管理员授权身份，不能查看或修改管理员级自我迭代经验。")
+    if ctx.turn.get("_scheduled_readonly") and not scheduled_tool_action_allowed("review_self_lessons", args):
+        return ToolResult.denied("后台定时任务只允许查看自我迭代经验。")
     moss = ctx.moss
     act = str(args.get("action") or "list")
     if act == "iterate":
@@ -270,7 +272,9 @@ async def _h_review_self_lessons(ctx: BrainTurnContext, args: dict) -> ToolResul
 
 async def _h_search_knowledge(ctx: BrainTurnContext, args: dict) -> ToolResult:
     q = str(args.get("query") or "").strip()
-    res = ctx.moss.sag.search(q, limit=6, hops=1, owner_code=ctx.turn_owner, include_public=True)
+    res = ctx.moss.sag.search(
+        q, limit=6, hops=1, touch=False, owner_code=ctx.turn_owner, include_public=True,
+    )
     if ctx.ignore_memory or not ctx.allow_own_personal:
         d_pub = [x for x in (res.get("direct") or []) if x.get("source") in SAG_PUBLIC_SOURCES]
         h_pub = [x for x in (res.get("hyperedge") or []) if x.get("source") in SAG_PUBLIC_SOURCES]
@@ -361,7 +365,12 @@ async def _h_get_situational_briefing(ctx: BrainTurnContext, args: dict) -> Tool
 async def _h_consolidate_world_model(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner or ctx.ignore_memory:
         return ToolResult.denied("当前身份或记忆限制策略下不执行主机世界模型整理。")
-    res = await ctx.moss.consolidator.run_consolidation_async(trigger="assistant_tool")
+    if ctx.turn.get("_scheduled_readonly"):
+        res = ctx.moss.consolidator.latest_snapshot(owner_code=ctx.turn_owner)
+        if not res:
+            return ToolResult.soft_error("当前没有可读取的世界模型快照。")
+    else:
+        res = await ctx.moss.consolidator.run_consolidation_async(trigger="assistant_tool")
     wm = res["world_model"]
     extra = "\n待核对冲突：" + "；".join(c["detail"] for c in wm["conflicts"][:3]) if wm.get("conflicts") else ""
     return ToolResult.success(res["summary"] + extra, target=str(res.get("generation_id") or "world_model"))

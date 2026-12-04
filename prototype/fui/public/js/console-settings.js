@@ -38,6 +38,8 @@ export function createSettingsController({ onPreviewEmotion } = {}) {
   const address = providerForm.elements.base_url;
   const model = providerForm.elements.model;
   const apiKey = providerForm.elements.api_key;
+  const providerEnabled = providerForm.elements.enabled;
+  const providerEnabledRow = get('set-provider-enabled-row');
   let providers = [];
   let providerId = '';
   let loadingProviders = false;
@@ -123,6 +125,9 @@ export function createSettingsController({ onPreviewEmotion } = {}) {
     address.value = selected.base_url || '';
     model.value = selected.model || '';
     apiKey.value = '';
+    const isHermes = providerId === 'hermes';
+    providerEnabledRow.hidden = providerEnabled.disabled = !isHermes;
+    providerEnabled.checked = isHermes && selected.enabled === true;
     updateAvailability();
   }
 
@@ -182,6 +187,7 @@ export function createSettingsController({ onPreviewEmotion } = {}) {
     event.preventDefault();
     if (savingProvider || loadingProviders || !providerId || !canAccess()) return;
     const body = { id:providerId, base_url:address.value.trim(), model:model.value.trim() };
+    if (providerId === 'hermes') body.enabled = providerEnabled.checked;
     if (apiKey.value.trim()) body.api_key = apiKey.value.trim();
     savingProvider = true;
     providerFields.disabled = true;

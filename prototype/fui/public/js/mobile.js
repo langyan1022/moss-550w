@@ -666,6 +666,7 @@ function connectLive() {
   void voiceBridge.refreshVoiceBackend();
   void loadPresets();
   mobileEvents.connect();
+  void pwaPushMcp.initMobilePwaAndPush(activeOwnerCode);
 }
 
 function applyRole(info) {
@@ -704,5 +705,4 @@ function applyRole(info) {
 void authSession.restore().then((ready) => {
   if (!ready) return;
   connectLive();
-  void pwaPushMcp.initMobilePwaAndPush();
 });

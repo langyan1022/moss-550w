@@ -218,9 +218,12 @@ def install_brain_cognition_routes(
             return _err(str(exc), 404)
 
     async def brain_consolidate(request):
+        owner = _owner(request)
         options = await _read_optional_dict(request, silent=True)
-        result = await moss.consolidator.run_consolidation_async(trigger="api", enable_llm=options.get("llm_distill") is True)
-        return _json({"consolidation": result, "overview": overview_payload()})
+        result = await moss.consolidator.run_consolidation_async(
+            trigger="api", owner_code=owner, enable_llm=options.get("llm_distill") is True,
+        )
+        return _json({"consolidation": result, "overview": overview_payload(owner_code=owner)})
 
     async def soul_snapshot(request):
         return _json(moss.soul.snapshot())

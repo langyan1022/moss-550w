@@ -23,7 +23,10 @@ from brain.prompts import (
     strip_echoed_user_prefix,
     wants_one_action,
 )
-from brain.registry import ALL_TOOL_SPECS, CAPABILITIES, CLOCK, IDEMPOTENT_READONLY_TOOLS, JEV, PARALLEL_SAFE_TOOLS, SONG, WEATHER, ab as _ab
+from brain.registry import (
+    ALL_TOOL_SPECS, CAPABILITIES, CLOCK, IDEMPOTENT_READONLY_TOOLS, JEV, PARALLEL_SAFE_TOOLS, SONG, WEATHER,
+    ab as _ab, scheduled_tool_action_allowed,
+)
 from brain.router import (
     COMPOUND_OTHER_INTENT,
     DIET_CADENCE_ONLY_TOPIC,
@@ -341,6 +344,8 @@ async def answer(
             res_text = ToolResult.denied(f"工具「{name}」执行失败：当前受限会话禁止调用工具「{name}」。", name)
         elif name not in ctx.available_tools:
             res_text = undisclosed_tool_result(name, can_discover="discover_tools" in ctx.available_tools)
+        elif turn.get("_scheduled_readonly") and not scheduled_tool_action_allowed(name, args):
+            res_text = ToolResult.denied("后台定时任务只允许读取信息。", name)
         elif handler is None:
             res_text = ToolResult.invalid(f"工具「{name}」执行失败：本轮没有对应的工具。", name)
         else:
@@ -518,8 +523,12 @@ async def answer(
         "eff_instructions": eff_instructions, "instructions": instructions,
     }
     screen_context = ""
+    screen_provider = moss.model_id
     if not turn.get("_scheduled_readonly"):
-        screen_context = await collect_screen_context(moss, is_host_owner=is_host_owner, ignore_memory=ignore_memory)
+        screen_context = await collect_screen_context(
+            moss, is_host_owner=is_host_owner, ignore_memory=ignore_memory,
+            trusted_loopback=turn.get("_screen_trusted_loopback") is True,
+        )
 
     def _assemble_prompt_for(target_model_id: str, target_tools: list[dict]) -> str:
         prompt = assemble_system_prompt(
@@ -532,7 +541,7 @@ async def answer(
             one_action=one_action,
             length=length,
             text=text,
-            screen_context=screen_context,
+            screen_context=screen_context if target_model_id == screen_provider else "",
         )
         earlier_weather = bool(
             earlier.get("weather") or earlier.get("_weather_retry")

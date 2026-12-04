@@ -301,7 +301,8 @@ export function createHudPopupsController({
       text,
       previous: new Set((latestState?.turns || []).map(turn => turn.id)),
       turnId: target?.turnId || null,
-      prevMediaId: target?.prevMediaId || null,
+      mediaId: target?.mediaId || null,
+      confirmed: false,
     };
     playbackRequest = request;
     return () => { if (playbackRequest === request) playbackRequest = null; };
@@ -314,10 +315,17 @@ export function createHudPopupsController({
       renderOpenCards({ autoplayKey: card.key });
       return;
     }
-    const prevMediaId = card.turn?.media?.selected?.media_id || null;
     mediaView.clearAttemptedPlay(card.turn.id);
-    const cancel = armAutoplay(card.turn.chat_id, null, { turnId: card.turn.id, prevMediaId });
-    Promise.resolve(onSelectMedia?.({ chatId: card.turn.chat_id, turnId: card.turn.id, item, index })).catch(cancel);
+    const cancel = armAutoplay(card.turn.chat_id, null, { turnId: card.turn.id, mediaId: item.media_id });
+    const request = playbackRequest;
+    Promise.resolve(onSelectMedia?.({ chatId: card.turn.chat_id, turnId: card.turn.id, item, index }))
+      .then((result) => {
+        if (playbackRequest !== request) return;
+        if (!result?.selected_turn_id) { cancel(); return; }
+        request.turnId = result.selected_turn_id;
+        request.confirmed = true;
+        if (latestState) observeState(latestState);
+      }, cancel);
   }
 
   function observeState(state, { initial = false, beatId = null } = {}) {
@@ -389,25 +397,21 @@ export function createHudPopupsController({
     }
 
     const latest = turns.at(-1);
-    const media = latest?.media;
     const request = playbackRequest;
-    const inPlaceSelection = Boolean(
-      request && request.turnId && latest?.id === request.turnId
-      && media?.selected?.media_id && media.selected.media_id !== request.prevMediaId,
-    );
-    const eligible = request && latest?.chat_id === request.chatId && (
-      (!request.previous.has(latest.id) && (request.text === null || latest.user === request.text))
-      || inPlaceSelection
-    );
+    const requestedTurn = request?.turnId ? turns.find((turn) => turn.id === request.turnId) : latest;
+    const eligible = request && requestedTurn?.chat_id === request.chatId && (request.turnId
+      ? Boolean(request.confirmed && request.mediaId && requestedTurn.media?.selected?.media_id === request.mediaId)
+      : !request.previous.has(requestedTurn.id) && (request.text === null || requestedTurn.user === request.text));
     const approvedRecovery = recoveringTrack && latest?.id === recoveringTrack.turn_id &&
-      latest.chat_id === recoveringTrack.chat_id && media?.recovered_from === recoveringTrack.media_id;
-    const playNow = !initial && latest?.status === 'replied' && media?.selected && media.autoplay && (eligible || approvedRecovery);
-    const autoplayKey = playNow ? `media:${latest.id}` : null;
+      latest.chat_id === recoveringTrack.chat_id && latest.media?.recovered_from === recoveringTrack.media_id;
+    const playTurn = eligible ? requestedTurn : approvedRecovery ? latest : null;
+    const playNow = !initial && playTurn?.status === 'replied' && playTurn.media?.selected && playTurn.media.autoplay;
+    const autoplayKey = playNow ? `media:${playTurn.id}` : null;
     if (playNow) {
       showCard(autoplayKey);
       if (eligible) playbackRequest = null;
-      if (approvedRecovery) recoveringTrack = null;
-    } else if (eligible && ['replied', 'cancelled', 'error'].includes(latest.status)) {
+      if (approvedRecovery && playTurn === latest) recoveringTrack = null;
+    } else if (eligible && ['replied', 'cancelled', 'error'].includes(requestedTurn.status)) {
       playbackRequest = null;
     }
     renderTray();

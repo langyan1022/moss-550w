@@ -347,7 +347,9 @@ def build_rsi_trace(
     return rsi_applied_trace, rsi_suppressed_trace
 
 
-async def collect_screen_context(moss, *, is_host_owner: bool, ignore_memory: bool) -> str:
+async def collect_screen_context(
+    moss, *, is_host_owner: bool, ignore_memory: bool, trusted_loopback: bool = False,
+) -> str:
     if not is_host_owner or ignore_memory:
         return ""
     db, db_lock = getattr(moss, "db", None), getattr(moss, "_db_lock", None)
@@ -355,9 +357,12 @@ async def collect_screen_context(moss, *, is_host_owner: bool, ignore_memory: bo
         return ""
     try:
         config = get_screen_companion_config(db, db_lock)
-        if not config["enabled"]:
+        if not config["enabled"] or (not trusted_loopback and not config["allow_remote_capture"]):
             return ""
-        capture = await asyncio.to_thread(capture_screen_context, **config)
+        capture = await asyncio.to_thread(
+            capture_screen_context, enabled=True, include_keyframe=config["include_keyframe"],
+            max_chars=config["max_chars"], blocked_apps=config["blocked_apps"],
+        )
         if capture["captured"] and config == get_screen_companion_config(db, db_lock):
             return capture["context_block"]
     except sqlite3.Error:

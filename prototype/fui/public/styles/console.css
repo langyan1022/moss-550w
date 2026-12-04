@@ -299,9 +299,6 @@ body[data-frozen="true"] .moss-strip__live .fui-live__dot {
   }
   .moss-strip__spacer { display: none; }
   .moss-strip__group { flex-wrap: wrap; max-width: 100%; }
-  .moss-comms-drawer[data-mode="drawer"] {
-    top: 88px;
-  }
 }
 @media (max-width: 720px) {
   .moss-strip__hide-sm { display: none; }
@@ -2370,6 +2367,16 @@ body[data-frozen="true"] .moss-log-row--fresh {
 }
 .moss-comms-drawer[data-mode="float"] .moss-comms-resize {
   display: block;
+}
+
+@media (max-width: 1100px) {
+  .moss-comms-drawer[data-mode="drawer"] { top: 88px; }
+}
+@media (max-width: 480px) {
+  .moss-comms-drawer[data-mode="drawer"] { width: min(412px, calc(100% - 12px)); }
+  .moss-comms-drawer .moss-comms-panel { max-height: none; }
+  .moss-comms-drawer .moss-comms-head { flex-wrap: wrap; }
+  .moss-comms-head__actions { min-width: 0; max-width: 100%; flex-wrap: wrap; }
 }
 
 /* ── v5.5 Cross-Rail Droppable Zone & Swap Button ── */

@@ -173,7 +173,7 @@ class WebPushService:
     def public_key(self) -> str:
         return self._public_key
 
-    def subscribe(self, subscription: dict, *, owner_code: str = "MOSS", user_agent: str = "") -> dict:
+    def subscribe(self, subscription: dict, *, owner_code: str = "MOSS", user_agent: str = "", rebind: bool = False) -> dict:
         if not isinstance(subscription, dict):
             raise ValueError("无效的 Push 订阅对象")
         endpoint = _validate_push_endpoint(str(subscription.get("endpoint") or ""))
@@ -188,16 +188,19 @@ class WebPushService:
         now = _now_iso()
         with self._db_lock, self.db:
             existing = self.db.execute(
-                "SELECT owner_code FROM webpush_subscriptions WHERE endpoint=?",
+                "SELECT owner_code, p256dh, auth FROM webpush_subscriptions WHERE endpoint=?",
                 (endpoint[:1024],),
             ).fetchone()
             if existing and normalize_owner_code(existing[0]) != owner:
-                raise ValueError("该推送终端已绑定其他操作员身份，禁止跨账号覆盖")
+                matching_key = hmac.compare_digest(existing[1].encode(), p256dh.encode())
+                matching_auth = hmac.compare_digest(existing[2].encode(), auth.encode())
+                if not rebind or not (matching_key and matching_auth):
+                    raise ValueError("该推送终端已绑定其他操作员身份，禁止跨账号覆盖")
             self.db.execute(
                 """INSERT INTO webpush_subscriptions(owner_code, endpoint, p256dh, auth, user_agent, created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(endpoint) DO UPDATE SET
-                     p256dh=excluded.p256dh, auth=excluded.auth,
+                     owner_code=excluded.owner_code, p256dh=excluded.p256dh, auth=excluded.auth,
                      user_agent=excluded.user_agent, updated_at=excluded.updated_at""",
                 (owner, endpoint[:1024], p256dh[:256], auth[:128], str(user_agent or "")[:200], now, now),
             )
@@ -254,7 +257,7 @@ class WebPushService:
         if not subs:
             return {"sent": 0, "pruned": 0, "failed": 0}
         sender = _sender or webpush
-        body_str = json.dumps(payload, ensure_ascii=False)
+        body_str = json.dumps({**payload, "owner_code": normalize_owner_code(owner_code)}, ensure_ascii=False)
         claims = {"sub": "mailto:moss-550w@localhost.invalid"}
 
         def _send_one(sub: dict):
@@ -301,7 +304,8 @@ class WebPushService:
         if gone_endpoints:
             with self._db_lock, self.db:
                 for ep in gone_endpoints:
-                    self.db.execute("DELETE FROM webpush_subscriptions WHERE endpoint=?", (ep,))
+                    self.db.execute("DELETE FROM webpush_subscriptions WHERE endpoint=? AND owner_code=?",
+                                    (ep, normalize_owner_code(owner_code)))
         return {"sent": sent, "pruned": pruned, "failed": failed}
 
     async def send_async(self, payload: dict, *, owner_code: str = "MOSS") -> dict:

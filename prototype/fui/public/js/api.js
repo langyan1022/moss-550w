@@ -406,7 +406,7 @@ export function createMossApi({
       if (!healthResp.ok) throw new Error('Backend offline');
       const health = await healthResp.json();
       if (connection !== connectionVersion) return;
-      if (health.offline || health.app !== 'moss-local-chat') throw new Error('Backend offline');
+      if (health.ok !== true || health.status !== 'ok') throw new Error('Backend offline');
     } catch {
       if (connection !== connectionVersion) return;
       mode = 'offline';
@@ -544,7 +544,7 @@ export function createMossApi({
       const r = await fetch('/api/health', { cache: 'no-store' });
       if (r.ok) {
         const h = await r.json();
-        if (!h.offline && h.app === 'moss-local-chat') {
+        if (h.ok === true && h.status === 'ok') {
           connectLive();
           return;
         }
@@ -560,7 +560,7 @@ export function createMossApi({
     if (mode !== 'live') throw new Error('MOSS 后端未连接。');
     const origin = currentState;
     const identity = identityVersion;
-    const scoped = verb === 'message' || verb === 'cancel-weather' || verb === 'cancel-delegated';
+    const scoped = ['message', 'cancel-weather', 'cancel-delegated', 'media-select'].includes(verb);
     const resp = await fetch(`/api/${verb}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -576,6 +576,7 @@ export function createMossApi({
     if (scoped && ((origin.chat_id && data.chat_id !== origin.chat_id) ||
         (data.owner_code && origin.owner_code && data.owner_code !== origin.owner_code))) return currentState;
     acceptState(data);
+    if (verb === 'media-select') return { ...data, selected_turn_id: resp.headers.get('X-Moss-Media-Turn') };
     return data;
   }
 
@@ -711,10 +712,10 @@ export function createMossApi({
       simTurns = simTurns.map((tr) => {
         if (tr.id !== body.turn_id || !tr.media?.items?.length) return tr;
         const picked = tr.media.items.find((x) => x.media_id === body.media_id) || tr.media.items[(body.index || 1) - 1];
-        return picked ? { ...tr, media: { ...tr.media, selected: picked } } : tr;
+        return picked ? { ...tr, media: { ...tr.media, selected: picked, autoplay: true } } : tr;
       });
       emitSimSnapshot(new Date());
-      return currentState;
+      return { ...currentState, selected_turn_id: body.turn_id };
     }
     if (verb === 'approve') {
       simTurns = simTurns.map((tr) =>

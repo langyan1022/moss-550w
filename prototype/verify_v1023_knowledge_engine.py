@@ -25,6 +25,7 @@ from brain.router import select_tools_for_turn
 from doc_extract import chunk_document_text, extract_document_bytes, extract_document_path, extract_document_text
 from sag_embedding import embed_text_neural
 from sag_knowledge import SAGKnowledgeBase
+from testkit import local_test_transport
 from sag_sources import (
     add_knowledge_folder,
     get_sag_sources_overview,
@@ -336,7 +337,7 @@ async def _request(
         headers["Content-Type"] = "application/json"
     if cookie:
         headers["Cookie"] = f"moss_auth={cookie}"
-    request = make_mocked_request(method, path, headers=headers, app=app).clone(remote=remote)
+    request = make_mocked_request(method, path, headers=headers, app=app, transport=local_test_transport(remote))
     request._read_bytes = json.dumps(body).encode("utf-8") if body is not None else b""
     return await app._handle(request)
 

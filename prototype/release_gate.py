@@ -265,6 +265,11 @@ def _require_sample_counts(result, summary_pattern, minimum):
 def run_stage_unit():
     print("\n=== STAGE 2: UNIT & LOGIC REGRESSIONS ===")
     results = {}
+    # Measure the trajectory wall-clock budget before the host runs browser and acoustic suites.
+    suite = "v111_hermes_bridge_and_eval"
+    results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
+    print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
+
     results["spoken_numbers"] = run_cmd([sys.executable, "verify_spoken_numbers.py"], label="verify_spoken_numbers")
     print(f"  [PASS] verify_spoken_numbers ({results['spoken_numbers']['seconds']}s)")
 
@@ -420,10 +425,6 @@ def run_stage_unit():
 
     suite = "v110_llm_first_and_hermes_interop"
     results[suite] = run_cmd([sys.executable, "verify_v110_llm_first_and_hermes_interop.py"], label=suite)
-    print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
-
-    suite = "v111_hermes_bridge_and_eval"
-    results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
     print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
 
     suite = "v112_sleep_llm_and_reranker"

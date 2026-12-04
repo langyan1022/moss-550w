@@ -37,14 +37,15 @@ def _append_stream_pcm(buffer: bytearray, pcm: bytes) -> None:
     buffer.extend(pcm[-_STREAM_PCM_LIMIT:])
 
 
-def _voiceprint_rejection(check: dict) -> dict:
-    return {
+def _voiceprint_rejection(check: dict, *, include_scores: bool) -> dict:
+    result = {
         "text": "",
         "voiceprint_rejected": True,
-        "voiceprint_score": check["score"],
-        "voiceprint_threshold": check["threshold"],
         "voiceprint_reason": check["reason"],
     }
+    if include_scores:
+        result.update(voiceprint_score=check["score"], voiceprint_threshold=check["threshold"])
+    return result
 
 
 def install_voice_routes(
@@ -98,7 +99,7 @@ def install_voice_routes(
 
         return await asyncio.to_thread(verify_if_active)
 
-    async def commit_stream(sid, pcm, *, preview):
+    async def commit_stream(sid, pcm, *, preview, include_scores):
         check = await check_voiceprint(pcm, is_pcm16=True, preview=preview)
         if check is not None and not check["allowed"]:
             if not preview:
@@ -106,7 +107,7 @@ def install_voice_routes(
                     await voice.stream_reset(sid)
                 except (ValueError, TimeoutError, OSError):
                     pass
-            return _voiceprint_rejection(check)
+            return _voiceprint_rejection(check, include_scores=include_scores)
         if check is not None and check["gated"]:
             # The recognizer has its own session limit. Replay the approved ring in supported chunks.
             await voice.stream_reset(sid)
@@ -190,7 +191,7 @@ def install_voice_routes(
                         if monotonic() - last_chunk_at > _STREAM_SESSION_IDLE_SECONDS:
                             ring_pcm.clear()
                         try:
-                            result = await commit_stream(sid, ring_pcm, preview=is_prev)
+                            result = await commit_stream(sid, ring_pcm, preview=is_prev, include_scores=_is_cs_admin(request))
                         except (ValueError, TimeoutError, OSError) as err:
                             await _ws_send({
                                 "type": "error",
@@ -228,7 +229,7 @@ def install_voice_routes(
             audio_bytes = await request.read()
             check = await check_voiceprint(audio_bytes, is_pcm16=False, preview=preview)
             if check is not None and not check["allowed"]:
-                return web.json_response(_voiceprint_rejection(check))
+                return web.json_response(_voiceprint_rejection(check, include_scores=_is_cs_admin(request)))
             text = await voice.transcribe(audio_bytes, preview=preview)
             result = {"text": text}
             if preview and check is not None and check["gated"]:
@@ -274,7 +275,7 @@ def install_voice_routes(
             async with stream_lock(sid):
                 session = require_stream_session(request, sid)
                 try:
-                    result = await commit_stream(sid, session.pcm, preview=preview)
+                    result = await commit_stream(sid, session.pcm, preview=preview, include_scores=_is_cs_admin(request))
                 finally:
                     if not preview:
                         session.pcm.clear()

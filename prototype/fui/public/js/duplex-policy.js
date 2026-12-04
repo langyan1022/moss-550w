@@ -30,6 +30,7 @@ const LEADING_PUNCT_RE = /^[。．.!！~～…，,、\s]+/u;
 export function createOutputEpoch(initial = 0) {
   let epoch = Number.isInteger(initial) && initial >= 0 ? initial : 0;
   return {
+    reset() { epoch = 0; },
     nextEpoch() {
       epoch += 1;
       return epoch;

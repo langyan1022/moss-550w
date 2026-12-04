@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import sys
+from typing import Literal
 
 from cognitive_utils import TOOL_DISPLAY_NAMES  # noqa: F401 (re-exported for release_gate & tests)
 
@@ -35,6 +36,14 @@ class ToolSpec:
     host_only: bool = False
     cloud_core: bool = False
     local_always: bool = False
+    effect: Literal["create", "mutate", "read"] | None = None
+    resource: str = ""
+
+    def __post_init__(self):
+        effect = self.effect or ("read" if self.is_readonly else "mutate")
+        object.__setattr__(self, "effect", effect)
+        object.__setattr__(self, "is_readonly", effect == "read")
+        object.__setattr__(self, "resource", self.resource or self.domain)
 
     @property
     def name(self) -> str:
@@ -508,9 +517,9 @@ ALL_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(CALC_DATE_TOOL, "date", is_readonly=True, parallel_safe=True),
     ToolSpec(READ_FILE_TOOL, "files", is_readonly=True, parallel_safe=True, host_only=True),
     ToolSpec(LIST_DIR_TOOL, "files", is_readonly=True, parallel_safe=True, host_only=True),
-    ToolSpec(SAVE_NOTE, "notes", host_only=True, cloud_core=True),
+    ToolSpec(SAVE_NOTE, "notes", host_only=True, cloud_core=True, effect="create"),
     ToolSpec(SEARCH_NOTES, "notes", is_readonly=True, parallel_safe=True, host_only=True),
-    ToolSpec(MANAGE_NOTE, "notes", host_only=True),
+    ToolSpec(MANAGE_NOTE, "notes", host_only=True, effect="mutate"),
     ToolSpec(SAVE_MEMORY_TOOL, "memory", cloud_core=True),
     ToolSpec(SEARCH_MEMORY_TOOL, "memory", is_readonly=True, parallel_safe=True, cloud_core=True),
     ToolSpec(FORGET_MEMORY_TOOL, "memory"),
@@ -556,6 +565,39 @@ ALL_TOOL_SPECS: tuple[ToolSpec, ...] = (
 
 TOOL_BY_NAME: dict[str, ToolSpec] = {spec.name: spec for spec in ALL_TOOL_SPECS}
 PARALLEL_SAFE_TOOLS: frozenset[str] = frozenset(spec.name for spec in ALL_TOOL_SPECS if spec.parallel_safe)
+
+def tools_with_effect(*, resource: str, effect: str) -> frozenset[str]:
+    return frozenset(name for name, spec in TOOL_BY_NAME.items() if spec.resource == resource and spec.effect == effect)
+
+
+_SCHEDULED_ACTIONS = frozenset({
+    ("review_self_lessons", "list"), ("consolidate_world_model", "snapshot"),
+    ("render_fui_widget", "preview"), ("play_song", "list"),
+})
+SCHEDULED_SKILL_TOOLS = frozenset(name for name, _verb in _SCHEDULED_ACTIONS) | {"list_capabilities"}
+
+
+def scheduled_tool_action_allowed(name: str, args: dict | None) -> bool:
+    """Check the effective action verb, including tools with a read-only scheduled mode."""
+    args = args or {}
+    spec = TOOL_BY_NAME.get(name)
+    if spec is None:
+        return False
+    if spec.effect == "read":
+        return True
+    if name == "review_self_lessons":
+        verb = args.get("action", "list")
+    elif name == "play_song":
+        verb = "list" if args.get("play") is False else "play"
+    elif name == "consolidate_world_model":
+        verb = "snapshot"
+    elif name == "render_fui_widget":
+        verb = "preview"
+    else:
+        return False
+    return isinstance(verb, str) and (name, verb) in _SCHEDULED_ACTIONS
+
+
 IDEMPOTENT_READONLY_TOOLS: frozenset[str] = frozenset(spec.name for spec in ALL_TOOL_SPECS if spec.is_readonly)
 HOST_ONLY_TOOL_NAMES: frozenset[str] = frozenset(spec.name for spec in ALL_TOOL_SPECS if spec.host_only)
 CLOUD_CORE_TOOLS: tuple[dict, ...] = tuple(spec.schema for spec in ALL_TOOL_SPECS if spec.cloud_core)

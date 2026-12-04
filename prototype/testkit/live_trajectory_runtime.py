@@ -28,6 +28,7 @@ from core import Moss
 from core_state_mixin import memory_instructions, memory_versions
 from memory_store import now
 from model_catalog import profiles
+from testkit import local_test_transport
 
 
 OFFLINE_ROUTING_PROFILE = "aliyun"
@@ -213,7 +214,7 @@ class EvalSession:
             headers["Cookie"] = f"moss_auth={cookie}"
         if body is not None:
             headers["Content-Type"] = "application/json"
-        request = make_mocked_request(method, path, headers=headers, app=self._app).clone(remote="127.0.0.1")
+        request = make_mocked_request(method, path, headers=headers, app=self._app, transport=local_test_transport())
         request._read_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else b""
         try:
             return await self._app._handle(request)

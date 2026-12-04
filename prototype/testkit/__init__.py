@@ -3,10 +3,17 @@ from __future__ import annotations
 
 from contextlib import closing
 import socket
+from types import SimpleNamespace
 
 from browser_lab import BrowserServer, ROOT, confirm_muted_edge, open_browser
 
 WINDOWS_EXCLUDED_PORT_RANGE = range(18221, 18322)
+
+
+def local_test_transport(peer: str = "127.0.0.1", listener: str = "127.0.0.1"):
+    """Provide TCP endpoints for aiohttp request fixtures that lack a socket."""
+    endpoints = {"peername": (peer, 30000), "sockname": (listener, 0)}
+    return SimpleNamespace(get_extra_info=endpoints.get)
 
 
 def safe_free_port(host: str = "127.0.0.1") -> int:
@@ -25,6 +32,7 @@ __all__ = [
     "ROOT",
     "WINDOWS_EXCLUDED_PORT_RANGE",
     "confirm_muted_edge",
+    "local_test_transport",
     "open_browser",
     "safe_free_port",
 ]

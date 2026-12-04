@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from uuid import uuid4
 
+from brain.registry import SCHEDULED_SKILL_TOOLS
 from emotion_timeline import adaptive_affect_prompt_hint, build_emotion_timeline
 from mcp_modern import ACTIVE_MCP_BROKER, ACTIVE_MCP_PROGRESS
 from memory_store import (
@@ -45,9 +46,7 @@ class _MossCognitiveMixin:
         "fetch_web_page", "calculate_math", "calculate_date",
         "list_recurring_tasks",
     })
-    SCHEDULED_SAFE_SKILL_TOOLS = SCHEDULED_READONLY_TOOLS | frozenset({
-        "consolidate_world_model", "render_fui_widget", "play_song", "list_capabilities", "review_self_lessons",
-    })
+    SCHEDULED_SAFE_SKILL_TOOLS = SCHEDULED_READONLY_TOOLS | SCHEDULED_SKILL_TOOLS
 
     def sync_note_sag(self, item: dict | None, *, archived: bool = False):
         """Domain SSoT: keep SAG knowledge synced whenever a host note is created/updated/archived."""
@@ -557,6 +556,7 @@ class _MossCognitiveMixin:
         affect_hint = self._affective_streak_hint(None, owner)
         sched_instructions = (
             "（当前为后台定时 AI 推演任务，仅允许使用只读信息工具并直接给出简洁行动结论；"
+            "查找歌曲时只列候选，世界模型工具仅返回现有快照。"
             "若为条件巡检且一切正常无需提醒，请仅回复 NO_ALERT。）"
         )
         if affect_hint:

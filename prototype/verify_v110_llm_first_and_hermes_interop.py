@@ -29,6 +29,7 @@ from hermes_interop import (
     sync_skills_mirror,
 )
 from sag_embedding import embed_text_neural
+from testkit import local_test_transport
 
 
 ROOT = Path(__file__).resolve().parent
@@ -207,7 +208,7 @@ async def verify_runtime(data_dir: Path) -> None:
                 headers["Content-Type"] = "application/json"
             if cookie:
                 headers["Cookie"] = f"moss_auth={cookie}"
-            req = make_mocked_request(method, path, headers=headers, app=app).clone(remote="127.0.0.1")
+            req = make_mocked_request(method, path, headers=headers, app=app, transport=local_test_transport())
             req._read_bytes = json.dumps({"code": code}).encode("utf-8") if code else b""
             return await app._handle(req)
 

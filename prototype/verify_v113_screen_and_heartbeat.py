@@ -121,7 +121,32 @@ def verify_screen_capture() -> None:
     print("  [OK] zero disabled capture calls, sensitive-window guard, bounded redaction and conditional keyframes")
 
 
-async def provider_messages(moss, text: str, *, owner: str = OWNER) -> list[dict]:
+def verify_screen_config_migration() -> None:
+    from contextlib import closing
+    import sqlite3
+    import threading
+
+    from screen_companion import get_screen_companion_config
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("""CREATE TABLE screen_companion_config (
+            id INTEGER PRIMARY KEY, enabled INTEGER, include_keyframe INTEGER, max_chars INTEGER, blocked_apps TEXT
+        )""")
+        db.execute("INSERT INTO screen_companion_config VALUES (1, 1, 0, 450, ?)", ('["Payroll workbook"]',))
+        db.commit()
+        lock = threading.RLock()
+        for _ in range(2):
+            assert get_screen_companion_config(db, lock) == {
+                "enabled": True, "include_keyframe": False, "max_chars": 450,
+                "blocked_apps": ["Payroll workbook"], "allow_remote_capture": False,
+            }
+    print("  [OK] older enabled screen configuration migrates with remote capture disabled")
+
+
+async def provider_messages(
+    moss, text: str, *, owner: str = OWNER, trusted_loopback=True, failover=False,
+) -> list[dict]:
+    from openai import APITimeoutError
     from brain.engine import answer
     from memory_store import now
     from testkit.live_trajectory_runtime import ModelScript
@@ -129,15 +154,27 @@ async def provider_messages(moss, text: str, *, owner: str = OWNER) -> list[dict
     row = {"id": uuid4().hex, "chat_id": await moss.new_chat(owner_code=owner), "owner_code": owner,
            "user": text, "source": "holo", "status": "thinking", "created_at": now(),
            "reply": None, "receipt": None, "error": None, "model_id": moss.model_id}
+    row["_screen_trusted_loopback"] = trusted_loopback
     with moss._db_lock, moss.db:
         moss._insert_turn(row)
     model = ModelScript(["盐晶在溶液蒸发后逐渐析出。"])
     model.chat.completions.create = AsyncMock(wraps=model.chat.completions.create)
-    with (patch.object(moss, "model_client", return_value=model),
+    primary, cascade = model, []
+    sent_before_failover = []
+    if failover:
+        async def unavailable(**kwargs):
+            sent_before_failover.append(kwargs["messages"][0]["content"])
+            raise APITimeoutError(request=None)
+
+        primary = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=unavailable)))
+        cascade = [("aliyun", "secondary-test-provider", model)]
+    with (patch.object(moss, "model_client", return_value=primary),
           patch.object(moss, "failover_candidates", return_value=[]),
-          patch.object(moss, "cascade_candidates", return_value=[])):
+          patch.object(moss, "cascade_candidates", return_value=cascade)):
         reply = await answer(moss, row, SimpleNamespace(cancelled=False), history=[], instructions="", allowed_tools=set())
     moss._update(moss._get(row["id"]), reply=str(reply), status="replied", replied_at=now())
+    if failover:
+        assert sent_before_failover and all(SCREEN_HEADING in body for body in sent_before_failover)
     create = model.chat.completions.create
     create.assert_awaited_once()
     return create.await_args.kwargs["messages"]
@@ -158,6 +195,9 @@ async def verify_brain_prompt(moss) -> None:
         disabled = (await provider_messages(moss, topic))[0]["content"]
         inspect.assert_not_called()
         update_screen_companion_config(db, lock, {"enabled": True})
+        remote = (await provider_messages(moss, topic, trusted_loopback=False))[0]["content"]
+        assert SCREEN_HEADING not in remote
+        inspect.assert_not_called()
         enabled = (await provider_messages(moss, topic))[0]["content"]
         inspect.assert_called_once()
         assert enabled.startswith(build_system_prompt(model_id=moss.model_id, static_prefix_only=True))
@@ -173,13 +213,37 @@ async def verify_brain_prompt(moss) -> None:
             serialized = json.dumps(messages, ensure_ascii=False)
             assert all(item not in serialized for item in (SCREEN_HEADING, SCREEN_TITLE, SECRET)), owner
         inspect.assert_called_once()
-    update_screen_companion_config(db, lock, {"enabled": False})
-    print("  [OK] real Brain provider sees a byte-identical static prefix and an owner-only screen tail")
+        update_screen_companion_config(db, lock, {"allow_remote_capture": True})
+        allowed_remote = (await provider_messages(moss, topic, trusted_loopback=False))[0]["content"]
+        assert SCREEN_HEADING in allowed_remote and inspect.call_count == 2
+        backup_prompt = (await provider_messages(moss, topic, failover=True))[0]["content"]
+        assert SCREEN_HEADING not in backup_prompt and SCREEN_TITLE not in backup_prompt and inspect.call_count == 3
+    update_screen_companion_config(db, lock, {"enabled": False, "allow_remote_capture": False})
+    print("  [OK] owner-only screen context, loopback restriction, explicit remote opt-in and static prefix parity")
+
+
+def verify_heartbeat_migration() -> None:
+    from contextlib import closing
+    import sqlite3
+
+    from heartbeat_rules import init_schema
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE heartbeat_rules (last_run_at TEXT, last_checked_at TEXT)")
+        db.execute("INSERT INTO heartbeat_rules VALUES ('delivery', 'checked')")
+        db.execute("INSERT INTO heartbeat_rules VALUES ('prior', NULL)")
+        db.commit()
+        for _ in range(2):
+            init_schema(db)
+            assert db.execute("SELECT last_evaluated_at, last_delivered_at FROM heartbeat_rules").fetchall() == [
+                ("checked", "delivery"), ("prior", "prior"),
+            ]
+    print("  [OK] old heartbeat timestamps migrate once and retain their history")
 
 
 def verify_heartbeat(moss, root: Path, data_dir: Path) -> None:
     from heartbeat_rules import (
-        delete_heartbeat_rule, evaluate_heartbeat_rule, list_heartbeat_rules, run_heartbeat_rule,
+        delete_heartbeat_rule, deliver_scheduled_heartbeat, evaluate_heartbeat_rule, list_heartbeat_rules, run_heartbeat_rule,
         save_heartbeat_rule, sync_heartbeat_mirror,
     )
     from sag_sources import add_knowledge_folder
@@ -244,6 +308,7 @@ def verify_heartbeat(moss, root: Path, data_dir: Path) -> None:
     quiet_at = at.replace(hour=2, minute=0)
     for expected, rule, config, when in (
         ("dnd", briefing, {"dnd": True}, at),
+        ("muted", briefing, {"muted_kinds": ["heartbeat_morning_briefing"]}, at),
         ("quiet_hours", briefing, overnight, quiet_at),
         ("cooldown", {**briefing, "last_run_at": (at - timedelta(minutes=2)).isoformat()}, {}, at),
     ):
@@ -260,6 +325,7 @@ def verify_heartbeat(moss, root: Path, data_dir: Path) -> None:
     assert ran["payload"]["readiness"] == {"status": "nominal", "ready_count": 7, "total_count": 7}, ran
     updated = list_heartbeat_rules(db, OWNER, db_lock=lock)[0]
     assert updated["last_run_at"] and updated["last_status"], updated
+    assert updated["last_evaluated_at"] == updated["last_delivered_at"] == updated["last_run_at"], updated
     cooled = run_heartbeat_rule(db, OWNER, rule_id, db_lock=lock, now_dt=at + timedelta(minutes=1))
     assert cooled["ok"] and not cooled["triggered"] and cooled["skipped"] == "cooldown", cooled
 
@@ -289,6 +355,10 @@ def verify_heartbeat(moss, root: Path, data_dir: Path) -> None:
     log = folder / "ice-gauge.txt"
     log.write_text("The ice gauge reference line moved by 14 millimeters.", encoding="utf-8")
     assert watcher.scan_once()["added_files"] == 1
+    digest_args["now_dt"] += timedelta(minutes=61)
+    pending = run_heartbeat_rule(db, OWNER, digest["id"], due_only=True, **digest_args)
+    assert pending["triggered"] and not pending["rule"]["last_delivered_at"], pending
+    deliver_scheduled_heartbeat(db, pending, db_lock=lock, now_dt=digest_args["now_dt"], emit=lambda *_: None)
     changed = run_heartbeat_rule(db, OWNER, digest["id"], **digest_args)
     assert changed["ok"] and changed["triggered"] and changed.get("payload"), changed
     again = run_heartbeat_rule(db, OWNER, digest["id"], **digest_args)
@@ -305,7 +375,7 @@ def verify_heartbeat(moss, root: Path, data_dir: Path) -> None:
 
 
 async def verify_heartbeat_scheduler(moss, data_dir: Path) -> None:
-    from heartbeat_rules import delete_heartbeat_rule, save_heartbeat_rule
+    from heartbeat_rules import delete_heartbeat_rule, heartbeat_rule_due, list_heartbeat_rules, save_heartbeat_rule
     from heartbeat_runtime import tick_heartbeat_rules
 
     managed = {"db_lock": moss._db_lock, "data_dir": data_dir}
@@ -321,9 +391,22 @@ async def verify_heartbeat_scheduler(moss, data_dir: Path) -> None:
     await tick_heartbeat_rules(moss, now_dt=due)
     urgent_alert, = moss.pulse.alerts_for(owner_code=OWNER)
     assert urgent_alert["title"] == urgent_rule["name"], urgent_alert
-    moss.pulse.update_config({"dnd": False})
+    moss.pulse.update_config({"dnd": False, "muted_kinds": ["heartbeat_morning_briefing"]})
     await tick_heartbeat_rules(moss, now_dt=due)
+    muted, urgent = list_heartbeat_rules(moss.db, OWNER, db_lock=moss._db_lock)
+    assert muted["last_status"] == "muted" and muted["last_evaluated_at"] and not muted["last_delivered_at"], muted
+    assert urgent["last_delivered_at"] and heartbeat_rule_due(muted, due), (muted, urgent)
+    moss.pulse.update_config({"muted_kinds": []})
+    with patch.object(moss.pulse, "_emit_alert", return_value=None) as emit:
+        await tick_heartbeat_rules(moss, now_dt=due)
+        emit.assert_called_once()
+    unsent = list_heartbeat_rules(moss.db, OWNER, db_lock=moss._db_lock)[0]
+    assert unsent["last_status"] == "not_delivered" and unsent["last_evaluated_at"] and not unsent["last_delivered_at"]
+    assert heartbeat_rule_due(unsent, due)
+    await asyncio.gather(*(tick_heartbeat_rules(moss, now_dt=due) for _ in range(2)))
     await tick_heartbeat_rules(moss, now_dt=due)
+    delivered = list_heartbeat_rules(moss.db, OWNER, db_lock=moss._db_lock)[0]
+    assert delivered["last_evaluated_at"] == delivered["last_delivered_at"] and not heartbeat_rule_due(delivered, due)
     urgent_alert, ordinary_alert = moss.pulse.alerts_for(owner_code=OWNER)
     assert ordinary_alert["title"] == owner_rule["name"], ordinary_alert
     assert all(alert["kind"] == "heartbeat_morning_briefing" and alert["owner_code"] == OWNER
@@ -361,12 +444,15 @@ async def verify_http(moss, data_dir: Path) -> None:
             return payload
 
         initial = await check("GET", SCREEN_PATH)
-        assert initial["enabled"] is initial["include_keyframe"] is False
+        assert initial["enabled"] is initial["include_keyframe"] is initial["allow_remote_capture"] is False
         assert initial["max_chars"] == 680 and initial["blocked_apps"] == []
+        assert initial["target"]["kind"] == "local" and initial["target"]["model"] == moss.model_name
         settings = await check("POST", SCREEN_PATH + "/config", {
             "enabled": True, "include_keyframe": True, "max_chars": 5000, "blocked_apps": ["Private roster"],
+            "allow_remote_capture": True,
         })
         assert settings["enabled"] and settings["include_keyframe"] and settings["max_chars"] == 1200
+        assert settings["allow_remote_capture"] is True
         assert (await check("GET", SCREEN_PATH))["blocked_apps"] == ["Private roster"]
         assert not (await check("GET", HEARTBEAT_PATH))["rules"]
 
@@ -376,6 +462,12 @@ async def verify_http(moss, data_dir: Path) -> None:
         }))["rule"]
         assert rule["owner_code"] == OWNER
         path = HEARTBEAT_PATH + f"/rules/{rule['id']}"
+        moss.pulse.update_config({"muted_kinds": ["heartbeat_morning_briefing"]})
+        preview = await check("POST", path + "/run", {"dry_run": True})
+        assert preview["skipped"] == "muted" and preview["triggered"] is False
+        assert not preview["rule"]["last_evaluated_at"] and not preview["rule"]["last_delivered_at"]
+        assert (await check("GET", HEARTBEAT_PATH))["rules"][0] == rule
+        moss.pulse.update_config({"muted_kinds": []})
         result = await check("POST", path + "/run", {"force": True})
         assert result["triggered"] and result["payload"], result
         cooled = await check("POST", path + "/run")
@@ -404,6 +496,8 @@ async def main(root: Path) -> None:
 if __name__ == "__main__":
     verify_leaf_boundary()
     verify_screen_capture()
+    verify_screen_config_migration()
+    verify_heartbeat_migration()
     with TemporaryDirectory(prefix="moss-v113-") as work:
         root = Path(work)
         with patch.dict(os.environ, {

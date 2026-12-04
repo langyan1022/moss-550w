@@ -102,14 +102,18 @@ class BrowserServer:
             if self.proc.poll() is not None:
                 raise RuntimeError(log_path.read_text(encoding="utf-8", errors="replace"))
             try:
-                async with aiohttp.ClientSession() as client:
-                    async with client.get(self.url + "/api/health") as response:
-                        health = await response.json()
                 owner = json.loads((self.data / "instance.json").read_text(encoding="utf-8"))
-                if health["app"] == "moss-local-chat" and health["pid"] == owner["pid"]:
+                async with aiohttp.ClientSession() as client:
+                    async with client.get(
+                        self.url + "/api/health/diagnostics", allow_redirects=False,
+                        headers={"X-MOSS-Instance-Token": owner["token"]},
+                    ) as response:
+                        response.raise_for_status()
+                        health = await response.json()
+                if health["ok"] and health["app"] == "moss-local-chat" and health["pid"] == owner["pid"]:
                     self.pid = health["pid"]
                     return self
-            except (aiohttp.ClientConnectionError, FileNotFoundError):
+            except (aiohttp.ClientError, FileNotFoundError, KeyError, ValueError):
                 pass
             await asyncio.sleep(.1)
         raise TimeoutError(f"启动页面超时 {log_path}")

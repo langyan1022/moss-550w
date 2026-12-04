@@ -14,6 +14,8 @@ import threading
 from urllib.parse import quote
 
 from aiohttp import web
+
+from request_security import is_trusted_loopback
 from PIL import Image
 
 from cognitive_utils import delete_sag_events, normalize_owner_code, redact_secrets
@@ -353,11 +355,17 @@ def install_chat_attachment_routes(
                 if len(q) > 1200:
                     q = q[:1200]
                 if moss.model_available(window_image_provider):
-                    await moss.message(q, chat_id, image_context=("composer_attach", png_bytes, size), owner_code=owner)
+                    await moss.message(
+                        q, chat_id, image_context=("composer_attach", png_bytes, size), owner_code=owner,
+                        trusted_loopback=is_trusted_loopback(request),
+                    )
                 else:
                     ocr_text = (await recognize_capture(png_bytes)).strip()
                     combined = f"{q}\n\n【本机 OCR 识别自图片 {name}（百炼视觉未配置，仅提取文字）】\n{ocr_text or '（未识别到文字）'}"
-                    await moss.message(_truncate_utf8(combined, 1150, 2500), chat_id, owner_code=owner)
+                    await moss.message(
+                        _truncate_utf8(combined, 1150, 2500), chat_id, owner_code=owner,
+                        trusted_loopback=is_trusted_loopback(request),
+                    )
                 return state_response(owner_code=owner, headers={"Cache-Control": "no-store"})
 
             def _extract_doc(encoded_b64: str):
@@ -382,7 +390,10 @@ def install_chat_attachment_routes(
                 f"{snippet}"
             )
             try:
-                await moss.message(_truncate_utf8(msg, 1190, 2600), chat_id, owner_code=owner)
+                await moss.message(
+                    _truncate_utf8(msg, 1190, 2600), chat_id, owner_code=owner,
+                    trusted_loopback=is_trusted_loopback(request),
+                )
             except Exception:
                 from contextlib import nullcontext
                 with getattr(moss, "_db_lock", nullcontext()), moss.db:

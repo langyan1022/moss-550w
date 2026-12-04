@@ -109,6 +109,9 @@ export function createMobilePwaPushMcp({
 } = {}) {
   let activeAlertId = null;
   let swRegistration = null;
+  let pushOwner = '';
+  let boundPushOwner = '';
+  let pushQueue = Promise.resolve();
 
   function showMobileAlert(al) {
     if (!alertBanner || !al || al.dismissed) return;
@@ -128,7 +131,7 @@ export function createMobilePwaPushMcp({
   function dismissActiveAlert(accepted) {
     const curId = activeAlertId;
     clearAlert();
-    if (curId && getIsAdmin?.()) {
+    if (curId) {
       void postJson?.(`/api/proactive/alerts/${encodeURIComponent(curId)}/dismiss`, { accepted });
     }
   }
@@ -144,25 +147,56 @@ export function createMobilePwaPushMcp({
     pushBtn.textContent = pressed ? '推送 开' : '推送';
   }
 
-  async function initMobilePwaAndPush() {
-    if (!('serviceWorker' in navigator)) return;
-    try { swRegistration = await navigator.serviceWorker.register('/sw.js', { scope: '/' }); } catch { return; }
-    if (!pushBtn || !('PushManager' in window) || !window.isSecureContext) return;
-    pushBtn.hidden = false;
-    try { setPushBtnState(Boolean(await swRegistration.pushManager.getSubscription())); } catch { /* ignore */ }
+  function queuePush(work) {
+    pushQueue = pushQueue.then(work).catch((err) => onFlashError?.(err?.message || 'PUSH ERR'));
+    return pushQueue;
   }
 
-  pushBtn?.addEventListener('click', async () => {
-    if (!swRegistration?.pushManager) return;
-    pushBtn.disabled = true;
-    try {
+  function savePushSubscription(sub, owner, rebind) {
+    return fetch('/api/push/subscribe', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subscription: sub.toJSON(), owner_code: owner, rebind }),
+    });
+  }
+
+  function initMobilePwaAndPush(owner) {
+    if (!owner || !('serviceWorker' in navigator)) return;
+    pushOwner = owner;
+    return queuePush(async () => {
+      if (owner !== pushOwner) return;
+      swRegistration ??= await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      if (!pushBtn || !('PushManager' in window) || !window.isSecureContext) return;
+      const state = await caches.open('moss-push-session-v1');
+      await state.put('/moss-push-owner', new Response(owner));
+      const notifications = await swRegistration.getNotifications?.() || [];
+      for (const notification of notifications) {
+        if (notification.data?.owner_code && notification.data.owner_code !== owner) notification.close();
+      }
       const existing = await swRegistration.pushManager.getSubscription();
-      if (existing) {
-        await fetch('/api/push/unsubscribe', {
+      if (owner !== pushOwner) return;
+      const bound = existing && (boundPushOwner === owner || (await savePushSubscription(existing, owner, true)).ok);
+      if (owner !== pushOwner) return;
+      boundPushOwner = bound ? owner : '';
+      pushBtn.hidden = false;
+      setPushBtnState(Boolean(bound));
+    });
+  }
+
+  pushBtn?.addEventListener('click', () => {
+    const owner = pushOwner;
+    if (!owner || !swRegistration?.pushManager || pushBtn.disabled) return;
+    pushBtn.disabled = true;
+    void queuePush(async () => {
+      if (owner !== pushOwner) return;
+      const existing = await swRegistration.pushManager.getSubscription();
+      if (existing && boundPushOwner === owner) {
+        const removed = await fetch('/api/push/unsubscribe', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ endpoint: existing.endpoint }),
+          body: JSON.stringify({ endpoint: existing.endpoint, owner_code: owner }),
         });
+        if (!removed.ok || owner !== pushOwner) return;
         await existing.unsubscribe();
+        boundPushOwner = '';
         setPushBtnState(false);
         return;
       }
@@ -171,25 +205,24 @@ export function createMobilePwaPushMcp({
       const keyRes = await fetch('/api/push/vapid-key', { cache: 'no-store' });
       const keyData = await keyRes.json().catch(() => ({}));
       if (!keyRes.ok || !keyData?.publicKey) { onFlashError?.(keyData?.error || `HTTP ${keyRes.status}`); return; }
-      const sub = await swRegistration.pushManager.subscribe({
+      if (keyData.owner_code !== owner || owner !== pushOwner) return;
+      const sub = existing || await swRegistration.pushManager.subscribe({
         userVisibleOnly: true, applicationServerKey: _urlBase64ToUint8Array(keyData.publicKey),
       });
-      const saveRes = await fetch('/api/push/subscribe', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ subscription: sub.toJSON() }),
-      });
+      if (owner !== pushOwner) return;
+      const saveRes = await savePushSubscription(sub, owner, Boolean(existing));
+      if (owner !== pushOwner) return;
       if (saveRes.ok) {
+        boundPushOwner = owner;
         setPushBtnState(true);
       } else {
         const errData = await saveRes.json().catch(() => ({}));
-        await sub.unsubscribe().catch(() => {});
+        if (!existing) await sub.unsubscribe().catch(() => {});
         onFlashError?.(errData?.error || `PUSH ${saveRes.status}`);
       }
-    } catch (err) {
-      onFlashError?.(err?.message || 'PUSH ERR');
-    } finally {
+    }).finally(() => {
       pushBtn.disabled = false;
-    }
+    });
   });
 
   function renderMobileMcpRack(items, tasks = []) {

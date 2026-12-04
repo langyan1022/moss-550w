@@ -122,6 +122,15 @@ async def verify_http(data_dir: Path) -> None:
             assert updated["has_api_key"] and updated["timeout_s"] == 5
             encrypted, = moss.db.execute("SELECT api_key_enc FROM hermes_bridge_config").fetchone()
             assert encrypted and KEY not in encrypted
+            editor = "/api/console-settings/providers"
+            editor_settings = {"id": "hermes", "base_url": local_url, "model": "hermes-agent", "api_key": KEY, "enabled": True}
+            await request("POST", editor, status=403, cookie=guest, body=editor_settings)
+            provider_list, _ = await request("POST", editor, cookie=owner, body=editor_settings)
+            hermes, = (item for item in provider_list["providers"] if item["id"] == "hermes")
+            assert hermes["enabled"] and hermes["has_key"] and hermes["base_url"] == local_url
+            assert (await as_owner("GET", ""))["timeout_s"] == 5
+            encrypted, = moss.db.execute("SELECT api_key_enc FROM hermes_bridge_config").fetchone()
+            assert encrypted and KEY not in encrypted
             assert (await as_owner("POST", "/config", body={"timeout_s": 900}))["timeout_s"] == 300
             status = await as_owner("POST", "/probe")
             assert status["configured"] and status["enabled"] and status["reachable"] and "hermes-agent" in status["models"]
@@ -216,6 +225,12 @@ def verify_eval() -> None:
     }
     assert elapsed < 35, f"Offline trajectory suite took {elapsed:.2f}s"
     print(f"  [OK] 50/50 offline tasks with zero hallucinations in {elapsed:.2f}s")
+
+    from testkit.live_trajectory_tasks import matches_memory_fact
+
+    assert matches_memory_fact("用户阅读论文时一直采用双栏批注格式。")
+    assert not matches_memory_fact("用户看论文时不再使用双栏批注格式。")
+    assert not matches_memory_fact("用户编辑论文时使用单栏页边批注。")
 
 
 if __name__ == "__main__":

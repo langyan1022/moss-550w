@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import json
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 from uuid import uuid4
+import wave
 
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright
@@ -66,6 +68,10 @@ async def _seed_long_chat(moss: Moss, owner: str = "MOSS", count: int = 46) -> s
                         "outputs": [{"label": "两倍值", "expr": "x * 2"}],
                     },
                 }
+            if owner == "MOSS" and idx == count - 2:
+                items = [{"media_id": f"fixture-track-{part}", "title": f"Archive {part.upper()}", "kind": "audio",
+                          "source_kind": "online", "url": f"/fixture-moss-media/{part}.wav"} for part in ("a", "b")]
+                doc["media"] = {"items": items, "selected": items[0], "autoplay": False}
             moss.db.execute(
                 "INSERT INTO turns(id, doc, chat_id, cloud_requests) VALUES (?, ?, ?, '{\"complete\":true,\"by_provider\":{}}')",
                 (tid, json.dumps(doc, ensure_ascii=False), chat_id),
@@ -104,10 +110,25 @@ async def main() -> dict:
                     await page.add_init_script("""
                         sessionStorage.setItem('moss-fui.opened', '1');
                         localStorage.setItem('moss-fui.badge.v1.MOSS', JSON.stringify({showAfterOpening: false, speakGreeting: false}));
+                        window.playbackAttempts = [];
+                        const play = HTMLMediaElement.prototype.play;
+                        HTMLMediaElement.prototype.play = function () {
+                          if (!this.src.includes('/fixture-moss-media/')) return play.call(this);
+                          window.playbackAttempts.push(new URL(this.src).pathname);
+                          return Promise.resolve();
+                        };
                     """)
+                    wav = BytesIO()
+                    with wave.open(wav, "wb") as output:
+                        output.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                        output.writeframes(b"\0\0" * 400)
+                    await page.route("**/fixture-moss-media/*", lambda route: route.fulfill(
+                        status=200, content_type="audio/wav", body=wav.getvalue(),
+                    ))
                     await page.goto(f"{base}/?skipOpening=1&scene=off", wait_until="domcontentloaded")
                     await page.wait_for_function("document.body.dataset.backend === 'live'", timeout=15000)
                     await page.wait_for_selector(".moss-load-older", timeout=10000)
+                    assert await page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), "Desktop 1440px overflows horizontally"
 
                     # Store reference to rendered .moss-gen-widget before clicking EN -> ZH toggle
                     await page.wait_for_selector(".moss-gen-widget", timeout=10000)
@@ -154,10 +175,17 @@ async def main() -> dict:
                     assert len(voice_status) > 0, "Empty voice status after #comms-mic click"
                     await page.click("#comms-mic")
                     await asyncio.sleep(0.15)
+
+                    await page.locator('#hud-tray .moss-hud-chip[data-type="media"]').click()
+                    async with page.expect_response("**/api/media-select") as picked:
+                        await page.locator("#hud-layer .moss-hud-track").filter(has_text="Archive B").click(timeout=8000)
+                    receipt = await picked.value
+                    assert receipt.ok and receipt.headers.get("x-moss-media-turn") == receipt.request.post_data_json["turn_id"]
+                    await page.wait_for_function("window.playbackAttempts.includes('/fixture-moss-media/b.wav')", timeout=5000)
                     await ctx.close()
 
                     # 2. /mobile as C-operator AB64: 0 403s + internal #m-feed scroll + 展开更早 order
-                    m_ctx = await browser.new_context(viewport={"width": 390, "height": 844})
+                    m_ctx = await browser.new_context(viewport={"width": 375, "height": 844})
                     m_err_403: list[str] = []
                     m_page = await m_ctx.new_page()
                     m_page.on("pageerror", lambda e: page_errors.append(f"mobile:{e}"))
@@ -167,6 +195,7 @@ async def main() -> dict:
                     await m_page.goto(f"{base}/mobile", wait_until="domcontentloaded")
                     await m_page.wait_for_function("document.getElementById('m-link')?.textContent === 'ONLINE'", timeout=10000)
                     await m_page.wait_for_selector('#m-feed li[data-load-older="1"] button', timeout=8000)
+                    assert await m_page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), "Mobile 375px overflows horizontally"
 
                     scroll_box = await m_page.evaluate("""() => {
                         const f = document.getElementById('m-feed');
@@ -190,6 +219,18 @@ async def main() -> dict:
                         };
                     }""")
                     assert 0 <= mob_order["i1"] < mob_order["i15"] < mob_order["i28"], f"Mobile 展开更早 order broken: {mob_order}"
+                    narrow = await m_ctx.new_page()
+                    narrow.on("pageerror", lambda e: page_errors.append(f"narrow:{e}"))
+                    narrow.on("response", lambda r: m_err_403.append(f"{r.status}:{r.url}") if r.status == 403 else None)
+                    await narrow.add_init_script("sessionStorage.setItem('moss-fui.opened', '1');")
+                    await narrow.goto(f"{base}/?skipOpening=1&scene=off", wait_until="domcontentloaded")
+                    await narrow.wait_for_function("document.body.dataset.backend === 'live'", timeout=15000)
+                    await narrow.wait_for_function("document.querySelector('#comms-drawer').inert")
+                    assert await narrow.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), "Console 375px overflows horizontally"
+                    await narrow.click("#comms-drawer-tab")
+                    await narrow.wait_for_function("!document.querySelector('#comms-drawer').inert")
+                    await narrow.click("#comms-collapse")
+                    await narrow.wait_for_function("document.querySelector('#comms-drawer').inert && document.activeElement.id === 'comms-drawer-tab'")
                     assert len(m_err_403) == 0, f"Unexpected 403s on C-role /mobile: {m_err_403}"
                     await m_ctx.close()
 
@@ -219,6 +260,9 @@ async def main() -> dict:
                         "mobile_scroll": scroll_box,
                         "mobile_order": mob_order,
                         "mobile_403": len(m_err_403),
+                        "edge": bool(edge),
+                        "viewport_widths": [1440, 375],
+                        "pageerror": len(page_errors),
                         "offline_fallback": off_backend,
                     }
                     print("FUI_VOICE_LONGCHAT_PASS:", json.dumps(summary, ensure_ascii=False))

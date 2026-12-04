@@ -751,7 +751,7 @@ class SAGKnowledgeBase:
         max_chars: int = 420,
         owner_code: str = "MOSS",
     ) -> dict:
-        """Precision-gated automatic SAG recall with adaptive 2-hop expansion for relational queries."""
+        """Read-only automatic recall with adaptive 2-hop expansion for relational queries."""
         q_str = str(query or "")
         q_ents = extract_entities(q_str)
         use_hops = 2 if (len(q_ents) >= 2 or re.search(r"关联|关系|影响|冲突|为什么|原因|谁负责|衔接", q_str)) else 1
@@ -766,8 +766,6 @@ class SAGKnowledgeBase:
         if not direct and not hyper:
             return {"items": [], "evidence_text": ""}
 
-        # Touch only items that genuinely pass the precision gate
-        self._touch_events([x["id"] for x in (*direct, *hyper)])
         chosen, evidence_text = format_auto_recall_evidence([*direct, *hyper], max_chars=max_chars)
         return {"items": chosen, "evidence_text": evidence_text}
 

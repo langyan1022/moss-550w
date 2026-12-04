@@ -7,6 +7,8 @@ import re
 
 from aiohttp import web
 
+from request_security import is_trusted_loopback
+
 from console_routes import configured_position
 from delegated_turn_jobs import DelegatedJobLimit
 from jev_handoff import DRAFT_HANDOFF_ENABLED
@@ -78,7 +80,8 @@ def install_chat_action_routes(
             if chat_id != moss.active_chat_for(owner) or not moss.model_available(window_image_provider):
                 raise ValueError("请打开当前对话并核对百炼模型是否可用。")
             image, size = await asyncio.to_thread(prepare_window_image, body.get("image"))
-            if not await moss.message(text, chat_id, image_context=(source_id, image, size), owner_code=owner):
+            if not await moss.message(text, chat_id, image_context=(source_id, image, size), owner_code=owner,
+                                      trusted_loopback=is_trusted_loopback(request)):
                 raise ValueError("请输入针对画面的问题。")
             return state_response(owner_code=owner, headers={"Cache-Control": "no-store"})
         except web.HTTPRequestEntityTooLarge:
@@ -177,7 +180,8 @@ def install_chat_action_routes(
                     raise ValueError("缺少对话、轮次或媒体标识")
                 moss.require_chat_owner(chat, owner)
                 if verb == "media-select":
-                    await moss.select_media(chat, turn, media, body.get("index"), owner_code=owner)
+                    selected = await moss.select_media(chat, turn, media, body.get("index"), owner_code=owner)
+                    return state_response(owner_code=owner, headers={"X-Moss-Media-Turn": selected})
                 else:
                     event, play_id = body.get("event"), body.get("play_id")
                     recover = body.get("recover") is True and event == "failed"
@@ -231,10 +235,14 @@ def install_chat_action_routes(
                         browser_location=position,
                         configured_location=configured,
                         owner_code=owner,
+                        trusted_loopback=is_trusted_loopback(request),
                         **delegate_args,
                     )
                 elif verb == "message":
-                    await moss.message(arg, browser_location=position, configured_location=configured, owner_code=owner)
+                    await moss.message(
+                        arg, browser_location=position, configured_location=configured, owner_code=owner,
+                        trusted_loopback=is_trusted_loopback(request),
+                    )
                 elif verb in {"approve", "cancel"}:
                     draft_only = body.get("pending_draft_only") is True
                     calendar_only = body.get("pending_calendar_only") is True
