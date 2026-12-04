@@ -10,6 +10,7 @@ Provides a single SQLite-backed source of truth bridging:
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import sqlite3
@@ -262,7 +263,7 @@ class SoulEngine:
         if row and row[1] == 1:
             raise ValueError("内置底层宪法原则（Constitution）受保护，不能覆写或移除。")
 
-        with self.db:
+        with (nullcontext() if self.db.in_transaction else self.db):
             if row:
                 self.db.execute(
                     """UPDATE soul_beliefs

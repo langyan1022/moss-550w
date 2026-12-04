@@ -23,7 +23,7 @@ import web_tools
 _SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", "target", "dist", "build", "runs"})
 _WINDOWS_SYSTEM_DIRS = frozenset({"windows", "program files", "program files (x86)", "programdata", "system volume information", "$recycle.bin"})
 _POSIX_SYSTEM_DIRS = frozenset({"etc", "proc", "sys", "dev", "root", "boot", "usr", "bin", "sbin", "lib", "lib64"})
-_SYNC_COUNTS = ("added_files", "updated_files", "removed_files", "skipped_files", "chunks_ingested")
+_SYNC_COUNTS = ("added_files", "updated_files", "removed_files", "skipped_files", "chunks_ingested", "pending_files")
 
 
 def ensure_sag_source_tables(db) -> None:
@@ -49,12 +49,15 @@ def ensure_sag_source_tables(db) -> None:
             abs_path TEXT NOT NULL,
             sha256 TEXT NOT NULL,
             mtime REAL NOT NULL,
+            mtime_ns INTEGER,
             size_bytes INTEGER NOT NULL,
             chunk_count INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL,
             UNIQUE(folder_id, rel_path)
         )
     """)
+    if "mtime_ns" not in {row[1] for row in db.execute("PRAGMA table_info(sag_folder_files)")}:
+        db.execute("ALTER TABLE sag_folder_files ADD COLUMN mtime_ns INTEGER")
     db.execute("CREATE INDEX IF NOT EXISTS idx_sag_folder_files_path ON sag_folder_files(abs_path)")
 
 
@@ -213,6 +216,38 @@ def _folder_documents(root: Path, recursive: bool, errors: list[dict]):
                 yield path
 
 
+def _folder_root(folder: dict) -> Path:
+    root = Path(folder["path"])
+    current = root.lstat()
+    if _link_or_reparse(current) or not stat.S_ISDIR(current.st_mode) or root.resolve() != root:
+        raise OSError("知识文件夹不可用或已更换位置。")
+    return root
+
+
+def _usable_document(info) -> bool:
+    return not _link_or_reparse(info) and stat.S_ISREG(info.st_mode) and info.st_size <= MAX_FILE_BYTES
+
+
+def knowledge_folder_fingerprint(folder: dict) -> tuple[tuple[str, int, int], ...]:
+    """Snapshot the stat metadata for documents that folder sync can import."""
+    root = _folder_root(folder)
+    errors: list[dict] = []
+    entries = []
+    for path in _folder_documents(root, bool(folder["recursive"]), errors):
+        info = path.lstat()
+        if _usable_document(info):
+            entries.append((path.relative_to(root).as_posix(), info.st_mtime_ns, info.st_size))
+    if errors:
+        raise OSError(errors[0]["error"])
+    return tuple(sorted(entries))
+
+
+def indexed_folder_fingerprint(db, folder_id: int) -> tuple[tuple[str, int | None, int], ...]:
+    return tuple(tuple(row) for row in db.execute("""
+        SELECT rel_path, mtime_ns, size_bytes FROM sag_folder_files WHERE folder_id=? ORDER BY rel_path
+    """, (folder_id,)))
+
+
 def _file_snapshot(info) -> tuple[int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
 
@@ -238,11 +273,12 @@ def _read_folder_document(path: Path, info) -> bytes:
 
 def _save_folder_file(db, folder_id: int, rel: str, path: Path, digest: str, info, chunk_count: int) -> None:
     db.execute("""
-        INSERT INTO sag_folder_files(folder_id, rel_path, abs_path, sha256, mtime, size_bytes, chunk_count, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sag_folder_files(folder_id, rel_path, abs_path, sha256, mtime, mtime_ns, size_bytes, chunk_count, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(folder_id, rel_path) DO UPDATE SET abs_path=excluded.abs_path, sha256=excluded.sha256,
-            mtime=excluded.mtime, size_bytes=excluded.size_bytes, chunk_count=excluded.chunk_count, updated_at=excluded.updated_at
-    """, (folder_id, rel, str(path), digest, info.st_mtime, info.st_size, chunk_count, _now_iso()))
+            mtime=excluded.mtime, mtime_ns=excluded.mtime_ns, size_bytes=excluded.size_bytes,
+            chunk_count=excluded.chunk_count, updated_at=excluded.updated_at
+    """, (folder_id, rel, str(path), digest, info.st_mtime, info.st_mtime_ns, info.st_size, chunk_count, _now_iso()))
 
 
 def sync_knowledge_folder(
@@ -257,12 +293,10 @@ def sync_knowledge_folder(
         with sag._lock:
             folder = _get_folder(db, folder_id, owner)
             tracked = {f["rel_path"]: f for f in _tracked_files(db, folder["id"])}
-        root = Path(folder["path"])
         try:
-            if root.resolve() != root or not root.is_dir():
-                raise OSError("知识文件夹不可用或已更换位置。")
+            root = _folder_root(folder)
         except (OSError, RuntimeError) as exc:
-            errors.append({"path": str(root), "error": str(exc)})
+            errors.append({"path": folder["path"], "error": str(exc)})
             return {"folder": folder, **counts, "errors": errors}
         remaining = max(0, int(max_files))
         seen = set()
@@ -272,12 +306,18 @@ def sync_knowledge_folder(
             old = tracked.get(rel)
             try:
                 info = path.lstat()
-                if _link_or_reparse(info) or not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES:
+                if not _usable_document(info):
                     continue
-                if old and (old["mtime"], old["size_bytes"]) == (info.st_mtime, info.st_size):
-                    counts["skipped_files"] += 1
-                    continue
+                if old and old["size_bytes"] == info.st_size:
+                    old_mtime_ns = old["mtime_ns"]
+                    if old_mtime_ns == info.st_mtime_ns or (old_mtime_ns is None and old["mtime"] == info.st_mtime):
+                        if old_mtime_ns is None:
+                            with _source_write(sag):
+                                _save_folder_file(db, folder["id"], rel, path, old["sha256"], info, old["chunk_count"])
+                        counts["skipped_files"] += 1
+                        continue
                 if remaining <= 0:
+                    counts["pending_files"] += 1
                     continue
                 remaining -= 1
                 raw = _read_folder_document(path, info)

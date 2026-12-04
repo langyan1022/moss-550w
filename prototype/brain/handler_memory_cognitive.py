@@ -276,7 +276,11 @@ async def _h_search_knowledge(ctx: BrainTurnContext, args: dict) -> ToolResult:
         h_pub = [x for x in (res.get("hyperedge") or []) if x.get("source") in SAG_PUBLIC_SOURCES]
         if not d_pub and not h_pub:
             return ToolResult.soft_error(f"公开文档知识库中暂未检索到与「{q}」相关的条目。", target=q)
-        return ToolResult.success("\n".join(f"- [E#{x['id']}/{x['source']}] {x['title']}：{x['content'][:220]}" for x in (d_pub + h_pub)[:6]), target=q)
+        lines = [
+            f"- [E#{hit['id']}/{hit['source']}] {hit['citation_anchor']} {hit['title']}：{hit['content'][:220]}"
+            for hit in (d_pub + h_pub)[:6]
+        ]
+        return ToolResult.success("\n".join(lines), target=q)
     if res["evidence_text"]:
         return ToolResult.success(res["evidence_text"], target=q)
     return ToolResult.soft_error(f"本机 SAG 知识库中暂未检索到与「{q}」直接相关或超边关联的条目。", target=q)

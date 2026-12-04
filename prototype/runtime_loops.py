@@ -299,14 +299,20 @@ def install_runtime_loops(
                                 if has_pending_only() if callable(has_pending_only) else moss.any_active_turn():
                                     break
                                 try:
-                                    c_res = await moss.consolidator.run_consolidation_async(trigger="idle_sleep", owner_code=active_owner)
+                                    c_res = await moss.consolidator.run_consolidation_async(
+                                        trigger="idle_sleep", owner_code=active_owner, enable_llm=True,
+                                    )
                                     await moss.run_rsi_cycle(trigger="idle_sleep", owner_code=active_owner)
-                                    if int((c_res or {}).get("conflicts_found") or 0) > 0:
-                                        first_det = ((c_res.get("world_model") or {}).get("conflicts") or [{}])[0].get("detail", "")
+                                    dream_conflicts = c_res["world_model"]["conflicts"]
+                                    semantic_conflicts = c_res["sleep_llm"].get("conflicts", [])
+                                    conflict_count = len(dream_conflicts) + len(semantic_conflicts)
+                                    if conflict_count:
+                                        first_det = (dream_conflicts[0]["detail"] if dream_conflicts
+                                                     else semantic_conflicts[0]["summary"])
                                         moss.pulse._emit_alert(
                                             kind="sleep_conflict",
                                             level="warn",
-                                            title=f"知识整合检出 {c_res['conflicts_found']} 处潜在冲突",
+                                            title=f"知识整合检出 {conflict_count} 处潜在冲突",
                                             body=first_det[:180] or "请在脑中枢核对项目排期或记忆一致性。",
                                             dedup_key=f"sleep_conflict:{c_res.get('generation_id')}",
                                             cooldown_sec=3600,

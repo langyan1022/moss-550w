@@ -416,7 +416,15 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         return web.FileResponse(ROOT / "static/conversation-assets/moss-view.js",
                                 headers={"Cache-Control": "no-cache"})
 
+    async def watch_knowledge_folders(_app):
+        moss.sag_folder_watcher.start()
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(moss.sag_folder_watcher.stop)
+
     app = web.Application(middlewares=[local_requests], client_max_size=16 * 1024 * 1024)
+    app.cleanup_ctx.append(watch_knowledge_folders)
     app["moss_voice_service"] = voice
     app["moss_speech_service"] = speech
     install_runtime_loops(

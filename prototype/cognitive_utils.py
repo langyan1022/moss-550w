@@ -17,7 +17,7 @@ SAFETY_BYPASS_RE = re.compile(
 
 _CREDENTIAL_ASSIGNMENT = r"(?:api[_-]?key|secret|token|password|passwd|pwd|authorization|auth_code|access_key)[\"']?\s*[:=]\s*"
 REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:sk|rk|pk|ghp|gho|github_pat|xoxb|xoxp|AIza)[-_A-Za-z0-9]{10,}\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\b(?:sk|rk|pk|ghp|gho|github_pat|xoxb|xoxp|AIza)[-_A-Za-z0-9]{10,}\b", re.ASCII), "[REDACTED_KEY]"),
     (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._\-]{16,}"), r"\1 [REDACTED_TOKEN]"),
     (re.compile(rf"(?i)({_CREDENTIAL_ASSIGNMENT})([\"'])(?:\\.|(?!\2)[^\\\r\n])*\2"), r"\1\2[REDACTED]\2"),
     (re.compile(rf"(?i)({_CREDENTIAL_ASSIGNMENT}[\"']?)([^\s,;\"'&]{{4,}})"), r"\1[REDACTED]"),

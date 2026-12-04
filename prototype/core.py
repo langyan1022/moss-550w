@@ -42,6 +42,7 @@ from delegated_turn_jobs import DelegatedTurnJobs, identify_delegated_job
 from iot_bridge import IoTAndHardwareBridge
 from proactive_pulse import ProactivePulseEngine
 from rsi_engine import RSIEngine
+from sag_folder_watcher import KnowledgeFolderWatcher
 from sag_knowledge import SAGKnowledgeBase
 from sleep_consolidator import SleepConsolidator
 from soul_memory import SoulEngine
@@ -164,9 +165,12 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.notes = NoteStore(self.db)
         self.rsi = RSIEngine(self.db, self.drafts.parent, db_lock=self._db_lock)
         self.sag = SAGKnowledgeBase(self.db, db_lock=self._db_lock)
+        self.sag_folder_watcher = KnowledgeFolderWatcher(
+            self.sag, interval_s=float(os.environ.get("MOSS_SAG_WATCH_INTERVAL_S", "60")), owner_code=self.DEFAULT_OWNER,
+        )
         self.soul = SoulEngine(self.db, self.sag)
         self.pulse = ProactivePulseEngine(self.db, db_lock=self._db_lock)
-        self.consolidator = SleepConsolidator(self.db, self.sag, soul=self.soul, db_lock=self._db_lock, data_dir=self.drafts.parent)
+        self.consolidator = SleepConsolidator(self.db, self.sag, soul=self.soul, rsi=self.rsi, db_lock=self._db_lock, data_dir=self.drafts.parent)
         self.jobs = BackgroundJobManager(self.db, self.sag, db_lock=self._db_lock, on_alert=self.pulse._emit_alert)
         self.delegations = DelegatedTurnJobs(self)
         self.weather_delegations = self.delegations
@@ -1214,6 +1218,8 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
 
     async def close(self):
         self.closing = True
+        if self.sag_folder_watcher.status()["running"]:
+            await asyncio.to_thread(self.sag_folder_watcher.stop)
         self._thinking_stages.clear()
         await self.delegations.close()
         self.mcp_broker.cancel_all()

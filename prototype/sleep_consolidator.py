@@ -28,6 +28,7 @@ from cognitive_utils import delete_sag_events, normalize_owner_code
 from hermes_interop import sync_memory_markdown_mirror
 from memory_store import memories as read_active_memories
 from sag_knowledge import SAGKnowledgeBase, extract_entities
+from sleep_llm_distiller import run_sleep_llm_distillation
 from soul_distiller import render_markdown_bundle
 
 
@@ -45,10 +46,11 @@ class SleepConsolidator:
     """Offline / idle cognitive consolidation for MOSS (SAG sync + World Model + Conflict Audit)."""
 
     def __init__(self, db: sqlite3.Connection, sag: SAGKnowledgeBase, soul=None, on_log=None, *,
-                 db_lock: threading.RLock | None = None, data_dir: Path | None = None):
+                 db_lock: threading.RLock | None = None, data_dir: Path | None = None, rsi=None):
         self.db = db
         self.sag = sag
         self.soul = soul
+        self.rsi = rsi
         self._db_lock = db_lock or getattr(sag, "_lock", None) or threading.RLock()
         self.data_dir = Path(data_dir) if data_dir is not None else None
         self.on_log = on_log
@@ -107,7 +109,28 @@ class SleepConsolidator:
         except Exception as exc:
             self._log(f"Hermes memory mirror unavailable ({type(exc).__name__})", level="warn")
 
-    def run_consolidation(self, *, trigger: str = "manual", owner_code: str = "MOSS") -> dict:
+    async def _run_llm(self, owner_code: str, llm_fn) -> dict:
+        return await run_sleep_llm_distillation(
+            self.db, sag=self.sag, soul=self.soul, rsi=self.rsi, data_dir=self.data_dir,
+            owner_code=owner_code, llm_fn=llm_fn, db_lock=self._db_lock,
+        )
+
+    def run_consolidation(self, *, trigger: str = "manual", owner_code: str = "MOSS",
+                          enable_llm: bool = False, llm_fn=None) -> dict:
+        semantic = enable_llm or llm_fn is not None
+        if semantic:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                raise RuntimeError("Use run_consolidation_async when enabling sleep-time LLM in an event loop")
+        result = self._run_mechanical(trigger=trigger, owner_code=owner_code)
+        if semantic:
+            result["sleep_llm"] = asyncio.run(self._run_llm(owner_code, llm_fn))
+        return result
+
+    def _run_mechanical(self, *, trigger: str, owner_code: str) -> dict:
         """Synchronize notes/memories/RSI into SAG, rebuild Personal World Model, and detect conflicts."""
         owner = normalize_owner_code(owner_code)
         self._log(f"Starting sleep-time consolidation (trigger={trigger}, owner={owner})", level="info")
@@ -535,17 +558,14 @@ class SleepConsolidator:
             return 0
         return delete_sag_events(self.db, victims, fts_ready=self.sag._fts_ready)
 
-    async def run_consolidation_async(self, *, trigger: str = "manual", owner_code: str = "MOSS") -> dict:
+    async def run_consolidation_async(self, *, trigger: str = "manual", owner_code: str = "MOSS",
+                                      enable_llm: bool = False, llm_fn=None) -> dict:
         """Run sleep consolidation off the event loop with an isolated WAL connection for file-backed DBs."""
         async with self._async_lock:
             try:
                 db_path = self._database_path()
             except sqlite3.Error:
                 db_path = None
-            if not db_path:
-                await asyncio.sleep(0)
-                return self.run_consolidation(trigger=trigger, owner_code=owner_code)
-
             def _worker() -> dict:
                 wdb = sqlite3.connect(db_path, timeout=20, check_same_thread=False)
                 try:
@@ -558,11 +578,15 @@ class SleepConsolidator:
                         from soul_memory import SoulEngine
                         wsoul = SoulEngine(wdb, wsag, on_log=getattr(self.soul, "on_log", self.on_log))
                     worker = SleepConsolidator(wdb, wsag, soul=wsoul, on_log=self.on_log, data_dir=self.data_dir)
-                    return worker.run_consolidation(trigger=trigger, owner_code=owner_code)
+                    return worker._run_mechanical(trigger=trigger, owner_code=owner_code)
                 finally:
                     wdb.close()
 
-            return await asyncio.to_thread(_worker)
+            result = (await asyncio.to_thread(_worker) if db_path
+                      else self._run_mechanical(trigger=trigger, owner_code=owner_code))
+            if enable_llm or llm_fn is not None:
+                result["sleep_llm"] = await self._run_llm(owner_code, llm_fn)
+            return result
 
     def latest_snapshot(self, *, owner_code: str = "MOSS") -> dict | None:
         owner = normalize_owner_code(owner_code)

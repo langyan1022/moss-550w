@@ -65,6 +65,7 @@ from sag_embedding import (  # noqa: F401
     score_sag_candidates,
 )
 from sag_sources import _replace_document_chunks, ensure_sag_source_tables
+from sag_reranker import RERANK_TOP_K, build_citation_anchor, rerank_sag_hits
 
 
 class SAGKnowledgeBase:
@@ -514,7 +515,7 @@ class SAGKnowledgeBase:
 
         with self._lock:
             rows = self.db.execute(
-                f"""SELECT id, source, title, content, embedding, updated_at, importance, access_count, pointer_ref
+                f"""SELECT id, source, title, content, embedding, updated_at, importance, access_count, pointer_ref, source_ref
                     FROM sag_events WHERE {owner_clause} AND {temporal_clause} ORDER BY id DESC LIMIT 2000""",
                 owner_params + temporal_params,
             ).fetchall()
@@ -523,7 +524,8 @@ class SAGKnowledgeBase:
                 check_ts = _norm_iso_ts(as_of) if as_of else _now_iso()
                 seen_rev_eids = {int(r[0]) for r in rows}
                 rev_rows = self.db.execute(
-                    f"""SELECT rev.event_id, se.source, rev.title, rev.content, se.updated_at, se.importance, se.access_count, se.pointer_ref
+                    f"""SELECT rev.event_id, se.source, rev.title, rev.content,
+                               se.updated_at, se.importance, se.access_count, se.pointer_ref, se.source_ref
                         FROM sag_event_revisions rev
                         JOIN sag_events se ON se.id = rev.event_id
                         WHERE {owner_clause_se}
@@ -534,13 +536,13 @@ class SAGKnowledgeBase:
                         ORDER BY rev.rev_id DESC LIMIT 500""",
                     owner_params + (check_ts, check_ts, assert_ts, assert_ts),
                 ).fetchall()
-                for rev_eid, rsrc, rtitle, rcont, rupd, rimp, racc, rptr in rev_rows:
+                for rev_eid, rsrc, rtitle, rcont, rupd, rimp, racc, rptr, rref in rev_rows:
                     eid_i = int(rev_eid)
                     if eid_i in seen_rev_eids:
                         continue
                     seen_rev_eids.add(eid_i)
                     full_rev = f"{rtitle}\n{rcont}" if rtitle and rtitle not in rcont else rcont
-                    rows.append((eid_i, rsrc, rtitle, rcont, embed_text_local(full_rev).tobytes(), rupd, rimp, racc, rptr))
+                    rows.append((eid_i, rsrc, rtitle, rcont, embed_text_local(full_rev).tobytes(), rupd, rimp, racc, rptr, rref))
             if not rows:
                 return {"query": q, "direct": [], "hyperedge": [], "evidence_text": ""}
 
@@ -605,7 +607,7 @@ class SAGKnowledgeBase:
                 ph_extra = ",".join("?" for _ in extra_ids)
                 rows.extend(
                     self.db.execute(
-                        f"""SELECT id, source, title, content, embedding, updated_at, importance, access_count, pointer_ref
+                        f"""SELECT id, source, title, content, embedding, updated_at, importance, access_count, pointer_ref, source_ref
                             FROM sag_events WHERE id IN ({ph_extra}) AND {owner_clause} AND {temporal_clause}""",
                         tuple(extra_ids) + owner_params + temporal_params,
                     ).fetchall()
@@ -614,7 +616,11 @@ class SAGKnowledgeBase:
             neural_scores = {k: v for k, v in neural_scores.items() if k in allowed_loaded}
 
         # 3. Vectorized 256d + Neural 512d + FTS5 + Entity + RRF Scoring
-        by_id, direct_hits = score_sag_candidates(rows, q_vec, neural_scores, fts_scores, ent_scores, limit=limit)
+        by_id, candidates = score_sag_candidates(
+            rows, q_vec, neural_scores, fts_scores, ent_scores, limit=max(limit, 2 * RERANK_TOP_K),
+        )
+        direct_limit = max(1, (limit + 1) // 2)
+        direct_hits = rerank_sag_hits(q, candidates, query_vector=q_nvec)[:direct_limit]
         seed_ids = {r["id"] for r in direct_hits}
 
         # 4. Query-Time SQL Dynamic Hyperedge Expansion (degree-dampened 1-to-2 hop chaining)
@@ -632,7 +638,7 @@ class SAGKnowledgeBase:
                     linked = self.db.execute(
                         f"""SELECT ee2.event_id, ent.id, ent.display_name, ent.kind, ee2.weight, ee1.event_id,
                                    se.source, COALESCE(rev.title, se.title), COALESCE(rev.content, se.content),
-                                   se.updated_at, se.importance, se.access_count, se.pointer_ref
+                                   se.updated_at, se.importance, se.access_count, se.pointer_ref, se.source_ref
                             FROM sag_event_entities ee1
                             JOIN sag_event_entities ee2 ON ee1.entity_id = ee2.entity_id
                             JOIN sag_entities ent ON ent.id = ee1.entity_id
@@ -657,7 +663,8 @@ class SAGKnowledgeBase:
                 else:
                     linked = self.db.execute(
                         f"""SELECT ee2.event_id, ent.id, ent.display_name, ent.kind, ee2.weight, ee1.event_id,
-                                   se.source, se.title, se.content, se.updated_at, se.importance, se.access_count, se.pointer_ref
+                                   se.source, se.title, se.content, se.updated_at, se.importance, se.access_count,
+                                   se.pointer_ref, se.source_ref
                             FROM sag_event_entities ee1
                             JOIN sag_event_entities ee2 ON ee1.entity_id = ee2.entity_id
                             JOIN sag_entities ent ON ent.id = ee1.entity_id
@@ -666,7 +673,7 @@ class SAGKnowledgeBase:
                         tuple(frontier_scores.keys()) + tuple(frontier_scores.keys()) + owner_params + temporal_params,
                     ).fetchall()
                 linked = [r for r in linked if r[0] not in exclude_ids]
-                for target_id, _, _, _, _, _, ms, mtitle, mcont, mupd, mimp, macc, mptr in linked:
+                for target_id, _, _, _, _, _, ms, mtitle, mcont, mupd, mimp, macc, mptr, mref in linked:
                     tid = int(target_id)
                     if tid not in by_id:
                         by_id[tid] = {
@@ -674,6 +681,7 @@ class SAGKnowledgeBase:
                             "updated_at": mupd, "vec_sim": 0.0,
                             "score": round(0.15 * _recency_boost(mupd, mimp, macc), 3),
                             "matched_entities": [], "pointer_ref": mptr or "",
+                            "source_ref": mref,
                             "importance": float(mimp or 1.0), "access_count": int(macc or 0),
                         }
                 ent_ids = sorted({int(r[1]) for r in linked})
@@ -722,6 +730,9 @@ class SAGKnowledgeBase:
         if touch and (direct_hits or hyper_hits):
             self._touch_events([item["id"] for item in direct_hits] + [item["id"] for item in hyper_hits])
 
+        for item in (*direct_hits, *hyper_hits):
+            item["citation_anchor"] = build_citation_anchor(item)
+            item.pop("source_ref", None)
         return {
             "query": q,
             "direct": direct_hits,

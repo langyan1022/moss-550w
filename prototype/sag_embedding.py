@@ -17,6 +17,7 @@ import unicodedata
 import numpy as np
 
 from cognitive_utils import SAG_PUBLIC_SOURCES, redact_secrets as _redact_secrets
+from sag_reranker import build_citation_anchor
 
 
 VECTOR_DIM = 256
@@ -255,24 +256,30 @@ def _get_bge_embedder():
 
 def embed_text_neural(text: str) -> np.ndarray | None:
     """Fast CPU 512-d L2-normalized BGE-small-zh-v1.5 int8 ONNX embedding (~2-4ms, 0 VRAM)."""
+    vectors = embed_texts_neural((text,))
+    return vectors[0] if vectors is not None else None
+
+
+def embed_texts_neural(texts: tuple[str, ...]) -> np.ndarray | None:
+    """Encode a bounded batch of passages with the same CPU BGE model as single-text recall."""
     sess, tok = _get_bge_embedder()
     if sess is None or tok is None:
         return None
-    clean = _redact_secrets(str(text or "").strip())[:1000]
-    if not clean:
+    clean = [_redact_secrets(str(text or "").strip())[:1000] for text in texts]
+    if not clean or not all(clean):
         return None
     try:
-        enc = tok.encode(clean)
+        encoded = [tok.encode(clean[0])] if len(clean) == 1 else tok.encode_batch(clean)
         out = sess.run(None, {
-            "input_ids": np.array([enc.ids], dtype=np.int64),
-            "attention_mask": np.array([enc.attention_mask], dtype=np.int64),
-            "token_type_ids": np.array([enc.type_ids], dtype=np.int64),
+            "input_ids": np.array([enc.ids for enc in encoded], dtype=np.int64),
+            "attention_mask": np.array([enc.attention_mask for enc in encoded], dtype=np.int64),
+            "token_type_ids": np.array([enc.type_ids for enc in encoded], dtype=np.int64),
         })[0]
-        vec = np.asarray(out[0, 0, :], dtype=np.float32)
-        norm = float(np.linalg.norm(vec))
-        if vec.shape != (NEURAL_VECTOR_DIM,) or not np.isfinite(norm) or norm <= 1e-8:
+        vectors = np.asarray(out[:, 0, :], dtype=np.float32)
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        if vectors.shape != (len(clean), NEURAL_VECTOR_DIM) or not np.isfinite(norms).all() or np.any(norms <= 1e-8):
             return None
-        return vec / norm
+        return vectors / norms
     except Exception:
         return None
 
@@ -351,7 +358,8 @@ def score_sag_candidates(
 
     by_id: dict[int, dict] = {}
     scored: list[dict] = []
-    for idx, (eid, source, title, content, _emb_blob, updated_at, importance, access_count, pointer_ref) in enumerate(rows):
+    for idx, row in enumerate(rows):
+        eid, source, title, content, _emb_blob, updated_at, importance, access_count, pointer_ref = row[:9]
         vec_sim = vec_sims[idx]
         n_sim = neural_scores.get(eid, 0.0)
         fts_s = fts_scores.get(eid, 0.0)
@@ -371,6 +379,8 @@ def score_sag_candidates(
             "pointer_ref": pointer_ref or "", "importance": float(importance or 1.0),
             "access_count": int(access_count or 0),
         }
+        if len(row) > 9:
+            rec["source_ref"] = row[9]
         by_id[eid] = rec
         if base_score >= 0.14 or matched_ents:
             scored.append(rec)
@@ -409,13 +419,21 @@ def format_search_evidence(direct_hits: list[dict], hyper_hits: list[dict]) -> s
         lines.append("【SAG 直接命中知识】")
         for item in direct_hits:
             ptr = f" ptr={item['pointer_ref']}" if item.get("pointer_ref") else ""
-            lines.append(f"- [E#{item['id']}/{item['source']}{ptr} 相关度{item['score']:.2f}] {item['title']}：{item['content'][:220]}")
+            citation = item.get("citation_anchor") or build_citation_anchor(item)
+            lines.append(
+                f"- [E#{item['id']}/{item['source']}{ptr} 相关度{item['score']:.2f}] "
+                f"{citation} {item['title']}：{item['content'][:220]}"
+            )
     if hyper_hits:
         lines.append("【SAG 动态超边多跳关联线索】")
         for item in hyper_hits:
             via = "、".join(item["via_entities"])
             ptr = f" ptr={item['pointer_ref']}" if item.get("pointer_ref") else ""
-            lines.append(f"- [E#{item['id']}/{item['source']}{ptr} 经由实体「{via}」关联] {item['title']}：{item['content'][:220]}")
+            citation = item.get("citation_anchor") or build_citation_anchor(item)
+            lines.append(
+                f"- [E#{item['id']}/{item['source']}{ptr} 经由实体「{via}」关联] "
+                f"{citation} {item['title']}：{item['content'][:220]}"
+            )
     return "\n".join(lines)
 
 
@@ -455,9 +473,12 @@ def format_auto_recall_evidence(items: list[dict], *, max_chars: int) -> tuple[l
         via = f" · 经由「{'、'.join(item['via_entities'])}」" if item.get("via_entities") else ""
         ptr = f" ptr={item['pointer_ref']}" if item.get("pointer_ref") else ""
         snippet = str(item.get("content") or "").replace("\n", " ").strip()[:130]
-        line = f"- [E#{item['id']}/{item['source']}{ptr}{via}] {item['title']}：{snippet}"
-        if used + len(line) + 1 > max_chars:
+        citation = item.get("citation_anchor") or build_citation_anchor(item)
+        prefix = f"- [E#{item['id']}/{item['source']}{ptr}{via}] {citation} {item['title']}："
+        available = max_chars - used - len(prefix) - 1
+        if available <= 0:
             break
+        line = prefix + snippet[:available]
         lines.append(line)
         used += len(line) + 1
         chosen.append(item)

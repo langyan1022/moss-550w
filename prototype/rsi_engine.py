@@ -14,6 +14,7 @@ Implements a verifiable, bounded, anti-collapse online + offline RSI loop:
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import re
@@ -185,6 +186,26 @@ class RSIEngine:
     def verify_lesson_candidate(self, candidate: dict) -> tuple[bool, str]:
         """Anti-collapse & safety verifier gate before promoting any rule."""
         return verify_lesson_candidate(candidate)
+
+    def stage_lesson_candidate(self, *, trigger: str, rule: str, confidence: float,
+                               source: str, source_turn_id: str, owner_code: str = "MOSS") -> bool:
+        """Record an evidence-backed candidate without modifying the active playbook."""
+        owner = self._norm_owner(owner_code)
+        trigger = _redact_secrets(trigger).strip()[:100]
+        rule = _redact_secrets(rule).strip()[:180]
+        ok, _ = self.verify_lesson_candidate({"scope": "fact", "trigger": trigger, "rule": rule})
+        if not ok:
+            return False
+        stamp = _now_iso()
+        with self._db_lock, (nullcontext() if self.db.in_transaction else self.db):
+            cur = self.db.execute(
+                """INSERT INTO rsi_lessons
+                   (scope, trigger, rule, confidence, status, source, source_turn_id, owner_code, created_at, updated_at)
+                   SELECT 'fact', ?, ?, ?, 'candidate', ?, ?, ?, ?, ?
+                   WHERE NOT EXISTS (SELECT 1 FROM rsi_lessons WHERE owner_code=? AND trigger=? AND rule=?)""",
+                (trigger, rule, confidence, source, source_turn_id, owner, stamp, stamp, owner, trigger, rule),
+            )
+        return bool(cur.rowcount)
 
     def promote_lesson(
         self,

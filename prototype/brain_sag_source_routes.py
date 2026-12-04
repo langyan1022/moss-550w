@@ -41,7 +41,8 @@ def install_brain_sag_source_routes(app, moss, *, json_resp, err_resp, read_dict
 
     @_owner_only
     async def sag_sources(request, owner):
-        return json_resp(await asyncio.to_thread(get_sag_sources_overview, moss.sag, owner_code=owner))
+        overview = await asyncio.to_thread(get_sag_sources_overview, moss.sag, owner_code=owner)
+        return json_resp({**overview, "watcher": moss.sag_folder_watcher.status()})
 
     @_owner_only
     async def sag_folder_add(request, owner):
