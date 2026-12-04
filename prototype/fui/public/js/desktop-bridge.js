@@ -46,6 +46,14 @@ export function createDesktopBridge({
 
   const cleanups = [];
   let destroyed = false;
+  let syncedOnce = false;
+
+  const notifyWindowRestored = () => {
+    if (!destroyed && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      const ev = typeof Event === 'function' ? new Event('moss-window-restored') : { type: 'moss-window-restored' };
+      window.dispatchEvent(ev);
+    }
+  };
 
   const syncChrome = (state) => {
     if (destroyed || !state || typeof state.maximized !== 'boolean') return;
@@ -58,6 +66,8 @@ export function createDesktopBridge({
       rootEl.dataset.windowMaximized = String(maximized);
       rootEl.dataset.windowPinned = String(Boolean(state.always_on_top));
     }
+    if (syncedOnce) notifyWindowRestored();
+    else syncedOnce = true;
   };
   void window.__TAURI_INTERNALS__.invoke('moss_window_state').then(syncChrome).catch(() => {});
 
@@ -131,6 +141,7 @@ export function createDesktopBridge({
   };
   subscribe('moss-tray-action', dispatchTrayAction);
   subscribe('moss-window-state', syncChrome);
+  subscribe('moss-window-restored', notifyWindowRestored);
 
   if (typeof window !== 'undefined') {
     const onDomEvent = (ev) => dispatchTrayAction(ev?.detail ?? ev?.payload);

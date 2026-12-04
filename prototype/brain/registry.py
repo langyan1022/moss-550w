@@ -451,7 +451,8 @@ MCP_CALL_TOOL = schema(
 )
 HW_MOSS_TOOL = schema(
     "control_physical_moss",
-    "控制实体 550W 的灯光、镜头云台和小屏幕。通过硬件协议桥（moss-hw-v2）发送舵机动作、角度或显示文本。",
+    "控制 MOSS 550W 机体动一动、点头、摇头、转头看向用户、巡航扫视、复位，以及红眼灯光与小屏显示。"
+    "实体硬件在线时通过协议桥（moss-hw-v2）驱动实体舵机；实体硬件未连接时自动驱动屏幕上的 3D 550W 数字孪生模型做出对应动作。",
     {
         "mode": {"type": "string", "enum": ["standby", "listening", "thinking", "speaking", "alert", "dnd"],
                  "description": "红眼/氛围灯光模式（选填）。"},

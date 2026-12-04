@@ -25,7 +25,9 @@ fn chrome_state<R: Runtime>(app: &AppHandle<R>) -> Result<WindowChromeState, Str
     let window = app
         .get_webview_window("main")
         .ok_or("Main window not available")?;
-    let pinned = app.state::<PinnedState>().0.load(Ordering::SeqCst);
+    let pinned = app
+        .try_state::<PinnedState>()
+        .is_some_and(|state| state.0.load(Ordering::SeqCst));
     Ok(WindowChromeState {
         maximized: window.is_maximized().map_err(|e| e.to_string())?,
         fullscreen: window.is_fullscreen().map_err(|e| e.to_string())?,
@@ -77,6 +79,8 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
             .try_state::<PinnedState>()
             .is_some_and(|state| state.0.load(Ordering::SeqCst));
         let _ = window.set_always_on_top(pinned);
+        let _ = app.emit("moss-window-restored", true);
+        emit_window_state(app);
     }
 }
 
@@ -270,6 +274,9 @@ pub fn run() {
                     WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                         save_main_state(window.app_handle(), false);
                         emit_window_state(window.app_handle());
+                    }
+                    WindowEvent::Focused(true) => {
+                        let _ = window.app_handle().emit("moss-window-restored", true);
                     }
                     WindowEvent::CloseRequested { api, .. } => {
                         save_main_state(window.app_handle(), true);

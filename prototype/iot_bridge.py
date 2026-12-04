@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
+from cognitive_utils import redact_secrets
 from mcp_stdio import aresolve_mcp_http_target, avalidate_mcp_http_url, validate_mcp_http_url
 from secret_store import protect_secret, unprotect_secret
 
@@ -142,6 +143,32 @@ def _validate_local_or_lan_url(url: str, *, require_resolved: bool = True) -> st
     if not clean:
         return ""
     return validate_mcp_http_url(clean, allow_remote=False, require_resolved=require_resolved).rstrip("/")
+
+
+def live_hardware_ops(iot) -> dict:
+    """Project the latest command for the owner stage without publishing device telemetry."""
+    hw = getattr(iot, "hw_state", None)
+    if not isinstance(hw, dict) or int(hw.get("seq") or 0) <= 0:
+        return {}
+    servo = hw.get("servo")
+    if not isinstance(servo, dict):
+        servo = {}
+    screen = hw.get("screen")
+    frame = {
+        "seq": int(hw["seq"]),
+        "ts": int(hw.get("ts") or 0),
+        "mode": str(hw.get("mode") or "standby")[:20],
+        "servo": {
+            "yaw_deg": float(servo.get("yaw_deg") or 0),
+            "pitch_deg": float(servo.get("pitch_deg") or 0),
+            "gesture": str(servo.get("gesture") or "idle")[:24],
+            "speed": float(servo.get("speed") or 0.6),
+        },
+        "physical_connected": bool(hw.get("physical_connected", False)),
+        "digital_twin": bool(hw.get("digital_twin", True)),
+        "screen_line2": redact_secrets(str(screen.get("line2") or ""))[:48] if isinstance(screen, dict) else "",
+    }
+    return {"hardware_frame": frame}
 
 
 class IoTAndHardwareBridge:
@@ -481,6 +508,12 @@ class IoTAndHardwareBridge:
         }
 
     # ── 2. Physical 550W Hardware Embodiment Protocol (`moss-hw-v1`) ──
+    def is_physical_connected(self) -> bool:
+        return bool(self.config.get("hw_enabled") and (
+            self.hw_sensors.get("connected") or self.hw_subscribers
+            or str(self.config.get("hw_webhook_url") or "").strip()
+        ))
+
     def push_hardware_frame(
         self,
         *,
@@ -501,8 +534,8 @@ class IoTAndHardwareBridge:
             self.hw_state["servo"]["yaw_deg"] = round(max(-60.0, min(60.0, float(yaw_deg))), 1)
         if pitch_deg is not None:
             self.hw_state["servo"]["pitch_deg"] = round(max(-30.0, min(30.0, float(pitch_deg))), 1)
-        if gesture:
-            self.hw_state["servo"]["gesture"] = str(gesture)[:24]
+        # A gesture belongs to a single frame. Partial updates must not replay it.
+        self.hw_state["servo"]["gesture"] = str(gesture or "idle")[:24]
         if screen_headline is not None:
             self.hw_state["screen"]["headline"] = str(screen_headline)[:28]
         if screen_line1 is not None:
@@ -512,6 +545,9 @@ class IoTAndHardwareBridge:
         if screen_level in {"ok", "info", "warn", "crit"}:
             self.hw_state["screen"]["level"] = screen_level
 
+        physical_connected = self.is_physical_connected()
+        self.hw_state["physical_connected"] = physical_connected
+        self.hw_state["digital_twin"] = not physical_connected
         self.hw_seq += 1
         self.hw_state["seq"] = self.hw_seq
         self.hw_state["updated_at"] = _now_iso()

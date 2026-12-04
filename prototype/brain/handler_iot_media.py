@@ -68,16 +68,38 @@ async def _h_ha_control_device(ctx: BrainTurnContext, args: dict) -> ToolResult:
 async def _h_control_physical_moss(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
         return ToolResult.denied("当前为非管理员授权身份，不能控制实体硬件。")
+    mode = args.get("mode")
+    yaw_deg = args.get("yaw_deg")
+    pitch_deg = args.get("pitch_deg")
+    gesture = args.get("gesture")
+    screen_text = args.get("screen_text")
+    if all(value in (None, "") for value in (mode, yaw_deg, pitch_deg, gesture, screen_text)):
+        gesture = "patrol"
     frame = ctx.moss.iot.push_hardware_frame(
-        mode=args.get("mode"), yaw_deg=args.get("yaw_deg"),
-        pitch_deg=args.get("pitch_deg"), gesture=args.get("gesture"),
-        screen_line2=args.get("screen_text"),
+        mode=mode,
+        yaw_deg=None if yaw_deg == "" else yaw_deg,
+        pitch_deg=None if pitch_deg == "" else pitch_deg,
+        gesture=gesture,
+        screen_line2=screen_text,
     )
-    return ToolResult.success(
+    try:
+        db_lock = getattr(ctx.moss, "_db_lock", None)
+        db = getattr(ctx.moss, "db", None)
+        if db_lock is not None and db is not None:
+            with db_lock, db:
+                db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
+        notify = getattr(ctx.moss, "_notify", None)
+        if callable(notify):
+            notify(getattr(ctx, "owner", None))
+    except Exception:
+        pass
+    message = (
         f"已向实体 550W 协议桥（{frame.get('protocol', 'moss-hw-v2')}）下发第 #{frame['seq']} 帧："
-        f"灯态={frame['mode']}，舵机=({frame['servo']['yaw_deg']}°, {frame['servo']['pitch_deg']}°)，动作={frame['servo']['gesture']}。",
-        target="550W",
+        f"灯态={frame['mode']}，舵机=({frame['servo']['yaw_deg']}°, {frame['servo']['pitch_deg']}°)，动作={frame['servo']['gesture']}。"
     )
+    if frame.get("digital_twin") is True:
+        message += "当前未连接实体硬件，已同步驱动屏幕上的 3D 550W 数字孪生模型执行该动作。"
+    return ToolResult.success(message, target="550W")
 
 
 async def _h_ha_mcp_call(ctx: BrainTurnContext, args: dict) -> ToolResult:

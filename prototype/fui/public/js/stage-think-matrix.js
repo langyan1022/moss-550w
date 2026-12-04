@@ -93,6 +93,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
   function renderCanvas(state, nowMs) {
     const ctx = canvasEl?.getContext?.('2d');
     if (!ctx || !state) return;
+    if (lastSimAt && nowMs - lastSimAt > 500) lastSimAt = lastOrbitAt = nowMs;
     const dtMs = lastSimAt ? Math.max(0, Math.min(100, nowMs - lastSimAt)) : 0;
     lastSimAt = nowMs;
     currentSpeed += ((state.isAmbient ? 0.58 : 1.65) - currentSpeed) * (1 - Math.exp(-dtMs / 420));
@@ -126,13 +127,16 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
       if (containerEl) containerEl.hidden = !state;
       if (!state) { savedApplied = false; syncLayerThink(false); }
       if (state && !isDocHidden() && !doc?.fullscreenElement) {
-        syncDomReadouts(state, nowWall); renderCanvas(state, perfNow());
+        syncDomReadouts(state, nowWall);
+        try { renderCanvas(state, perfNow()); } catch { /* recover next frame */ }
       }
       return;
     }
     showMatrixIfNeeded(state); syncDomReadouts(state, nowWall);
     const now = perfNow();
-    if (now - lastCanvasDrawAt >= (state.isAmbient ? 42 : 33)) renderCanvas(state, now);
+    if (now - lastCanvasDrawAt >= (state.isAmbient ? 42 : 33)) {
+      try { renderCanvas(state, now); } catch { /* recover next frame */ }
+    }
     if (!isReduced() && win?.requestAnimationFrame) rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/fullscreen/frozen/reduced-motion
   }
 
@@ -144,17 +148,24 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
       savedApplied = false; lastDomKey = ''; lastElapsedTxt = ''; hitTargets = []; hoverTarget = null;
       return;
     }
-    showMatrixIfNeeded(state); syncDomReadouts(state, nowWall, forceDom); renderCanvas(state, perfNow());
-    if (frozen || isDocHidden() || isReduced()) { stopRaf(); return; }
+    showMatrixIfNeeded(state); syncDomReadouts(state, nowWall, forceDom);
+    if (!isDocHidden() && !doc?.fullscreenElement) {
+      try { renderCanvas(state, perfNow()); } catch { /* recover next frame */ }
+    }
+    if (frozen || isDocHidden() || doc?.fullscreenElement || isReduced()) { stopRaf(); return; }
     if (!rafId && win?.requestAnimationFrame) rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/frozen/reduced-motion
   }
 
   const clearPreviewTimer = () => { if (previewTimer) { clearTimeout(previewTimer); previewTimer = 0; } };
   const closeOverlay = () => { clearPreviewTimer(); previewUntil = 0; ambientDismissed = true; if (liveState) closedTurnId = liveState.turnId; syncLoop(); };
-  const onSync = () => syncLoop();
+  const onSync = () => {
+    // A WebView resume can leave a pending callback undelivered.
+    stopRaf();
+    syncLoop();
+  };
   const onResize = () => {
     const state = effectiveState(Date.now());
-    if (state && containerEl && !containerEl.hidden) renderCanvas(state, perfNow());
+    if (state && containerEl && !containerEl.hidden) syncLoop();
   };
   const pointerPos = (ev) => {
     const rect = canvasEl?.getBoundingClientRect?.() || { left: 0, top: 0 };
@@ -162,6 +173,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
   };
   const onCanvasDown = (ev) => {
     if ((typeof ev.button === 'number' && ev.button !== 0) || !effectiveState(Date.now())) return;
+    if (!rafId && !frozen && !isReduced() && !isDocHidden()) syncLoop();
     dragging = { id: ev.pointerId ?? null, x: ev.clientX ?? 0, y: ev.clientY ?? 0, at: perfNow() };
     yawSpeed = 0; pitchSpeed = 0; lastInputAt = dragging.at;
     if (ev.pointerId != null) canvasEl?.setPointerCapture?.(ev.pointerId);
@@ -170,6 +182,7 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
   const onCanvasMove = (ev) => {
     const state = effectiveState(Date.now());
     if (!state) return;
+    if (!rafId && !frozen && !isReduced() && !isDocHidden()) syncLoop();
     const now = perfNow();
     if (dragging && (dragging.id == null || ev.pointerId == null || dragging.id === ev.pointerId)) {
       const dx = (ev.clientX ?? dragging.x) - dragging.x, dy = (ev.clientY ?? dragging.y) - dragging.y;
@@ -205,6 +218,9 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     onStyleChange = () => { if (styleBtn) styleBtn.textContent = getInfinityStyle() === 'beam' ? '光束' : '灵气'; onResize(); };
   doc?.addEventListener?.('visibilitychange', onSync);
   doc?.addEventListener?.('fullscreenchange', onSync);
+  win?.addEventListener?.('focus', onSync);
+  win?.addEventListener?.('pageshow', onSync);
+  win?.addEventListener?.('moss-window-restored', onSync);
   reducedQuery?.addEventListener?.('change', onSync);
   closeBtn?.addEventListener?.('click', closeOverlay); styleBtn?.addEventListener?.('click', onStyleClick);
   win?.addEventListener?.('moss-infinity-style', onStyleChange); win?.addEventListener?.('resize', onResize);
@@ -241,6 +257,9 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
       destroyed = true; stopRaf(); clearPreviewTimer(); resizeObs?.disconnect(); syncLayerThink(false);
       doc?.removeEventListener?.('visibilitychange', onSync);
       doc?.removeEventListener?.('fullscreenchange', onSync);
+      win?.removeEventListener?.('focus', onSync);
+      win?.removeEventListener?.('pageshow', onSync);
+      win?.removeEventListener?.('moss-window-restored', onSync);
       reducedQuery?.removeEventListener?.('change', onSync);
       closeBtn?.removeEventListener?.('click', closeOverlay); styleBtn?.removeEventListener?.('click', onStyleClick);
       win?.removeEventListener?.('moss-infinity-style', onStyleChange); win?.removeEventListener?.('resize', onResize);

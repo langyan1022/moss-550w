@@ -12,6 +12,7 @@
 import { createOrbit, drawOrbit, drawSpectrum, toBands } from '../vendor/fui-audio.js';
 import { escapeHtml } from './hud/utils.js';
 import { t } from './i18n.js';
+import { createStageDigitalTwin } from './stage-digital-twin.js';
 
 export const CAMERAS = [
   { id: 'interview',   code: '01 · MAIN',   short: 'MAIN',   key: 'cam.interview' },
@@ -83,6 +84,11 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   })();
   let frozen = qs.get('paused') === '1';
   let sceneEnabled = qs.get('scene') !== 'off';
+  const digitalTwin = createStageDigitalTwin({
+    getCanvas: () => sceneEnabled && canvas?.dataset.ready === 'true' ? canvas : null,
+    isReduced: () => reduced.matches,
+    isFrozen: () => frozen,
+  });
   let activeCamera = 'interview';
   let pendingPreset = null;
   let sceneLoaded = false;
@@ -157,7 +163,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     }
   }
 
-  function selectCamera(preset, idx = CAMERAS.findIndex((c) => c.id === preset)) {
+  function selectCamera(preset, idx = CAMERAS.findIndex((c) => c.id === preset), { fromCanvas = false } = {}) {
     activeCamera = preset;
     for (const btn of matrixEl?.querySelectorAll('.fui-matrix__key') || []) {
       btn.setAttribute('aria-pressed', String(btn.dataset.camera === preset));
@@ -169,12 +175,14 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     const label = `${String(idx + 1).padStart(2, '0')} / 06`;
     if (camIndexEl) camIndexEl.textContent = label;
     if (tagCamCodeEl) tagCamCodeEl.textContent = label;
-    pendingPreset = preset;
+    pendingPreset = fromCanvas ? null : preset;
     syncChronoVisibility();
     applyCameraPreset();
     triggerOpticalLock();
     onStatusChange?.();
   }
+
+  const onCanvasReset = () => selectCamera('interview', 0, { fromCanvas: true });
 
   function applyCameraPreset() {
     if (!canvas || canvas.dataset.ready !== 'true' || !pendingPreset) return;
@@ -217,7 +225,8 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   }
 
   function bindStageCanvas(target) {
-    if (canvas) canvas.removeEventListener('moss-optics', onCanvasOptics);
+    canvas?.removeEventListener('moss-optics', onCanvasOptics);
+    canvas?.removeEventListener('moss-reset-view', onCanvasReset);
     canvasObserver?.disconnect();
     canvas = target || null;
     if (!canvas) return;
@@ -233,10 +242,12 @@ export function createStageController({ onPose, onStatusChange } = {}) {
         if (loadBox) loadBox.hidden = true;
         showStandbyNotice(false);
         applyCameraPreset();
+        digitalTwin.update(currentLiveOps?.hardware_frame);
       }
     });
     canvasObserver.observe(canvas, { attributes: true, attributeFilter: ['data-ready', 'data-error'] });
     canvas.addEventListener('moss-optics', onCanvasOptics);
+    canvas.addEventListener('moss-reset-view', onCanvasReset);
   }
 
   function resetCanvasCloneIfTransferred() {
@@ -386,6 +397,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     if (sig === lastLiveOpsSig) return;
     lastLiveOpsSig = sig;
     currentLiveOps = nextOps;
+    if (sceneEnabled && canvas?.dataset.ready === 'true') digitalTwin.update(nextOps?.hardware_frame);
     if (activeBands === silentBands) {
       dispatchLensSignal(currentPhase, null);
     }
@@ -538,7 +550,11 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     }
   }
 
-  function syncOrbitLoop() {
+  function syncOrbitLoop(event) {
+    if (event?.currentTarget === window) {
+      cancelAnimationFrame(orbitRaf);
+      orbitRaf = 0;
+    }
     const needsAnimation = !frozen && !reduced.matches && !document.hidden && !document.fullscreenElement;
 
     if (!needsAnimation) {
@@ -785,6 +801,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
 
   function setFrozen(next) {
     frozen = Boolean(next);
+    digitalTwin.setFrozen(frozen);
     updateOrbitLabel();
     syncOrbitLoop();
   }
@@ -820,6 +837,9 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   }
   document.addEventListener('visibilitychange', syncOrbitLoop);
   document.addEventListener('fullscreenchange', syncOrbitLoop);
+  window.addEventListener('focus', syncOrbitLoop);
+  window.addEventListener('pageshow', syncOrbitLoop);
+  window.addEventListener('moss-window-restored', syncOrbitLoop);
   reduced.addEventListener('change', syncOrbitLoop);
 
   buildCameraMatrix();
@@ -845,11 +865,15 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     getAudioStyle,
     setSceneEnabled,
     destroy() {
+      digitalTwin.destroy();
       loadEpoch += 1; unmountScene?.(); unmountScene = null; clearLoadWatch();
       cancelAnimationFrame(orbitRaf); cancelAnimationFrame(mediaFrameRaf);
-      canvasObserver?.disconnect(); orbitObserver?.disconnect();
+      bindStageCanvas(null); orbitObserver?.disconnect();
       document.removeEventListener('visibilitychange', syncOrbitLoop);
       document.removeEventListener('fullscreenchange', syncOrbitLoop);
+      window.removeEventListener('focus', syncOrbitLoop);
+      window.removeEventListener('pageshow', syncOrbitLoop);
+      window.removeEventListener('moss-window-restored', syncOrbitLoop);
       reduced.removeEventListener('change', syncOrbitLoop);
       mediaAudioCtx?.close?.().catch(() => {}); mediaAudioCtx = null; mediaAnalyser = null;
     },

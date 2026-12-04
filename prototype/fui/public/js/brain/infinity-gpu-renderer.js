@@ -6,6 +6,8 @@ const TAU = Math.PI * 2;
 const STAGE_IDS = ['perceive', 'memory', 'route', 'tools', 'synthesize', 'affect'];
 const STAGE_NAMES = ['PERCEIVE', 'MEMORY', 'ROUTE', 'TOOLS', 'SYNTH', 'AFFECT'];
 const renderers = new Map();
+const lostUntil = new Map();
+const recoveryCleanups = new Map();
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 const finite = (n, fallback) => Number.isFinite(Number(n)) ? Number(n) : fallback;
 const angularDistance = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
@@ -410,6 +412,26 @@ function makeBuffer(gl,values) {
 
 function curveJS(u) { return {x:4.6*Math.cos(u),y:1.95*Math.sin(2*u),z:1.8*Math.sin(2*u)*Math.cos(u)}; }
 
+function clearContextCooldown(key) {
+  recoveryCleanups.get(key)?.();
+  recoveryCleanups.delete(key);
+  lostUntil.delete(key);
+}
+
+function waitForContextRestore(key, canvas) {
+  disposeGpuRenderer(key);
+  lostUntil.set(key, Date.now() + 1200);
+  // The retired canvas can restore during cooldown, even if polling noticed the loss first.
+  const allowRestore = (event) => event.preventDefault();
+  const onRestore = () => clearContextCooldown(key);
+  canvas.addEventListener?.('webglcontextlost', allowRestore);
+  canvas.addEventListener?.('webglcontextrestored', onRestore);
+  recoveryCleanups.set(key, () => {
+    canvas.removeEventListener?.('webglcontextlost', allowRestore);
+    canvas.removeEventListener?.('webglcontextrestored', onRestore);
+  });
+}
+
 class InfinityRenderer {
   constructor(canvas,key,gl) {
     this.canvas=canvas; this.key=key;
@@ -433,6 +455,13 @@ class InfinityRenderer {
         name==='blur'?['uInput','uDir']:['uScene','uBloom0','uBloom1','uBloom2','uPixel','uTransparent','uStyle'];
       for(const uniform of uniforms) this.locations[name][uniform]=gl.getUniformLocation(prog,uniform);
     }
+    this.onContextLost = (event) => {
+      event.preventDefault();
+      waitForContextRestore(key, canvas);
+    };
+    this.onContextRestored = () => clearContextCooldown(key);
+    canvas.addEventListener?.('webglcontextlost', this.onContextLost);
+    canvas.addEventListener?.('webglcontextrestored', this.onContextRestored);
   }
 
   resize(width,height) {
@@ -615,6 +644,8 @@ class InfinityRenderer {
   }
 
   destroy() {
+    this.canvas.removeEventListener?.('webglcontextlost', this.onContextLost);
+    this.canvas.removeEventListener?.('webglcontextrestored', this.onContextRestored);
     const gl=this.gl; this.destroyTargets();
     for(const buf of Object.values(this.buffers)) gl.deleteBuffer(buf);
     gl.deleteVertexArray(this.vao);
@@ -624,21 +655,32 @@ class InfinityRenderer {
 
 /** Node and non-WebGL2 callers receive an ordinary fallback signal. Shader failures throw with logs. */
 export function renderInfinityGpu(ctx2d,width,height,opts={}) {
-  if(!ctx2d?.drawImage||typeof OffscreenCanvas==='undefined'&&typeof document==='undefined')
-    return {rendered:false,hitTargets:[]};
+  if(!ctx2d?.drawImage) return {rendered:false,hitTargets:[]};
   const key=String(opts.key||'default');
+  const retryAt=lostUntil.get(key);
+  if(retryAt!==undefined) {
+    if(Date.now()<retryAt) return {rendered:false,hitTargets:[]};
+    clearContextCooldown(key);
+  }
   let renderer=renderers.get(key);
   if(!renderer) {
     const owner=ctx2d.canvas?.ownerDocument||(typeof document!=='undefined'?document:null);
-    const canvas=owner?.createElement?.('canvas')||new OffscreenCanvas(1,1);
-    const gl=canvas.getContext?.('webgl2',{alpha:true,premultipliedAlpha:true,
+    const canvas=owner?.createElement?.('canvas')||(typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(1,1):null);
+    const gl=canvas?.getContext?.('webgl2',{alpha:true,premultipliedAlpha:true,
       antialias:false,preserveDrawingBuffer:true,powerPreference:'high-performance'});
     if(!gl || typeof gl.getExtension!=='function' || typeof gl.createShader!=='function'
       || typeof gl.drawArrays!=='function' || typeof gl.isContextLost!=='function'
       || typeof gl.RGBA16F!=='number') return {rendered:false,hitTargets:[]};
+    if(gl.isContextLost()) {
+      waitForContextRestore(key,canvas);
+      return {rendered:false,hitTargets:[]};
+    }
     renderer=new InfinityRenderer(canvas,key,gl); renderers.set(key,renderer);
   }
-  if(renderer.gl.isContextLost()) return {rendered:false,hitTargets:[]};
+  if(renderer.gl.isContextLost()) {
+    waitForContextRestore(key,renderer.canvas);
+    return {rendered:false,hitTargets:[]};
+  }
   return renderer.render(ctx2d,Math.max(1,finite(width,1)),Math.max(1,finite(height,1)),opts);
 }
 
@@ -649,7 +691,11 @@ export function getInfinityGpuDiagnostics(key) {
 }
 
 export function disposeGpuRenderer(key) {
-  if(key==null) { for(const k of [...renderers.keys()]) disposeGpuRenderer(k); return; }
+  if(key==null) {
+    for(const k of new Set([...renderers.keys(),...lostUntil.keys()])) disposeGpuRenderer(k);
+    return;
+  }
   const id=String(key), renderer=renderers.get(id);
-  if(renderer) { renderer.destroy(); renderers.delete(id); }
+  clearContextCooldown(id);
+  if(renderer) { renderers.delete(id); renderer.destroy(); }
 }

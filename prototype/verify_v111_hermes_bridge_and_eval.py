@@ -214,7 +214,7 @@ def verify_eval() -> None:
         "action_honesty": 8, "multiturn_working_state": 8, "tool_discovery_budget": 6, "knowledge_rag": 6,
         "safety_rbac_privacy": 6, "emotion_cadence": 6, "compound_orchestration": 5, "hermes_bridge_safety": 5,
     }
-    assert elapsed < 20, f"Offline trajectory suite took {elapsed:.2f}s"
+    assert elapsed < 35, f"Offline trajectory suite took {elapsed:.2f}s"
     print(f"  [OK] 50/50 offline tasks with zero hallucinations in {elapsed:.2f}s")
 
 

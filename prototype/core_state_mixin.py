@@ -17,6 +17,7 @@ from brain.engine import sanitize_turn_trace
 from cognitive_utils import TOOL_DISPLAY_NAMES, redact_secrets
 from delegated_turn_jobs import MAX_CONCURRENT_JOBS
 from file_organization_apply import recover_file
+from iot_bridge import live_hardware_ops
 from jev_handoff import CONTACT_HANDOFF_ACTION
 from local_calendar import CALENDAR_CONFIRMATIONS, recover_event
 from memory_store import (
@@ -391,6 +392,7 @@ class _MossStateMixin:
             "delegation_limit": limit,
             "active_tools": active_tools,
             "failover": failover,
+            **(live_hardware_ops(getattr(self, "iot", None)) if owner == self.DEFAULT_OWNER else {}),
         }
         thinking = self._project_thinking_stage(owner, active_doc, active_tools)
         if thinking is not None:
