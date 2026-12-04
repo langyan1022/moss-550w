@@ -18,7 +18,7 @@
 <body class="fui">
   <!-- Preserved 550W Opening Animation Splash -->
   <div class="moss-opening" id="opening-overlay" hidden>
-    <div class="moss-opening__identity" id="opening-identity" aria-label="550W 启动画面">
+    <div class="moss-opening__identity" id="opening-identity" aria-label="550W 启动画面" hidden>
       <svg class="moss-opening__mark" id="opening-mark" viewBox="0 0 3568.58 1153.02" role="img" aria-label="550W"></svg>
       <div class="moss-opening__caption">
         <span class="moss-opening__caption-zh" lang="zh-CN" data-i18n="opening.zh">智能量子计算机 550W</span>
@@ -31,6 +31,7 @@
     <span class="moss-opening__wait" id="opening-wait-model" role="status" data-i18n="stage.loading" hidden>载入 550W 三维模型</span>
     <progress class="moss-opening__progress" id="opening-position" max="1" value="0" aria-label="开场影片进度"></progress>
   </div>
+  <script src="/js/opening-preload.js"></script>
 
   <!-- Main Three-Column Wandering Earth Station Console Frame (Pure Black Ground + One Blueprint Stage) -->
   <div class="fui-console moss-console">
