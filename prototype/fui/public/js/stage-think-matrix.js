@@ -20,6 +20,13 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
   let simMs = 0, lastSimAt = 0, currentSpeed = 0.58;
   const isReduced = () => Boolean(reducedQuery?.matches);
   const isDocHidden = () => Boolean(doc?.hidden);
+  const isCoveredByFs = () => {
+    const fs = doc?.fullscreenElement;
+    if (!fs) return false;
+    const target = containerEl || canvasEl;
+    if (target && typeof fs.contains === 'function') return !fs.contains(target);
+    return fs !== doc?.documentElement && fs !== doc?.body;
+  };
   const perfNow = () => win?.performance?.now?.() ?? Date.now();
   function effectiveState(nowWall) {
     return resolveThinkState({ liveState, closedTurnId, previewUntil, ambientDismissed, previewStartedAt, nowWall });
@@ -123,10 +130,10 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
     rafId = 0;
     if (destroyed) return;
     const nowWall = Date.now(), state = effectiveState(nowWall);
-    if (!state || frozen || isDocHidden() || Boolean(doc?.fullscreenElement)) {
+    if (!state || frozen || isDocHidden() || isCoveredByFs()) {
       if (containerEl) containerEl.hidden = !state;
       if (!state) { savedApplied = false; syncLayerThink(false); }
-      if (state && !isDocHidden() && !doc?.fullscreenElement) {
+      if (state && !isDocHidden() && !isCoveredByFs()) {
         syncDomReadouts(state, nowWall);
         try { renderCanvas(state, perfNow()); } catch { /* recover next frame */ }
       }
@@ -149,10 +156,10 @@ export function createStageThinkMatrix({ containerEl, layerEl, headEl, canvasEl,
       return;
     }
     showMatrixIfNeeded(state); syncDomReadouts(state, nowWall, forceDom);
-    if (!isDocHidden() && !doc?.fullscreenElement) {
+    if (!isDocHidden() && !isCoveredByFs()) {
       try { renderCanvas(state, perfNow()); } catch { /* recover next frame */ }
     }
-    if (frozen || isDocHidden() || doc?.fullscreenElement || isReduced()) { stopRaf(); return; }
+    if (frozen || isDocHidden() || isCoveredByFs() || isReduced()) { stopRaf(); return; }
     if (!rafId && win?.requestAnimationFrame) rafId = win.requestAnimationFrame(tick); // fui-lint-ignore: R15 canvas pauses when hidden/frozen/reduced-motion
   }
 

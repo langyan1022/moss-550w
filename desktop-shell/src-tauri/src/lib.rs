@@ -321,6 +321,12 @@ pub fn run() {
             });
 
             show_main_window(app.handle());
+            if std::env::var("MOSS_START_WINDOWED").as_deref() != Ok("1") {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_fullscreen(true);
+                }
+            }
+            emit_window_state(app.handle());
             save_main_state(app.handle(), true);
             Ok(())
         })

@@ -33,7 +33,8 @@ export function createStageAudioViz({
   let mediaFrameRaf = 0;
 
   const hasAudioSignal = () => activeBands !== silentBands;
-  const isVisible = () => !doc.hidden && !doc.fullscreenElement;
+  const isCoveredByFs = () => { const fs = doc?.fullscreenElement; return Boolean(fs && (canvas && typeof fs.contains === 'function' ? !fs.contains(canvas) : fs !== doc?.documentElement && fs !== doc?.body)); };
+  const isVisible = () => !doc.hidden && !isCoveredByFs();
   const isAnimated = () => !isFrozen() && !reduced.matches;
 
   function refreshLabel() {
