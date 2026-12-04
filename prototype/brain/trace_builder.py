@@ -5,12 +5,15 @@ Pure helper module under ``brain/`` — strictly forbidden from importing ``core
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import sqlite3
 
 from brain.prompts import ONE_ACTION_GUIDANCE, build_system_prompt
 from cognitive_utils import redact_secrets
 from rsi_engine import BRIEF_OVERRIDE_RE, DETAIL_OVERRIDE_RE, _rule_verbosity_polarity
+from screen_companion import capture_screen_context, get_screen_companion_config
 
 
 _DIRECT_RULE_SOURCES = frozenset({
@@ -344,6 +347,24 @@ def build_rsi_trace(
     return rsi_applied_trace, rsi_suppressed_trace
 
 
+async def collect_screen_context(moss, *, is_host_owner: bool, ignore_memory: bool) -> str:
+    if not is_host_owner or ignore_memory:
+        return ""
+    db, db_lock = getattr(moss, "db", None), getattr(moss, "_db_lock", None)
+    if db is None or db_lock is None:
+        return ""
+    try:
+        config = get_screen_companion_config(db, db_lock)
+        if not config["enabled"]:
+            return ""
+        capture = await asyncio.to_thread(capture_screen_context, **config)
+        if capture["captured"] and config == get_screen_companion_config(db, db_lock):
+            return capture["context_block"]
+    except sqlite3.Error:
+        pass
+    return ""
+
+
 def assemble_system_prompt(
     target_model_id: str,
     target_tools: list[dict],
@@ -355,6 +376,7 @@ def assemble_system_prompt(
     one_action: bool,
     length,
     text: str,
+    screen_context: str = "",
 ) -> str:
     """Assemble prefix-stable static + dynamic system prompt tailored to local vs cloud context budget."""
     target_local = target_model_id == "local"
@@ -387,6 +409,7 @@ def assemble_system_prompt(
         cadence,
         ONE_ACTION_GUIDANCE if one_action else "",
         length.guidance(text) if length else "",
+        screen_context if is_host_owner else "",
     )))
 
 

@@ -42,6 +42,7 @@ from brain.trace_builder import (
     build_rsi_trace,
     build_turn_trace,
     collect_compilable_tools,
+    collect_screen_context,
     collect_world_model_lines,
     sanitize_turn_trace,
 )
@@ -510,6 +511,9 @@ async def answer(
         "eff_wm": eff_wm, "wm_full": wm_full,
         "eff_instructions": eff_instructions, "instructions": instructions,
     }
+    screen_context = ""
+    if not turn.get("_scheduled_readonly"):
+        screen_context = await collect_screen_context(moss, is_host_owner=is_host_owner, ignore_memory=ignore_memory)
 
     def _assemble_prompt_for(target_model_id: str, target_tools: list[dict]) -> str:
         prompt = assemble_system_prompt(
@@ -522,6 +526,7 @@ async def answer(
             one_action=one_action,
             length=length,
             text=text,
+            screen_context=screen_context,
         )
         earlier_weather = bool(
             earlier.get("weather") or earlier.get("_weather_retry")

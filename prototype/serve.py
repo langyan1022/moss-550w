@@ -32,6 +32,7 @@ from wake_handoff import BrowserWake
 from weather_current import CurrentWeatherCache
 from window_image import IMAGE_MAX_JSON, prepare_window_image
 from brain_iot_routes import install_brain_iot_routes
+from brain_v11_routes import install_brain_v11_routes
 from chat_action_routes import install_chat_action_routes
 from chat_attachment_routes import install_chat_attachment_routes
 from console_routes import install_console_routes
@@ -225,6 +226,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/online-music/browse", "/api/mcp/servers", "/api/mcp/elicitations", "/api/mcp/progress",
         "/api/desktop/uia", "/api/desktop/som", "/api/brain/sag/sources",
         "/api/brain/hermes-interop", "/api/brain/hermes-bridge",
+        "/api/brain/screen-companion", "/api/brain/heartbeat",
     })
     ADMIN_WRITE_PATHS = frozenset({
         "/api/select-model", "/api/console-settings/providers", "/api/console-settings/library",
@@ -241,10 +243,12 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/context/ocr", "/api/context/jev-handoff", "/api/context/vision-to-sag", "/api/prepare-speech",
         "/api/mcp/servers", "/api/mcp/test", "/api/desktop/uia/action",
         "/api/brain/hermes-interop/sync",
+        "/api/brain/screen-companion/config", "/api/brain/heartbeat/rules",
     })
     ADMIN_WRITE_PREFIXES = (
         "/api/watchers/", "/api/rsi/lessons/", "/api/skills/", "/api/auth/users/",
         "/api/brain/sag/", "/api/brain/hermes-bridge/",
+        "/api/brain/heartbeat/rules/",
         "/api/soul/profile/", "/api/soul/beliefs/", "/api/routines/", "/api/proactive/alerts/",
         "/api/notes/", "/api/mcp/servers/", "/api/mcp/elicitations/", "/api/proactive/digest/", "/api/proactive/bandit/",
     )
@@ -318,6 +322,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
             or request.path == "/api/brain/hermes-bridge/probe"
             or (request.path.startswith("/api/brain/hermes-bridge/proposals/") and request.path.endswith(("/approve", "/reject")))
             or (request.path.startswith("/api/brain/sag/folders/") and request.path.endswith("/sync"))
+            or request.match_info.route.name == "brain_heartbeat_run"
         )
         if request.method == "POST" and request.content_type != expected_type and not empty_brain_action:
             raise web.HTTPUnsupportedMediaType()
@@ -477,6 +482,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         window_image_provider=WINDOW_IMAGE_PROVIDER, read_json_dict=_read_json_dict,
         lan_host_list=lan_host_list, port=port, tls_port=tls_port,
     )
+    install_brain_v11_routes(app, moss, read_dict=_read_json_dict, device_status=device_status)
     install_online_music_routes(app, moss)
     from console_settings import install_console_settings
     install_console_settings(app, moss)

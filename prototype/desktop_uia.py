@@ -21,6 +21,7 @@ import comtypes
 import comtypes.client
 import psutil
 import pythoncom
+import win32gui
 import win32process
 
 
@@ -150,9 +151,10 @@ def _safe_rect(el) -> list[int] | None:
         return None
 
 
-def _inspect_foreground_uia_com(*, max_elements: int, max_depth: int) -> dict[str, Any]:
-    uia = _get_uia_instance()
+def _inspect_foreground_uia_com(*, max_elements: int, max_depth: int, foreground_allowed=None) -> dict[str, Any]:
     hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+    if foreground_allowed is not None and not hwnd:
+        return {"ok": False}
     fallback_root = False
     pid = 0
     proc_name = ""
@@ -162,12 +164,25 @@ def _inspect_foreground_uia_com(*, max_elements: int, max_depth: int) -> dict[st
             proc_name = psutil.Process(int(pid)).name()
         except Exception:
             proc_name = ""
+        native_title = win32gui.GetWindowText(hwnd) if foreground_allowed is not None else ""
+        if foreground_allowed is not None:
+            if not foreground_allowed(native_title, proc_name):
+                return {"ok": False, "sensitive_window": True}
+            if not proc_name:
+                return {"ok": False}
+        uia = _get_uia_instance()
         root = uia.ElementFromHandle(hwnd)
-        title = str(getattr(root, "CurrentName", "") or "").strip()[:120]
+        title = str(getattr(root, "CurrentName", "") or native_title).strip()
+        if foreground_allowed is not None:
+            if not foreground_allowed(title, proc_name) or bool(root.CurrentIsPassword):
+                return {"ok": False, "sensitive_window": True}
+        else:
+            title = title[:120]
         eff_max_depth = max(1, int(max_depth))
     else:
         fallback_root = True
         proc_name = "Desktop"
+        uia = _get_uia_instance()
         root = uia.GetRootElement()
         title = "Desktop Root (Visible Windows)"
         eff_max_depth = min(2, max(1, int(max_depth)))
@@ -187,9 +202,11 @@ def _inspect_foreground_uia_com(*, max_elements: int, max_depth: int) -> dict[st
         if depth > 0:
             try:
                 ctype = int(node.CurrentControlType)
+                offscreen = bool(node.CurrentIsOffscreen)
+                if foreground_allowed is not None and not offscreen and bool(node.CurrentIsPassword):
+                    return {"ok": False, "sensitive_window": True}
                 name = str(node.CurrentName or "").strip()
                 auto_id = str(node.CurrentAutomationId or "").strip()
-                offscreen = bool(node.CurrentIsOffscreen)
                 rect = _safe_rect(node)
                 if not offscreen and rect and (name or auto_id or ctype in _INTERACTIVE_TYPES):
                     is_inter = ctype in _INTERACTIVE_TYPES
@@ -199,8 +216,8 @@ def _inspect_foreground_uia_com(*, max_elements: int, max_depth: int) -> dict[st
                         elements.append({
                             "id": len(elements) + 1,
                             "control_type": _CONTROL_TYPE_NAMES.get(ctype, f"Type({ctype})"),
-                            "name": name[:80],
-                            "automation_id": auto_id[:48],
+                            "name": name if foreground_allowed is not None else name[:80],
+                            "automation_id": auto_id if foreground_allowed is not None else auto_id[:48],
                             "interactive": is_inter,
                             "rect": rect,
                             "center": [(rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2],
@@ -220,6 +237,10 @@ def _inspect_foreground_uia_com(*, max_elements: int, max_depth: int) -> dict[st
         except Exception:
             continue
 
+    if foreground_allowed is not None:
+        active = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        if active != hwnd or win32gui.GetWindowText(hwnd) != native_title:
+            return {"ok": False}
     win_w = max(0, win_rect[2] - win_rect[0])
     win_h = max(0, win_rect[3] - win_rect[1])
     som_recommended = bool(interactive_count <= 2 and win_w >= 300 and win_h >= 200)
@@ -257,11 +278,12 @@ def _inspect_foreground_uia_com(*, max_elements: int, max_depth: int) -> dict[st
     }
 
 
-def inspect_foreground_uia_sync(*, max_elements: int = 36, max_depth: int = 5) -> dict[str, Any]:
+def inspect_foreground_uia_sync(*, max_elements: int = 36, max_depth: int = 5, foreground_allowed=None) -> dict[str, Any]:
     """Synchronously capture the Windows foreground window UI Automation accessibility tree."""
     with _UIA_LOCK, _com_sta_guard():
         try:
-            return _inspect_foreground_uia_com(max_elements=max_elements, max_depth=max_depth)
+            return _inspect_foreground_uia_com(max_elements=max_elements, max_depth=max_depth,
+                                               foreground_allowed=foreground_allowed)
         except Exception as exc:
             return {
                 "ok": False,
@@ -273,6 +295,27 @@ def inspect_foreground_uia_sync(*, max_elements: int = 36, max_depth: int = 5) -
 
 async def inspect_foreground_uia(*, max_elements: int = 36, max_depth: int = 5) -> dict[str, Any]:
     return await asyncio.to_thread(inspect_foreground_uia_sync, max_elements=max_elements, max_depth=max_depth)
+
+
+def inspect_foreground_window(*, foreground_allowed) -> dict[str, Any]:
+    """Inspect only a foreground window that passes the given privacy guard."""
+    return inspect_foreground_uia_sync(foreground_allowed=foreground_allowed)
+
+
+def capture_foreground_keyframe(hwnd: int | None, *, foreground_allowed) -> dict[str, Any]:
+    """Capture only the guarded window, keeping dimensions and discarding pixels."""
+    if not hwnd or win32gui.GetForegroundWindow() != hwnd:
+        return {}
+    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+    title = win32gui.GetWindowText(hwnd)
+    if not foreground_allowed(title, psutil.Process(pid).name()):
+        return {}
+    from PIL import ImageGrab
+
+    with ImageGrab.grab(window=hwnd) as frame:
+        if win32gui.GetForegroundWindow() != hwnd or win32gui.GetWindowText(hwnd) != title:
+            return {}
+        return {"width": frame.width, "height": frame.height}
 
 
 _DESTRUCTIVE_UI_RE = None

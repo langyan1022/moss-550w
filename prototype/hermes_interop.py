@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+from html import escape
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -114,6 +115,32 @@ def _redact(value):
         raise ValueError("Skill metadata must contain JSON-compatible values")
 
     return visit(value, 0)
+
+
+def sync_heartbeat_markdown_mirror(data_dir: Path, rules: list[dict], *, owner_code: str = "MOSS") -> dict:
+    """Export declarative rules as a redacted OpenClaw-style checklist."""
+    lines = ["# HEARTBEAT", ""]
+    for rule in _redact(rules):
+        name = escape(" ".join(rule["name"].split()), quote=False)
+        name = name.translate({ord(char): "\\" + char for char in "\\`[]*_"})
+        quiet = "respect quiet hours" if rule["quiet_respect"] else "ignore quiet hours"
+        description = (f"{name} ({rule['slug']}) · {rule['kind']} · {rule['schedule_expr']} · "
+                       f"cooldown {rule['cooldown_minutes']}m · {quiet}")
+        doc = ""
+        if rule["payload"]:
+            doc = json.dumps(rule["payload"], ensure_ascii=False, sort_keys=True).replace("`", "\\u0060")
+        if rule["enabled"]:
+            lines.append(f"- [ ] {description}")
+            if doc:
+                lines.append(f"  - Options: `{doc}`")
+        else:
+            inactive = description + (f" · Options: {doc}" if doc else "")
+            inactive = inactive.replace("--", "&#45;&#45;")
+            lines.append(f"<!-- Disabled: {inactive} -->")
+    content = redact_secrets("\n".join(lines).rstrip() + "\n").encode("utf-8")
+    with _MIRROR_LOCK:
+        root = _owner_dir(data_dir, owner_code)
+        return _summary(root, [_write_if_changed(root, root / "HEARTBEAT.md", content)])
 
 
 def _skill_name(skill: dict) -> str:

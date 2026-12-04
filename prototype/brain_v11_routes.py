@@ -1,0 +1,98 @@
+"""Host-owner HTTP routes for screen companion settings and heartbeat rules."""
+
+from __future__ import annotations
+
+import asyncio
+from functools import partial, wraps
+
+from aiohttp import web
+
+import heartbeat_rules
+import screen_companion
+from cognitive_utils import redact_secrets
+from system_readiness import build_system_readiness
+
+
+def install_brain_v11_routes(app, moss, *, read_dict, device_status):
+    def respond(payload, status=200):
+        return web.json_response(payload, status=status, headers={"Cache-Control": "no-store"})
+
+    def owner_only(handler):
+        @wraps(handler)
+        async def authorized(request):
+            ident = request.get("moss_identity")
+            if not isinstance(ident, dict) or ident.get("role") != "CS" or ident.get("code") != moss.DEFAULT_OWNER:
+                return respond({"error": "此操作需要 CS 管理员授权。", "required_role": "CS"}, 403)
+            try:
+                return await handler(request, ident["code"])
+            except (TypeError, ValueError) as exc:
+                return respond({"error": redact_secrets(str(exc))}, 400)
+            except KeyError:
+                return respond({"error": "未找到心跳规则。"}, 404)
+            except OSError:
+                return respond({"error": "无法更新心跳规则镜像。"}, 500)
+        return authorized
+
+    @owner_only
+    async def screen_status(request, owner):
+        config = screen_companion.get_screen_companion_config(moss.db, moss._db_lock)
+        return respond({"ok": True, **config})
+
+    @owner_only
+    async def screen_config(request, owner):
+        body = await read_dict(request)
+        config = screen_companion.update_screen_companion_config(moss.db, moss._db_lock, body)
+        return respond({"ok": True, **config})
+
+    @owner_only
+    async def heartbeat_status(request, owner):
+        rules = heartbeat_rules.list_heartbeat_rules(moss.db, owner, db_lock=moss._db_lock)
+        return respond({"ok": True, "rules": rules})
+
+    @owner_only
+    async def heartbeat_save(request, owner):
+        body = await read_dict(request)
+        rule = await asyncio.to_thread(
+            heartbeat_rules.save_heartbeat_rule, moss.db, owner, body,
+            db_lock=moss._db_lock, data_dir=moss.drafts.parent,
+        )
+        return respond({"ok": True, "rule": rule})
+
+    @owner_only
+    async def heartbeat_delete(request, owner):
+        deleted = await asyncio.to_thread(
+            heartbeat_rules.delete_heartbeat_rule, moss.db, owner, int(request.match_info["rule_id"]),
+            db_lock=moss._db_lock, data_dir=moss.drafts.parent,
+        )
+        if not deleted:
+            return respond({"error": "未找到心跳规则。"}, 404)
+        return respond({"ok": True})
+
+    @owner_only
+    async def heartbeat_run(request, owner):
+        body = await read_dict(request) if request.can_read_body else {}
+        force = body.get("force", False)
+        if not isinstance(force, bool):
+            raise ValueError("force 必须为布尔值。")
+        rule_id = int(request.match_info["rule_id"])
+        rules = heartbeat_rules.list_heartbeat_rules(moss.db, owner, db_lock=moss._db_lock)
+        hardware = await device_status.read() if any(
+            rule["id"] == rule_id and rule["kind"] == "hardware_guard" for rule in rules
+        ) else None
+        result = await asyncio.to_thread(
+            heartbeat_rules.run_heartbeat_rule, moss.db, owner, rule_id, db_lock=moss._db_lock,
+            sag=moss.sag, watcher=moss.sag_folder_watcher, pulse_config=moss.pulse.config,
+            force=force, readiness=partial(build_system_readiness, moss), hardware=hardware,
+        )
+        if result is None:
+            return respond({"error": "未找到心跳规则。"}, 404)
+        return respond(result)
+
+    app.add_routes([
+        web.get("/api/brain/screen-companion", screen_status),
+        web.post("/api/brain/screen-companion/config", screen_config),
+        web.get("/api/brain/heartbeat", heartbeat_status),
+        web.post("/api/brain/heartbeat/rules", heartbeat_save),
+        web.delete(r"/api/brain/heartbeat/rules/{rule_id:[0-9]{1,18}}", heartbeat_delete),
+        web.post(r"/api/brain/heartbeat/rules/{rule_id:[0-9]{1,18}}/run", heartbeat_run, name="brain_heartbeat_run"),
+    ])

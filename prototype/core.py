@@ -39,11 +39,13 @@ from mcp_modern import ACTIVE_MCP_BROKER, ACTIVE_MCP_PROGRESS, McpElicitationBro
 from webpush_service import WebPushService
 from background_jobs import BackgroundJobManager
 from delegated_turn_jobs import DelegatedTurnJobs, identify_delegated_job
+from heartbeat_rules import init_schema as init_heartbeat_rules
 from iot_bridge import IoTAndHardwareBridge
 from proactive_pulse import ProactivePulseEngine
 from rsi_engine import RSIEngine
 from sag_folder_watcher import KnowledgeFolderWatcher
 from sag_knowledge import SAGKnowledgeBase
+from screen_companion import init_schema as init_screen_companion
 from sleep_consolidator import SleepConsolidator
 from soul_memory import SoulEngine
 from recurring_tasks import RecurringTaskStore
@@ -161,6 +163,8 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.db.execute("PRAGMA busy_timeout=5000")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.chat_id = install_schema(self.db)
+        init_screen_companion(self.db, db_lock=self._db_lock)
+        init_heartbeat_rules(self.db, db_lock=self._db_lock)
         self.timers = TimerStore(self.db)
         self.notes = NoteStore(self.db)
         self.rsi = RSIEngine(self.db, self.drafts.parent, db_lock=self._db_lock)

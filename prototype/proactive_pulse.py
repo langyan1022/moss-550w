@@ -259,7 +259,12 @@ class ProactivePulseEngine:
             return 1.0
         return round(min(3.5, 1.0 + (0.55 - sample) * 4.5), 2)
 
-    def _emit_alert(self, *, kind: str, level: str, title: str, body: str, dedup_key: str, cooldown_sec: float, bypass_budget: bool = False, respect_quiet: bool = False, owner_code: str = "MOSS", _hour: int | None = None, is_away: bool = False, media_playing: bool = False, user_active: bool = False, on_hw_frame=None) -> dict | None:
+    def _emit_alert(
+        self, *, kind: str, level: str, title: str, body: str, dedup_key: str, cooldown_sec: float,
+        bypass_budget: bool = False, respect_quiet: bool = False, owner_code: str = "MOSS",
+        _hour: int | None = None, is_away: bool = False, media_playing: bool = False,
+        user_active: bool = False, on_hw_frame=None, respect_dnd: bool = True,
+    ) -> dict | None:
         now_m = monotonic()
         norm_owner = normalize_owner_code(owner_code)
         muted_set = {str(k).strip().lower() for k in (self.config.get("muted_kinds") or ()) if k}
@@ -275,7 +280,7 @@ class ProactivePulseEngine:
             return None
         crit_bypass = bool(self.config.get("crit_bypass_quiet", True))
         in_quiet = self._is_quiet_hour(_hour)
-        in_dnd = bool(self.config.get("dnd"))
+        in_dnd = respect_dnd and bool(self.config.get("dnd"))
         if level == "crit":
             quiet_blocked = (in_dnd or in_quiet) and not crit_bypass
         else:

@@ -5,6 +5,8 @@ import asyncio
 import re
 from time import monotonic as _mono, perf_counter
 
+from heartbeat_runtime import tick_heartbeat_rules
+
 
 def install_runtime_loops(
     app,
@@ -195,6 +197,10 @@ def install_runtime_loops(
                                 )
                             except Exception as exc:
                                 _emit_pulse_err("tick", f"Pulse tick error: {exc}", level="warn")
+                            try:
+                                await tick_heartbeat_rules(moss, hardware=dev_sample, on_error=_emit_pulse_err)
+                            except Exception as exc:
+                                _emit_pulse_err("heartbeat", f"Heartbeat tick failed ({type(exc).__name__})")
                         for rtask in moss.routines.pop_due_tasks():
                             try:
                                 kind = rtask.get("action_kind")

@@ -1,0 +1,415 @@
+"""Offline release contracts for owner-only screen context and heartbeat rules."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+from uuid import uuid4
+
+from aiohttp import CookieJar
+from aiohttp.test_utils import TestClient, TestServer
+
+from gate_static_audit import LEAF_NO_BRAIN_MODULES, ROOT
+
+
+SCREEN_PATH = "/api/brain/screen-companion"
+HEARTBEAT_PATH = "/api/brain/heartbeat"
+SCREEN_HEADING = "[当前活动窗口上下文]"
+DYNAMIC_HEADING = "【本轮动态上下文】"
+SCREEN_TITLE = "Frostline instrument console"
+SECRET = "sk-v113-L8nNhT4yg9WcKa"
+KEYFRAME_SECRET = "sk-v113-S5qXmFa7rLtH2z"
+RAW_IMAGE = "data:image/png;base64,unbounded-private-capture"
+OWNER = "MOSS"
+GUEST = "OP19"
+
+
+def verify_leaf_boundary() -> None:
+    for module in ("screen_companion.py", "heartbeat_rules.py"):
+        assert module in LEAF_NO_BRAIN_MODULES, module
+        imports = []
+        for node in ast.walk(ast.parse((ROOT / module).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imports.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                imports.append(node.module or "")
+        assert all(name.partition(".")[0] != "brain" for name in imports), (module, imports)
+    for module, limit in (("brain/engine.py", 780), ("brain_cognition_routes.py", 500),
+                          ("serve.py", 850), ("release_gate.py", 999)):
+        assert len((ROOT / module).read_text(encoding="utf-8").splitlines()) <= limit, module
+    gate = ast.parse((ROOT / "release_gate.py").read_text(encoding="utf-8"))
+    stage, = (node for node in gate.body if isinstance(node, ast.FunctionDef) and node.name == "run_stage_unit")
+    suite = Path(__file__).stem.removeprefix("verify_")
+    assert any(isinstance(node, ast.Constant) and node.value in (suite, Path(__file__).name) for node in ast.walk(stage))
+
+
+def screen_window(**overrides) -> dict:
+    return {
+        "ok": True, "hwnd": 417, "process": "prism-editor.exe", "title": f"{SCREEN_TITLE} {SECRET}",
+        "elements": [
+            {"control_type": "Text", "name": f"Spectrometer calibration completed with warnings. {SECRET}"},
+            {"control_type": "Button", "name": f"Open calibration log {SECRET}", "interactive": True},
+        ],
+        "visible_text": [
+            f"Control cabinet latch inspection recorded. {SECRET}",
+            "The alignment fixture is ready for the next inspector. " * 3,
+        ],
+        "error_lines": [f"E731 reference mirror is misaligned. {SECRET}"],
+        **overrides,
+    }
+
+
+def verify_screen_capture() -> None:
+    from screen_companion import capture_screen_context
+
+    inspect = Mock(return_value=screen_window())
+    keyframe = Mock(return_value={
+        "width": 1280, "height": 720, "ocr_text": f"Pending instrument check {KEYFRAME_SECRET}",
+        "image_data": RAW_IMAGE,
+    })
+    assert capture_screen_context(enabled=False, include_keyframe=True, uia_fn=inspect, keyframe_fn=keyframe) == {
+        "enabled": False, "captured": False, "skipped": "disabled", "context_block": "",
+    }
+    inspect.assert_not_called()
+    keyframe.assert_not_called()
+
+    for window, blocked_apps in (
+        (screen_window(process="1Password.exe"), ()),
+        (screen_window(title="Microsoft Edge — InPrivate"), ()),
+        (screen_window(title="Edit project/.env.local"), ()),
+        (screen_window(title="Night-shift roster"), ("NIGHT-SHIFT",)),
+    ):
+        result = capture_screen_context(enabled=True, include_keyframe=True, uia_fn=lambda: window,
+                                        keyframe_fn=keyframe, blocked_apps=blocked_apps)
+        assert result == {"enabled": True, "captured": False, "skipped": "sensitive_window",
+                          "context_block": ""}, result
+    keyframe.assert_not_called()
+    desktop_root = capture_screen_context(enabled=True, include_keyframe=True, keyframe_fn=keyframe,
+                                          uia_fn=lambda: screen_window(fallback_root=True))
+    assert not desktop_root["captured"] and not desktop_root["context_block"]
+    keyframe.assert_not_called()
+
+    result = capture_screen_context(enabled=True, include_keyframe=True, uia_fn=inspect, keyframe_fn=keyframe)
+    context = result["context_block"]
+    assert result["captured"] and context.startswith(SCREEN_HEADING) and len(context) <= 680
+    assert all(item in context for item in ("prism-editor.exe", SCREEN_TITLE, "E731", "Open calibration log"))
+    assert SECRET not in json.dumps(result) and "REDACTED" in context
+    keyframe.assert_not_called()
+    short = capture_screen_context(enabled=True, max_chars=200, uia_fn=inspect)["context_block"]
+    assert 0 < len(short) <= 200 and SECRET not in short
+
+    sparse = Mock(return_value=screen_window(visible_text=[], error_lines=[], elements=[]))
+    capture_screen_context(enabled=True, uia_fn=sparse, keyframe_fn=keyframe)
+    keyframe.assert_not_called()
+    fallback = capture_screen_context(enabled=True, include_keyframe=True, uia_fn=sparse, keyframe_fn=keyframe)
+    keyframe.assert_called_once()
+    metadata = fallback["keyframe"]
+    assert metadata["width"] == 1280 and "Pending instrument check" in metadata["ocr_text"]
+    assert KEYFRAME_SECRET not in json.dumps(fallback) and RAW_IMAGE not in json.dumps(fallback)
+    keyframe.reset_mock()
+    recommended = Mock(return_value=screen_window(visual_fallback_recommended=True))
+    capture_screen_context(enabled=True, include_keyframe=True, uia_fn=recommended, keyframe_fn=keyframe)
+    keyframe.assert_called_once()
+    print("  [OK] zero disabled capture calls, sensitive-window guard, bounded redaction and conditional keyframes")
+
+
+async def provider_messages(moss, text: str, *, owner: str = OWNER) -> list[dict]:
+    from brain.engine import answer
+    from memory_store import now
+    from testkit.live_trajectory_runtime import ModelScript
+
+    row = {"id": uuid4().hex, "chat_id": await moss.new_chat(owner_code=owner), "owner_code": owner,
+           "user": text, "source": "holo", "status": "thinking", "created_at": now(),
+           "reply": None, "receipt": None, "error": None, "model_id": moss.model_id}
+    with moss._db_lock, moss.db:
+        moss._insert_turn(row)
+    model = ModelScript(["盐晶在溶液蒸发后逐渐析出。"])
+    model.chat.completions.create = AsyncMock(wraps=model.chat.completions.create)
+    with (patch.object(moss, "model_client", return_value=model),
+          patch.object(moss, "failover_candidates", return_value=[]),
+          patch.object(moss, "cascade_candidates", return_value=[])):
+        reply = await answer(moss, row, SimpleNamespace(cancelled=False), history=[], instructions="", allowed_tools=set())
+    moss._update(moss._get(row["id"]), reply=str(reply), status="replied", replied_at=now())
+    create = model.chat.completions.create
+    create.assert_awaited_once()
+    return create.await_args.kwargs["messages"]
+
+
+async def verify_brain_prompt(moss) -> None:
+    from brain.prompts import build_system_prompt
+    from memory_store import ignore_personal_memory
+    from screen_companion import get_screen_companion_config, update_screen_companion_config
+
+    topic = "解释盐晶为什么随着蒸发析出。"
+    private_topic = "无需参考之前的记忆，解释盐晶为什么随着蒸发析出。"
+    assert ignore_personal_memory(private_topic)
+    db, lock = moss.db, moss._db_lock
+    assert get_screen_companion_config(db, lock)["enabled"] is False
+
+    with patch("desktop_uia.inspect_foreground_window", return_value=screen_window()) as inspect:
+        disabled = (await provider_messages(moss, topic))[0]["content"]
+        inspect.assert_not_called()
+        update_screen_companion_config(db, lock, {"enabled": True})
+        enabled = (await provider_messages(moss, topic))[0]["content"]
+        inspect.assert_called_once()
+        assert enabled.startswith(build_system_prompt(model_id=moss.model_id, static_prefix_only=True))
+        before = disabled.partition(DYNAMIC_HEADING)
+        after = enabled.partition(DYNAMIC_HEADING)
+        assert before[1] == after[1] == DYNAMIC_HEADING
+        assert before[0].encode("utf-8") == after[0].encode("utf-8")
+        assert SCREEN_HEADING not in disabled and SCREEN_HEADING in after[2]
+        assert SCREEN_TITLE in after[2] and SECRET not in enabled
+
+        for text, owner in ((topic, GUEST), (private_topic, OWNER)):
+            messages = await provider_messages(moss, text, owner=owner)
+            serialized = json.dumps(messages, ensure_ascii=False)
+            assert all(item not in serialized for item in (SCREEN_HEADING, SCREEN_TITLE, SECRET)), owner
+        inspect.assert_called_once()
+    update_screen_companion_config(db, lock, {"enabled": False})
+    print("  [OK] real Brain provider sees a byte-identical static prefix and an owner-only screen tail")
+
+
+def verify_heartbeat(moss, root: Path, data_dir: Path) -> None:
+    from heartbeat_rules import (
+        delete_heartbeat_rule, evaluate_heartbeat_rule, list_heartbeat_rules, run_heartbeat_rule,
+        save_heartbeat_rule, sync_heartbeat_mirror,
+    )
+    from sag_sources import add_knowledge_folder
+
+    db = moss.db
+    lock = moss._db_lock
+    managed = {"db_lock": lock, "data_dir": data_dir}
+    at = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+    start = int((at + timedelta(minutes=10)).timestamp())
+    events = ("Basalt handoff", "Rinse optics", "Glacier log")
+    foreign = ("Guest alarm", "Guest worksheet")
+    guest_chat = moss.active_chat_for(GUEST)
+    with lock, db:
+        db.execute("INSERT INTO calendar_events VALUES (?,?,?,?,?)",
+                   ("v113-calendar", f"{events[0]} {SECRET}", start, start + 1200, "day shift"))
+        db.executemany("INSERT INTO assistant_timers (label,due_at,chat_id) VALUES (?,?,?)",
+                       [(events[1], start, moss.chat_id), (foreign[0], start, guest_chat)])
+    sag_samples = [
+        moss.sag.upsert_event(title=events[2], content="Bamboo marker replaced at marker station."),
+        moss.sag.upsert_event(title=foreign[1], content="Tally personal parcels.", owner_code=GUEST),
+    ]
+    recent = (at - timedelta(minutes=20)).astimezone(timezone.utc).isoformat()
+    with lock, db:
+        db.executemany("UPDATE sag_events SET created_at=?, updated_at=?, valid_from=? WHERE id=?",
+                       [(recent, recent, recent, sample["id"]) for sample in sag_samples])
+    patch_rule = {
+        "slug": "field-dawn", "name": f"Field station briefing {SECRET}", "enabled": True,
+        "kind": "morning_briefing", "schedule_expr": "daily:08:30", "cooldown_minutes": 2,
+        "payload": {"topic": f"Calibration note {SECRET}"},
+    }
+    briefing = save_heartbeat_rule(db, OWNER, patch_rule, **managed)
+    rule_id = briefing["id"]
+    assert briefing["cooldown_minutes"] == 5 and briefing["quiet_respect"] is True
+    assert not list_heartbeat_rules(db, GUEST, db_lock=lock)
+    assert not delete_heartbeat_rule(db, GUEST, rule_id, **managed)
+
+    mirror = data_dir / "hermes_interop" / "moss" / "HEARTBEAT.md"
+    original = mirror.read_bytes()
+    markdown = original.decode("utf-8")
+    assert any(line.startswith("- [") and "Field station briefing" in line and "daily:08:30" in line
+               for line in markdown.splitlines()), markdown
+    assert SECRET not in markdown and "REDACTED" in markdown and "Calibration note" in markdown
+    mtime = mirror.stat().st_mtime_ns
+    unchanged = sync_heartbeat_mirror(db, data_dir, OWNER, db_lock=lock)
+    assert unchanged["updated_count"] == 0 and mirror.stat().st_mtime_ns == mtime
+    assert unchanged["files"][0]["sha256"] == sha256(original).hexdigest()
+    mirror_files = set(mirror.parent.iterdir())
+    with patch("hermes_interop.os.replace", side_effect=OSError("simulated atomic replace failure")) as replace:
+        try:
+            save_heartbeat_rule(db, OWNER, {"id": rule_id, "name": "Interrupted revision"}, **managed)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Heartbeat update reported success after atomic replace failed")
+        replace.assert_called_once()
+    assert mirror.read_bytes() == original and set(mirror.parent.iterdir()) == mirror_files
+    assert list_heartbeat_rules(db, OWNER, db_lock=lock)[0]["name"] == briefing["name"]
+    edited = save_heartbeat_rule(db, OWNER, {"id": rule_id, "name": "Station handoff briefing"}, **managed)
+    assert edited["id"] == rule_id and b"Station handoff briefing" in mirror.read_bytes()
+
+    overnight = {"auto_quiet_night": True, "quiet_hours_start": 22, "quiet_hours_end": 7}
+    quiet_at = at.replace(hour=2, minute=0)
+    for expected, rule, config, when in (
+        ("dnd", briefing, {"dnd": True}, at),
+        ("quiet_hours", briefing, overnight, quiet_at),
+        ("cooldown", {**briefing, "last_run_at": (at - timedelta(minutes=2)).isoformat()}, {}, at),
+    ):
+        skipped = evaluate_heartbeat_rule(rule, db=db, pulse_config=config, now_dt=when)
+        assert skipped["ok"] and not skipped["triggered"] and skipped["skipped"] == expected, skipped
+
+    ran = run_heartbeat_rule(db, OWNER, rule_id, db_lock=lock, sag=moss.sag, now_dt=at, force=True,
+                             pulse_config={"dnd": True}, readiness={"status": "nominal", "ready_count": 7, "total_count": 7})
+    assert ran["ok"] and ran["triggered"], ran
+    spoken = ran["payload"]["text"]
+    serialized = json.dumps(ran["payload"], ensure_ascii=False)
+    assert 0 < len(spoken) <= 185 and all(item in spoken for item in events), ran
+    assert all(item not in serialized for item in (*foreign, SECRET)), ran
+    assert ran["payload"]["readiness"] == {"status": "nominal", "ready_count": 7, "total_count": 7}, ran
+    updated = list_heartbeat_rules(db, OWNER, db_lock=lock)[0]
+    assert updated["last_run_at"] and updated["last_status"], updated
+    cooled = run_heartbeat_rule(db, OWNER, rule_id, db_lock=lock, now_dt=at + timedelta(minutes=1))
+    assert cooled["ok"] and not cooled["triggered"] and cooled["skipped"] == "cooldown", cooled
+
+    guard = evaluate_heartbeat_rule({**briefing, "kind": "calendar_guard"}, db=db, now_dt=at)
+    assert guard["triggered"] and events[0] in guard["payload"]["events"][0]["title"]
+    assert SECRET not in json.dumps(guard)
+    hardware = evaluate_heartbeat_rule({**briefing, "kind": "hardware_guard"}, db=db, now_dt=at,
+                                       hardware={"gpu": {"temperature_c": 95}})
+    assert hardware["triggered"] and hardware["payload"]["alerts"][0]["metric"] == "gpu_temperature", hardware
+    skill = evaluate_heartbeat_rule({**briefing, "kind": "custom_skill", "payload": {"skill_id": 24}},
+                                    db=db, now_dt=at)
+    assert skill["triggered"] and skill["payload"]["skill_id"] == 24, skill
+
+    folder = root / "observatory"
+    folder.mkdir()
+    add_knowledge_folder(db, str(folder), label="Glacier field records", owner_code=OWNER, db_lock=lock)
+    watcher = moss.sag_folder_watcher
+    watcher.scan_once()
+    digest = save_heartbeat_rule(db, OWNER, {
+        "slug": "field-digest", "name": "Field log changes", "enabled": True, "kind": "folder_digest",
+        "schedule_expr": "interval:60m", "quiet_respect": False,
+    }, **managed)
+    digest_args = {"db_lock": lock, "watcher": watcher, "sag": moss.sag,
+                   "now_dt": datetime.now().astimezone() + timedelta(minutes=1)}
+    empty = run_heartbeat_rule(db, OWNER, digest["id"], **digest_args)
+    assert empty["ok"] and not empty["triggered"] and empty["skipped"] == "no_changes", empty
+    log = folder / "ice-gauge.txt"
+    log.write_text("The ice gauge reference line moved by 14 millimeters.", encoding="utf-8")
+    assert watcher.scan_once()["added_files"] == 1
+    changed = run_heartbeat_rule(db, OWNER, digest["id"], **digest_args)
+    assert changed["ok"] and changed["triggered"] and changed.get("payload"), changed
+    again = run_heartbeat_rule(db, OWNER, digest["id"], **digest_args)
+    assert again["ok"] and not again["triggered"] and again["skipped"] == "no_changes", again
+    log.unlink()
+    assert watcher.scan_once()["removed_files"] == 1
+    removed = run_heartbeat_rule(db, OWNER, digest["id"], **digest_args)
+    assert removed["ok"] and removed["triggered"], removed
+    for rule in (edited, digest):
+        assert delete_heartbeat_rule(db, OWNER, rule["id"], **managed)
+    assert not list_heartbeat_rules(db, OWNER, db_lock=lock)
+    assert "Field log changes" not in mirror.read_text(encoding="utf-8")
+    print("  [OK] owner-scoped CRUD, atomic redacted mirror, DND/quiet/cooldown and zero-change silence")
+
+
+async def verify_heartbeat_scheduler(moss, data_dir: Path) -> None:
+    from heartbeat_rules import delete_heartbeat_rule, save_heartbeat_rule
+    from heartbeat_runtime import tick_heartbeat_rules
+
+    managed = {"db_lock": moss._db_lock, "data_dir": data_dir}
+    rule = {"slug": "scheduled-handoff", "name": "Scheduled field handoff", "enabled": True,
+            "kind": "morning_briefing", "schedule_expr": "interval:5m"}
+    owner_rule = save_heartbeat_rule(moss.db, OWNER, rule, **managed)
+    guest_rule = save_heartbeat_rule(moss.db, GUEST, rule, **managed)
+    urgent_rule = save_heartbeat_rule(moss.db, OWNER, {
+        **rule, "slug": "urgent-handoff", "name": "Urgent field handoff", "quiet_respect": False,
+    }, **managed)
+    due = datetime.now().astimezone() + timedelta(minutes=6)
+    moss.pulse.update_config({"dnd": True, "auto_quiet_night": False})
+    await tick_heartbeat_rules(moss, now_dt=due)
+    urgent_alert, = moss.pulse.alerts_for(owner_code=OWNER)
+    assert urgent_alert["title"] == urgent_rule["name"], urgent_alert
+    moss.pulse.update_config({"dnd": False})
+    await tick_heartbeat_rules(moss, now_dt=due)
+    await tick_heartbeat_rules(moss, now_dt=due)
+    urgent_alert, ordinary_alert = moss.pulse.alerts_for(owner_code=OWNER)
+    assert ordinary_alert["title"] == owner_rule["name"], ordinary_alert
+    assert all(alert["kind"] == "heartbeat_morning_briefing" and alert["owner_code"] == OWNER
+               for alert in (urgent_alert, ordinary_alert))
+    assert not moss.pulse.alerts_for(owner_code=GUEST)
+    for saved in (owner_rule, urgent_rule, guest_rule):
+        assert delete_heartbeat_rule(moss.db, saved["owner_code"], saved["id"], **managed)
+    print("  [OK] scheduled rules respect DND settings and deliver one owner-scoped alert each")
+
+
+async def verify_http(moss, data_dir: Path) -> None:
+    from serve import application
+
+    app = application(moss, lambda: "standby", data_dir, 0, "verify-v113", asyncio.Event())
+    async with TestClient(TestServer(app), cookie_jar=CookieJar()) as client:
+        async def request(method, path, *, expected=200, cookie=None, body=None):
+            headers = {"Host": "127.0.0.1:0", "Origin": "http://127.0.0.1:0"}
+            if cookie:
+                headers["Cookie"] = f"moss_auth={cookie}"
+            async with client.request(method, path, headers=headers, json=body) as response:
+                payload = await response.json()
+                assert response.status == expected, (method, path, response.status, payload)
+                return payload, response.cookies
+
+        async def login(code):
+            _, cookies = await request("POST", "/api/auth/verify", body={"code": code})
+            return cookies["moss_auth"].value
+
+        owner, guest = await login(OWNER), await login(GUEST)
+
+        async def check(method, path, body=None):
+            await request(method, path, expected=403, cookie=guest, body=body)
+            payload, _ = await request(method, path, cookie=owner, body=body)
+            assert payload["ok"], payload
+            return payload
+
+        initial = await check("GET", SCREEN_PATH)
+        assert initial["enabled"] is initial["include_keyframe"] is False
+        assert initial["max_chars"] == 680 and initial["blocked_apps"] == []
+        settings = await check("POST", SCREEN_PATH + "/config", {
+            "enabled": True, "include_keyframe": True, "max_chars": 5000, "blocked_apps": ["Private roster"],
+        })
+        assert settings["enabled"] and settings["include_keyframe"] and settings["max_chars"] == 1200
+        assert (await check("GET", SCREEN_PATH))["blocked_apps"] == ["Private roster"]
+        assert not (await check("GET", HEARTBEAT_PATH))["rules"]
+
+        rule = (await check("POST", HEARTBEAT_PATH + "/rules", {
+            "name": "API briefing", "slug": "api-briefing", "enabled": True,
+            "kind": "morning_briefing", "schedule_expr": "interval:1440m", "cooldown_minutes": 65,
+        }))["rule"]
+        assert rule["owner_code"] == OWNER
+        path = HEARTBEAT_PATH + f"/rules/{rule['id']}"
+        result = await check("POST", path + "/run", {"force": True})
+        assert result["triggered"] and result["payload"], result
+        cooled = await check("POST", path + "/run")
+        assert not cooled["triggered"] and cooled["skipped"] == "cooldown", cooled
+        assert (await check("GET", HEARTBEAT_PATH))["rules"][0]["last_run_at"]
+        await check("DELETE", path)
+        assert not (await check("GET", HEARTBEAT_PATH))["rules"]
+    print("  [OK] real HTTP returns CS 200 and C 403 on all six endpoints")
+
+
+async def main(root: Path) -> None:
+    from core import Moss
+
+    data_dir = root / "runtime"
+    with patch("core.profiles", return_value={}):
+        moss = Moss(data_dir, "http://127.0.0.1:0/v1", "v113-model-fixture", prefer_cloud=False)
+    try:
+        await verify_brain_prompt(moss)
+        verify_heartbeat(moss, root, data_dir)
+        await verify_heartbeat_scheduler(moss, data_dir)
+        await verify_http(moss, data_dir)
+    finally:
+        await moss.close()
+
+
+if __name__ == "__main__":
+    verify_leaf_boundary()
+    verify_screen_capture()
+    with TemporaryDirectory(prefix="moss-v113-") as work:
+        root = Path(work)
+        with patch.dict(os.environ, {
+            "MOSS_CONFIG_DIR": str(root / "config"), "MOSS_DATA_DIR": str(root / "runtime"),
+            "MOSS_SAG_NEURAL_EMBED": "0", "MOSS_SAG_RERANKER_DIR": "",
+            "MOSS_SPEECH_PREPARE": "0", "MOSS_WINDOWS_REMINDERS": "0",
+        }):
+            asyncio.run(main(root))
+    print("V113_SCREEN_AND_HEARTBEAT_OK")
