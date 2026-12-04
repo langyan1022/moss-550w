@@ -1,5 +1,7 @@
 import { onLocaleChange, t } from './i18n.js';
 import { createSettingsVoicePanel } from './settings-voice-panel.js';
+import { createSettingsVoiceprintPanel } from './settings-voiceprint-panel.js';
+import { encodePcmWav as encodeWavPcm16 } from './voice-audio-utils.js';
 import { createVoiceLexiconController } from './voice-lexicon.js';
 
 const base = '/api/console-settings';
@@ -521,6 +523,7 @@ export function createSettingsController({ onPreviewEmotion } = {}) {
   const vbCard = get('set-voice-backend-card');
   const emoCard = get('set-emotion-palette-card');
   const isLiveBackend = () => !demo && document.body.dataset.backend !== 'simulated';
+  const canManageVoice = () => canAccess() && document.body?.dataset?.authRole === 'CS';
   const voicePanel = createSettingsVoicePanel({
     dom: {
       vbCard,
@@ -545,11 +548,35 @@ export function createSettingsController({ onPreviewEmotion } = {}) {
     },
     requestApi,
     feedback,
-    canAccess: () => canAccess() && document.body?.dataset?.authRole === 'CS',
+    canAccess: canManageVoice,
     isLiveBackend,
     isDialogOpen: () => dialog.open,
     onPreviewEmotion,
   });
+
+  const voiceprintCard = get('set-voice-voiceprint-card');
+  const voiceprintPanel = createSettingsVoiceprintPanel({
+    dom: {
+      status: get('set-vp-status'),
+      enabled: get('set-vp-enabled'),
+      strictness: get('set-vp-strictness'),
+      enrollBtn: get('set-vp-enroll-btn'),
+      verifyBtn: get('set-vp-verify-btn'),
+      clearBtn: get('set-vp-clear-btn'),
+      samples: get('set-vp-samples'),
+      sampleCount: get('set-vp-count'),
+      feedback: get('set-vp-feedback'),
+      result: get('set-vp-result'),
+    },
+    canAccess: canManageVoice,
+    encodeWavPcm16,
+  });
+
+  function syncVoiceprintVisibility() {
+    if (!voiceprintCard) return;
+    voiceprintCard.hidden = !canManageVoice();
+    void voiceprintPanel.syncVisibility(dialog.open && !voiceprintCard.closest('[hidden]') && !document.hidden);
+  }
 
   const lexiconCard = get('set-lexicon-card');
   const voiceLexicon = createVoiceLexiconController({
@@ -605,6 +632,7 @@ export function createSettingsController({ onPreviewEmotion } = {}) {
     if (showLibrary && !libraryShown) void loadLibrary();
     if (showOnlineMusic && !omLoaded && !omDirty) void loadOnlineMusic();
     voicePanel.syncVisibility({ showVoiceBackend, showEmotionPalette, dialogOpen: dialog.open });
+    syncVoiceprintVisibility();
     voiceLexicon.syncVisibility(showLexicon);
     if (!showLibrary || !canAccess()) {
       clearTimeout(scanPoll);
@@ -620,17 +648,24 @@ export function createSettingsController({ onPreviewEmotion } = {}) {
   }
 
   new MutationObserver(syncVisibility).observe(dialog, {attributes:true, attributeFilter:['open']});
+  if (voiceprintCard) {
+    new MutationObserver(syncVoiceprintVisibility).observe(document.body, {
+      attributes: true, attributeFilter: ['data-auth-role', 'data-backend'],
+    });
+  }
   providerSection.addEventListener('toggle', syncVisibility);
   librarySection.addEventListener('toggle', syncVisibility);
   omSection?.addEventListener('toggle', syncVisibility);
   window.addEventListener('moss-settings-tab', syncVisibility);
   window.addEventListener('moss-auth-switched', () => {
     voicePanel.resetOnAuthSwitch();
+    voiceprintPanel.reset();
     voiceLexicon.resetCache();
     syncVisibility();
   });
   window.addEventListener('pagehide', () => {
     voicePanel.stopAudition();
+    voiceprintPanel.reset();
     voiceLexicon.stopAudio();
   });
   document.addEventListener('visibilitychange', syncVisibility);
@@ -644,6 +679,7 @@ export function createSettingsController({ onPreviewEmotion } = {}) {
     updateAvailability();
     renderLibrary();
     voicePanel.refreshI18n();
+    voiceprintPanel.refreshI18n();
     voiceLexicon.refreshI18n();
   });
   syncVisibility();

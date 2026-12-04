@@ -455,6 +455,10 @@ def run_stage_unit():
     suite = "v117_live_eval_and_retention"
     results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
     print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
+
+    suite = "v120_voiceprint_gate"
+    results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
+    print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
     return results
 
 

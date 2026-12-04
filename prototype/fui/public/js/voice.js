@@ -158,6 +158,10 @@ export function createVoiceEngine({
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      if (data.voiceprint_rejected === true) {
+        onStatus?.('voice.voiceprint_ignored');
+        return;
+      }
       const text = stripWakePrefix(data.text, wakeEnabled);
       onStatus?.('voice.ready');
       if (!text) return;

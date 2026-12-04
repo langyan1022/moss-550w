@@ -1445,6 +1445,40 @@
             <p class="moss-card__meta moss-console-settings__status" id="set-voice-backend-feedback" role="status" hidden></p>
           </div>
 
+          <section class="moss-set-card" id="set-voice-voiceprint-card" aria-labelledby="set-vp-title" data-cs-only="true" hidden>
+            <div class="moss-row moss-row--tight">
+              <span class="fui-label" id="set-vp-title" data-i18n="set.vp_title">声纹门禁</span>
+              <span class="fui-badge" id="set-vp-status" role="status" data-state="idle"></span>
+              <span class="fui-badge fui-num moss-vp-runtime" data-state="data">0 MiB VRAM · CAM++</span>
+            </div>
+            <div class="moss-row moss-row--tight moss-vp-config">
+              <label class="moss-check">
+                <input id="set-vp-enabled" type="checkbox" disabled>
+                <span data-i18n="set.vp_enable">启用声纹门禁</span>
+              </label>
+              <label class="moss-field">
+                <span class="fui-label" data-i18n="set.vp_strictness">匹配严格度</span>
+                <select class="fui-dialog__input" id="set-vp-strictness" disabled>
+                  <option value="loose" data-i18n="set.vp_loose">宽松 0.42</option>
+                  <option value="standard" data-i18n="set.vp_standard" selected>标准 0.54</option>
+                  <option value="strict" data-i18n="set.vp_strict">严格 0.66</option>
+                </select>
+              </label>
+            </div>
+            <p class="moss-card__meta" data-i18n="set.vp_enroll_hint">建议录入 3–5 条不同短语。系统只保存声纹向量。</p>
+            <div class="moss-row moss-row--tight moss-vp-actions">
+              <button class="fui-btn fui-btn--primary" id="set-vp-enroll-btn" type="button" data-i18n="set.vp_enroll" disabled>录入样本</button>
+              <button class="fui-btn" id="set-vp-verify-btn" type="button" data-i18n="set.vp_verify" disabled>试测声纹</button>
+              <span class="fui-badge fui-num" id="set-vp-result" role="status" hidden></span>
+            </div>
+            <p class="moss-card__meta moss-console-settings__status" id="set-vp-feedback" role="status" hidden></p>
+            <div class="moss-row moss-row--tight moss-vp-actions">
+              <span class="moss-card__meta fui-num" id="set-vp-count"></span>
+              <button class="fui-btn" id="set-vp-clear-btn" type="button" data-i18n="set.vp_clear" disabled>清空样本</button>
+            </div>
+            <ul class="moss-vp-samples" id="set-vp-samples" aria-labelledby="set-vp-count"></ul>
+          </section>
+
           <div class="moss-set-card" id="set-emotion-palette-card">
             <div class="moss-row moss-row--tight moss-voice-engine-head">
               <span class="fui-label" id="set-emotion-palette-title" data-i18n="settings.emotion_palette_title">550W 全链路情感色板</span>

@@ -11,6 +11,11 @@ const MAX_CAPTURE_BLOCKS = 750; // ~30s hard memory cap at 48kHz/1920 (~5.7 MB m
 const MAX_WS_BUFFERED_BYTES = 262144; // 256 KB backpressure guard
 const REOPEN_WINDOW_MS = 10000;
 const REOPEN_MAX_ATTEMPTS = 3;
+const VOICEPRINT_REJECTED = Symbol("voiceprint rejected");
+
+function transcriptFrom(body) {
+  return body?.voiceprint_rejected === true ? VOICEPRINT_REJECTED : body?.text?.trim() || "";
+}
 
 function playbackVoiceBlocks(blocks, rate, {elapsed, firstVoice, lastVoice}) {
   // 断句计时包括已经滚出缓冲区的采样，按声音结束处倒推保留范围。
@@ -63,7 +68,7 @@ export function pcmWav(chunks, sampleRate) {
 
 export function activateVoice({send, status, draw, onInterrupt, onNextListening, onActualSpeech, onAcceptedWake, onConversationGranted,
                                contextKey, pendingCalendar, replaceableReply, targetsPlayback, submitOverlappingDecision,
-                               controls, bindInputs = microphoneInputs, onCaptureState, onWakeState}) {
+                               controls, bindInputs = microphoneInputs, onCaptureState, onWakeState, onVoiceprintRejected}) {
   const get = id => controls?.[id] ?? document.getElementById(id);
   const button = get("mic");
   const meter = get("mic-state");
@@ -271,7 +276,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     const blocks = overlap ? playbackVoiceBlocks(session.blocks, session.context.sampleRate, timing) : session.blocks;
     const probe = overlap && session.stopProbe?.lastVoice === lastVoice ? session.stopProbe.result : null;
     const wsCommit = (!overlap && !session.wsChunkErrored && session.ws && session.ws.readyState === WebSocket.OPEN && session.wsStreamed)
-      ? wsRequest(session, "commit", { preview: false }, session.aborter?.signal, 15000).then(m => String(m?.text || "").trim()).catch(() => null)
+      ? wsRequest(session, "commit", { preview: false }, session.aborter?.signal, 15000).then(transcriptFrom).catch(() => null)
       : null;
     return {blocks, awake:session.awakeCapture, generation:captureGeneration, references, overlap, confirmationPrompt,
       calendarTurn:session.calendarTurn, replyTurn:overlap ? null : session.replyTurn,
@@ -337,8 +342,8 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
       headers, signal});
     const body = await result.json();
     if (!result.ok) throw new Error(body.error || "本机识别服务暂不可用。");
-    if (preview && body.text === null) return null;
-    return body.text?.trim() || "";
+    if (preview && (body.text === null || body.voiceprint_rejected === true)) return null;
+    return transcriptFrom(body);
   }
   async function transcribeStreamed(blocks, rate, signal, preview = false) {
     try {
@@ -378,8 +383,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
         signal,
       });
       if (!cmResp.ok) return transcribeWav(pcmWav(blocks, rate), signal, preview);
-      const body = await cmResp.json();
-      return body.text?.trim() || "";
+      return transcriptFrom(await cmResp.json());
     } catch (err) {
       if (err?.name === "AbortError") throw err;
       return transcribeWav(pcmWav(blocks, rate), signal, preview);
@@ -478,7 +482,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     session.probing = true;
     void result.then(words => {
       session.probing = false;
-      if (!words || !owns(session) || !speaking || clip.generation !== captureGeneration ||
+      if (typeof words !== "string" || !words || !owns(session) || !speaking || clip.generation !== captureGeneration ||
           session.stopProbe !== probe || !speechStopInPlayback(words, clip.references)) return;
       if (session.endpoint.speechTiming.lastVoice !== lastVoice) {
         // 有后续声音时重新确认整句，避免把前半句当作独立的停播指令。
@@ -530,8 +534,9 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
           : (conversation || piece.generation === captureGeneration || recentlyFinished(piece)
             ? (await piece.probe) ?? await transcription(piece.blocks, rate, session.aborter.signal, piece.recognitionPreview) : "");
         if (!owns(session)) return;
-        if (conversation) {
-          await submitConversationSpeech(session,piece,words);
+        if (words === VOICEPRINT_REJECTED || conversation) {
+          if (words === VOICEPRINT_REJECTED) onVoiceprintRejected?.();
+          else await submitConversationSpeech(session,piece,words);
           piece = session.next;
           session.next = null;
           continue;
@@ -580,6 +585,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     if (!canContinue(session)) return;
     session.phase = "flushing";
     display("取消识别", false);
+    let voiceprintRejected = false;
     try {
       await new Promise(resolve => {
         const timer = setTimeout(resolve, 150);
@@ -609,7 +615,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
         try {
           const wsRes = await wsCommitP;
           if (wsRes?.type !== "final") throw new Error("ws incomplete");
-          text = wsRes.text?.trim() || "";
+          text = transcriptFrom(wsRes);
           if (!text && (session.wsChunkErrored || voicedSec >= 0.15)) {
             throw new Error("ws empty voiced");
           }
@@ -622,12 +628,17 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
       }
       release(session);
       if (!canContinue(session)) return;
+      if (text === VOICEPRINT_REJECTED) { voiceprintRejected = true; return; }
       if (!text) throw new Error("没有识别出文字。");
       status("已在本机识别：" + text);
       await send(text, session.calendarTurn, session.replyTurn);
     } catch (error) {
       if (owns(session) && error.name !== "AbortError") status(error.message || "本机识别服务暂不可用。");
-    } finally { reset(session); resumeWake(); }
+    } finally {
+      reset(session);
+      resumeWake();
+      if (voiceprintRejected) onVoiceprintRejected?.();
+    }
   }
   async function begin(kind = "conversation", next) {
     if (kind === "conversation") {

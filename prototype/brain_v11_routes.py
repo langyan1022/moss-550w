@@ -15,6 +15,10 @@ from cpu_tts_router import vram_routing_snapshot
 from system_readiness import build_system_readiness
 
 
+VOICEPRINT_AUDIO_TYPES = ("audio/wav", "application/octet-stream")
+VOICEPRINT_AUDIO_LIMIT = 1_572_864
+
+
 def install_brain_v11_routes(app, moss, *, read_dict, device_status):
     def respond(payload, status=200):
         return web.json_response(payload, status=status, headers={"Cache-Control": "no-store"})
@@ -41,6 +45,48 @@ def install_brain_v11_routes(app, moss, *, read_dict, device_status):
         if request.query.get("probe") == "1":
             snapshot["cpu_onnx_probe"] = await asyncio.to_thread(benchmark_cpu_onnx_tts)
         return respond({"ok": True, **snapshot})
+
+    async def voiceprint_audio(request):
+        if request.content_type not in VOICEPRINT_AUDIO_TYPES:
+            raise web.HTTPUnsupportedMediaType()
+        if (request.content_length or 0) > VOICEPRINT_AUDIO_LIMIT:
+            raise web.HTTPRequestEntityTooLarge(max_size=VOICEPRINT_AUDIO_LIMIT, actual_size=request.content_length)
+        audio = await request.clone(client_max_size=VOICEPRINT_AUDIO_LIMIT + 1).read()
+        return audio, request.content_type == "application/octet-stream"
+
+    @owner_only
+    async def voiceprint_status(request, owner):
+        return respond(await asyncio.to_thread(moss.voiceprint.status))
+
+    @owner_only
+    async def voiceprint_config(request, owner):
+        body = await read_dict(request)
+        return respond(await asyncio.to_thread(
+            moss.voiceprint.configure, enabled=body.get("enabled"), strictness=body.get("strictness"),
+        ))
+
+    @owner_only
+    async def voiceprint_enroll(request, owner):
+        audio, is_pcm16 = await voiceprint_audio(request)
+        return respond(await asyncio.to_thread(
+            moss.voiceprint.enroll_audio, audio, is_pcm16=is_pcm16, label=request.query.get("label", ""),
+        ))
+
+    @owner_only
+    async def voiceprint_verify(request, owner):
+        audio, is_pcm16 = await voiceprint_audio(request)
+        vp = moss.voiceprint
+        result = await asyncio.to_thread(vp.verify_audio, audio, is_pcm16=is_pcm16, record_event=True)
+        return respond({"ok": True, **result, "status": await asyncio.to_thread(vp.status)})
+
+    @owner_only
+    async def voiceprint_delete(request, owner):
+        status = await asyncio.to_thread(moss.voiceprint.delete_sample, int(request.match_info["sample_id"]))
+        return respond(status) if status is not None else respond({"error": "Voiceprint sample not found"}, 404)
+
+    @owner_only
+    async def voiceprint_clear(request, owner):
+        return respond(await asyncio.to_thread(moss.voiceprint.clear_samples))
 
     @owner_only
     async def screen_status(request, owner):
@@ -104,6 +150,12 @@ def install_brain_v11_routes(app, moss, *, read_dict, device_status):
 
     app.add_routes([
         web.get("/api/voice/vram-routing", voice_vram_routing),
+        web.get("/api/voice/voiceprint", voiceprint_status),
+        web.post("/api/voice/voiceprint/config", voiceprint_config),
+        web.post("/api/voice/voiceprint/enroll", voiceprint_enroll),
+        web.post("/api/voice/voiceprint/verify", voiceprint_verify),
+        web.delete(r"/api/voice/voiceprint/samples/{sample_id:[0-9]{1,18}}", voiceprint_delete),
+        web.delete("/api/voice/voiceprint/samples", voiceprint_clear),
         web.get("/api/brain/screen-companion", screen_status),
         web.post("/api/brain/screen-companion/config", screen_config),
         web.get("/api/brain/heartbeat", heartbeat_status),

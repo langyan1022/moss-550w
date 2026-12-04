@@ -146,6 +146,7 @@ export function createDuplexVoice(output, {
     onCaptureState({recording}) { recordState = recording; onMicState({active: recording}); },
     onWakeState: syncWakeState,
     status: speakStatus,
+    onVoiceprintRejected: () => onStatus('voice.voiceprint_ignored'),
     draw: (time, freq, sampleRate) => {
       onMicFrame(time ? {time, freq, sampleRate} : null);
       if (time && output.isSpeaking?.() && !output.isPaused?.() && (recordState || wakeInterrupt.checked)) {

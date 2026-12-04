@@ -1016,3 +1016,29 @@ body[data-frozen="true"] .moss-id-photo__img--reveal { clip-path: inset(0 0 0 0)
   background: var(--fui-void);
 }
 .moss-voice-vram-routing .fui-badge { text-transform: none; }
+
+.moss-settings-pane[data-set-pane="audio"] { grid-template-columns: minmax(0, 1fr); }
+.moss-vp-config,
+.moss-vp-actions {
+  flex-wrap: wrap;
+  gap: var(--fui-space-2);
+}
+.moss-vp-config { align-items: end; }
+.moss-vp-runtime { text-transform: none; }
+.moss-vp-samples {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.moss-vp-samples:empty { display: none; }
+.moss-vp-samples > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--fui-space-2);
+  padding-block: var(--fui-space-1);
+  border-top: 1px solid var(--fui-line-2);
+  color: var(--fui-text);
+  font-size: var(--fui-text-sm);
+  overflow-wrap: anywhere;
+}

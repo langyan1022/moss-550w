@@ -88,6 +88,7 @@ from core_state_mixin import (
 from core_thinking_mixin import CoreThinkingMixin, MossCancelToken, THINKING_PHASES, _THINKING_PHASE_SET
 from model_catalog import ProviderHealthTracker, before_model_request, profiles, request_json
 from mcp_configured import MODEL_INTENT_PROMPT
+from voiceprint_gate import VoiceprintGate
 
 MEMORY_FOREGROUND_SECONDS = 0.75
 MEMORY_RETRY_SECONDS = 30
@@ -165,6 +166,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.chat_id = install_schema(self.db)
         init_screen_companion(self.db, db_lock=self._db_lock)
         init_heartbeat_rules(self.db, db_lock=self._db_lock)
+        self.voiceprint = VoiceprintGate(self.db, db_lock=self._db_lock)
         self.timers = TimerStore(self.db)
         self.notes = NoteStore(self.db)
         self.rsi = RSIEngine(self.db, self.drafts.parent, db_lock=self._db_lock)

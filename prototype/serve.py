@@ -32,7 +32,7 @@ from wake_handoff import BrowserWake
 from weather_current import CurrentWeatherCache
 from window_image import IMAGE_MAX_JSON, prepare_window_image
 from brain_iot_routes import install_brain_iot_routes
-from brain_v11_routes import install_brain_v11_routes
+from brain_v11_routes import VOICEPRINT_AUDIO_TYPES, install_brain_v11_routes
 from chat_action_routes import install_chat_action_routes
 from chat_attachment_routes import install_chat_attachment_routes
 from console_routes import install_console_routes
@@ -227,6 +227,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/desktop/uia", "/api/desktop/som", "/api/brain/sag/sources",
         "/api/brain/hermes-interop", "/api/brain/hermes-bridge",
         "/api/brain/screen-companion", "/api/brain/heartbeat",
+        "/api/voice/voiceprint",
     })
     ADMIN_WRITE_PATHS = frozenset({
         "/api/select-model", "/api/console-settings/providers", "/api/console-settings/library",
@@ -249,6 +250,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         "/api/watchers/", "/api/rsi/lessons/", "/api/skills/", "/api/auth/users/",
         "/api/brain/sag/", "/api/brain/hermes-bridge/",
         "/api/brain/heartbeat/rules/",
+        "/api/voice/voiceprint/",
         "/api/soul/profile/", "/api/soul/beliefs/", "/api/routines/", "/api/proactive/alerts/",
         "/api/notes/", "/api/mcp/servers/", "/api/mcp/elicitations/", "/api/proactive/digest/", "/api/proactive/bandit/",
     )
@@ -310,13 +312,15 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
                          "required_role": "CS", "role": ident.get("role", "C")},
                         status=403, headers={"Cache-Control": "no-store"},
                     )
-        expected_type = {
-            "/api/transcribe": "audio/wav",
-            "/api/transcribe/stream/chunk": "application/octet-stream",
-            "/api/transcribe/turn-check": "application/octet-stream",
-            "/api/hardware/moss/audio": "application/octet-stream",
-            "/api/context/ocr": "image/png",
-        }.get(request.path, "application/json")
+        expected_types = {
+            "/api/transcribe": ("audio/wav",),
+            "/api/transcribe/stream/chunk": ("application/octet-stream",),
+            "/api/transcribe/turn-check": ("application/octet-stream",),
+            "/api/hardware/moss/audio": ("application/octet-stream",),
+            "/api/context/ocr": ("image/png",),
+            "/api/voice/voiceprint/enroll": VOICEPRINT_AUDIO_TYPES,
+            "/api/voice/voiceprint/verify": VOICEPRINT_AUDIO_TYPES,
+        }.get(request.path, ("application/json",))
         empty_brain_action = not request.can_read_body and (
             request.path in {"/api/brain/sag/folders/sync-all", "/api/brain/sag/reindex", "/api/brain/hermes-interop/sync"}
             or request.path == "/api/brain/hermes-bridge/probe"
@@ -324,7 +328,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
             or (request.path.startswith("/api/brain/sag/folders/") and request.path.endswith("/sync"))
             or request.match_info.route.name == "brain_heartbeat_run"
         )
-        if request.method == "POST" and request.content_type != expected_type and not empty_brain_action:
+        if request.method == "POST" and request.content_type not in expected_types and not empty_brain_action:
             raise web.HTTPUnsupportedMediaType()
         started = perf_counter()
         path = request.path

@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import re
+from time import monotonic
 from uuid import uuid4
 
 import aiohttp
@@ -13,6 +14,28 @@ from emotion_tags import list_emotion_catalog, normalize_emotion_id
 from realtime_duplex_bridge import RealtimeDuplexBridge, public_realtime_status
 from voice.pronunciation import entry_key, lexicon_stats, load_entries, save_entries
 from voice_output import SPEECH_RATES, SpeechInputError
+
+
+_STREAM_PCM_LIMIT = 512_000
+_STREAM_SESSION_LIMIT = 16
+_STREAM_SESSION_IDLE_SECONDS = 300.0
+
+
+def _append_stream_pcm(buffer: bytearray, pcm: bytes) -> None:
+    excess = len(buffer) + len(pcm) - _STREAM_PCM_LIMIT
+    if excess > 0:
+        del buffer[:excess]
+    buffer.extend(pcm[-_STREAM_PCM_LIMIT:])
+
+
+def _voiceprint_rejection(check: dict) -> dict:
+    return {
+        "text": "",
+        "voiceprint_rejected": True,
+        "voiceprint_score": check["score"],
+        "voiceprint_threshold": check["threshold"],
+        "voiceprint_reason": check["reason"],
+    }
 
 
 def install_voice_routes(
@@ -31,6 +54,49 @@ def install_voice_routes(
     realtime_ws_factory=None,
 ):
     """Register voice WebSocket, streaming ASR, turn detection, and TTS routes plus shutdown hooks."""
+    stream_pcm_buffers: dict[str, bytearray] = {}
+    stream_pcm_update_times: dict[str, float] = {}
+    stream_locks = tuple(asyncio.Lock() for _ in range(_STREAM_SESSION_LIMIT))
+
+    def stream_lock(sid):
+        return stream_locks[hash(sid) % len(stream_locks)]
+
+    def pop_stream_pcm(sid):
+        stream_pcm_update_times.pop(sid, None)
+        return stream_pcm_buffers.pop(sid, None)
+
+    def expire_stream_pcm():
+        cutoff = monotonic() - _STREAM_SESSION_IDLE_SECONDS
+        for sid, updated in tuple(stream_pcm_update_times.items()):
+            if updated < cutoff:
+                pop_stream_pcm(sid)
+
+    async def check_voiceprint(audio, *, is_pcm16, preview):
+        vp = getattr(moss, "voiceprint", None)
+        if vp is None:
+            return None
+
+        def verify_if_active():
+            if vp.is_active():
+                return vp.verify_audio(bytes(audio), is_pcm16=is_pcm16, record_event=not preview)
+            return None
+
+        return await asyncio.to_thread(verify_if_active)
+
+    async def commit_stream(sid, pcm, *, preview):
+        check = await check_voiceprint(pcm, is_pcm16=True, preview=preview)
+        if check is not None and not check["allowed"]:
+            if not preview:
+                try:
+                    await voice.stream_reset(sid)
+                except (ValueError, TimeoutError, OSError):
+                    pass
+            return _voiceprint_rejection(check)
+        if check is not None and check["gated"]:
+            # The recognizer's ring has a different capacity and lifetime. Send exactly the approved PCM.
+            await voice.stream_reset(sid)
+            await voice.stream_chunk(sid, bytes(pcm))
+        return {"text": await voice.stream_commit(sid, preview=preview)}
 
     async def voice_ws(request):
         """Full-duplex binary PCM16 voice WebSocket (/ws/voice): single upload drives VAD, Smart-Turn, and ASR."""
@@ -38,9 +104,9 @@ def install_voice_routes(
 
         ws = web.WebSocketResponse(max_msg_size=1_048_576, heartbeat=25.0)
         await ws.prepare(request)
-        sid = uuid4().hex
+        sid = f"ws:{uuid4().hex}"
         ring_pcm = bytearray()
-        max_ring = 512_000
+        last_chunk_at = 0.0
 
         async def _ws_send(payload: dict) -> None:
             if ws.closed:
@@ -60,13 +126,16 @@ def install_voice_routes(
                         chunk = chunk[:-1]
                     if not chunk:
                         continue
-                    ring_pcm.extend(chunk)
-                    if len(ring_pcm) > max_ring:
-                        del ring_pcm[:-max_ring]
+                    now = monotonic()
+                    if now - last_chunk_at > _STREAM_SESSION_IDLE_SECONDS:
+                        ring_pcm.clear()
                     try:
                         await voice.stream_chunk(sid, chunk)
                     except (ValueError, TimeoutError, OSError) as err:
                         await _ws_send({"type": "error", "error": str(err) or "流式语音分片失败"})
+                    else:
+                        _append_stream_pcm(ring_pcm, chunk)
+                        last_chunk_at = now
                 elif msg.type == web.WSMsgType.TEXT:
                     try:
                         cmd = json.loads(msg.data)
@@ -102,11 +171,11 @@ def install_voice_routes(
                         await _ws_send({"type": "turn_check", "seq": seq, **res})
                     elif op in {"preview", "commit"}:
                         is_prev = op == "preview" or bool(cmd.get("preview"))
+                        if monotonic() - last_chunk_at > _STREAM_SESSION_IDLE_SECONDS:
+                            ring_pcm.clear()
                         try:
-                            txt = await voice.stream_commit(sid, preview=is_prev)
+                            result = await commit_stream(sid, ring_pcm, preview=is_prev)
                         except (ValueError, TimeoutError, OSError) as err:
-                            if not is_prev:
-                                ring_pcm.clear()
                             await _ws_send({
                                 "type": "error",
                                 "seq": seq,
@@ -115,9 +184,10 @@ def install_voice_routes(
                                 "error": str(err) or "流式语音提交失败",
                             })
                             continue
-                        if not is_prev:
-                            ring_pcm.clear()
-                        await _ws_send({"type": "preview" if is_prev else "final", "seq": seq, "text": txt})
+                        finally:
+                            if not is_prev:
+                                ring_pcm.clear()
+                        await _ws_send({"type": "preview" if is_prev else "final", "seq": seq, **result})
                     else:
                         await _ws_send({"type": "error", "seq": seq, "error": f"未知控制指令: {op}"})
         except (ConnectionError, RuntimeError, aiohttp.ClientConnectionError):
@@ -139,7 +209,11 @@ def install_voice_routes(
     async def transcribe(request):
         try:
             preview = request.headers.get("X-MOSS-ASR-Preview") == "1"
-            text = await voice.transcribe(await request.read(), preview=preview)
+            audio_bytes = await request.read()
+            check = await check_voiceprint(audio_bytes, is_pcm16=False, preview=preview)
+            if check is not None and not check["allowed"]:
+                return web.json_response(_voiceprint_rejection(check))
+            text = await voice.transcribe(audio_bytes, preview=preview)
             return web.json_response({"text": text})
         except (ValueError, TimeoutError, OSError) as error:
             return web.json_response({"error": str(error) or "本机语音识别超时"}, status=422)
@@ -153,7 +227,18 @@ def install_voice_routes(
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
                 raise ValueError("无效语音会话 ID")
             pcm = await request.read()
-            res = await voice.stream_chunk(sid, pcm)
+            async with stream_lock(sid):
+                expire_stream_pcm()
+                res = await voice.stream_chunk(sid, pcm)
+                if (pcm := pcm[:len(pcm) - len(pcm) % 2]):
+                    buf = pop_stream_pcm(sid)
+                    if buf is None:
+                        if len(stream_pcm_buffers) >= _STREAM_SESSION_LIMIT:
+                            pop_stream_pcm(next(iter(stream_pcm_buffers)))
+                        buf = bytearray()
+                    _append_stream_pcm(buf, pcm)
+                    stream_pcm_buffers[sid] = buf
+                    stream_pcm_update_times[sid] = monotonic()
             return web.json_response({"session": sid, **res}, headers={"Cache-Control": "no-store"})
         except (ValueError, TimeoutError, OSError) as error:
             return web.json_response({"error": str(error) or "流式语音分片失败"}, status=422)
@@ -164,8 +249,15 @@ def install_voice_routes(
             sid = str(body.get("session") or "default").strip()[:64]
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
                 raise ValueError("无效语音会话 ID")
-            text = await voice.stream_commit(sid, preview=bool(body.get("preview")))
-            return web.json_response({"text": text, "session": sid}, headers={"Cache-Control": "no-store"})
+            preview = bool(body.get("preview"))
+            async with stream_lock(sid):
+                expire_stream_pcm()
+                if preview:
+                    pcm = stream_pcm_buffers.get(sid)
+                else:
+                    pcm = pop_stream_pcm(sid)
+                result = await commit_stream(sid, pcm or b"", preview=preview)
+            return web.json_response({"session": sid, **result}, headers={"Cache-Control": "no-store"})
         except (ValueError, TimeoutError, OSError) as error:
             return web.json_response({"error": str(error) or "流式语音提交超时"}, status=422)
 
@@ -174,7 +266,9 @@ def install_voice_routes(
             body = await read_json_dict(request)
             sid = str(body.get("session") or "default").strip()[:64]
             if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
-                await voice.stream_reset(sid)
+                async with stream_lock(sid):
+                    pop_stream_pcm(sid)
+                    await voice.stream_reset(sid)
             return web.json_response({"ok": True, "session": sid}, headers={"Cache-Control": "no-store"})
         except (ValueError, TimeoutError, OSError) as error:
             return web.json_response({"error": str(error) or "流式重置失败"}, status=400)

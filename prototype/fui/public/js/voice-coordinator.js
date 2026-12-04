@@ -56,6 +56,7 @@ export function createVoiceCoordinator({
   let realtimeEpoch = 0;
   let lastDuplexStatus = '';
   let lastTelemetrySig = '';
+  let voiceprintHintTimer = 0;
 
   let voiceMicActive = false;
   let voiceSpeaking = false;
@@ -210,7 +211,19 @@ export function createVoiceCoordinator({
     onVoiceTelemetry(snap);
   }
 
-  function syncVoiceUi(statusKey = voiceSpeaking ? 'voice.speaking' : realtimeActive ? 'voice.live_active' : voiceMicActive ? 'voice.listening' : 'voice.ready', extra = '') {
+  function syncVoiceUi(statusKey, extra = '') {
+    if (statusKey && voiceprintHintTimer) {
+      clearTimeout(voiceprintHintTimer);
+      voiceprintHintTimer = 0;
+    }
+    if (statusKey === 'voice.voiceprint_ignored') {
+      voiceprintHintTimer = setTimeout(() => {
+        voiceprintHintTimer = 0;
+        syncVoiceUi();
+      }, 2600);
+    }
+    statusKey ??= voiceprintHintTimer ? 'voice.voiceprint_ignored'
+      : voiceSpeaking ? 'voice.speaking' : realtimeActive ? 'voice.live_active' : voiceMicActive ? 'voice.listening' : 'voice.ready';
     const canInterrupt = voiceMicActive || realtimeActive || voice.isBusy?.() || voiceSpeaking || Boolean(isWorking?.()) || hudPopups.hasPlayingMedia();
     getDialogue()?.setVoiceUi({ micActive: voiceMicActive, canInterrupt, statusKey, extra });
     if (stageZenMicBtn) stageZenMicBtn.setAttribute('aria-pressed', String(voiceMicActive));
@@ -652,6 +665,8 @@ export function createVoiceCoordinator({
     if (greetingPlan?.controller) pauseGreetingPreparation({ retry: true });
   });
   window.addEventListener('pagehide', () => {
+    clearTimeout(voiceprintHintTimer);
+    voiceprintHintTimer = 0;
     pauseGreetingPreparation();
     stopDeferredPoll();
     realtimeClient.stop({ reason: 'pagehide' });
