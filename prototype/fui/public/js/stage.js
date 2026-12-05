@@ -34,6 +34,12 @@ const EMOTION_RESONANCE = {
   core: { color: '#4ad8f5', orbitState: undefined, cadence: 0.96 },
 };
 const MODEL_REVEAL_PHASES = ['waiting', 'wireframe', 'sweep', 'solid'];
+const MODEL_REVEAL_MODE_KEY = 'moss-fui.stage.reveal-mode';
+
+function savedRevealMode() {
+  try { return localStorage.getItem(MODEL_REVEAL_MODE_KEY) === 'assembly' ? 'assembly' : 'pulse'; }
+  catch { return 'pulse'; }
+}
 
 export function createStageController({ onPose, onStatusChange } = {}) {
   const qs = new URLSearchParams(location.search);
@@ -99,9 +105,9 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   let loadWatchTimer = 0;
   let loadEpoch = 0;
   let canvasTransferred = false;
-  let mountMossViewFn = null;
   let unmountScene = null;
   let canvasObserver = null;
+  let revealMode = savedRevealMode();
 
   /* ── Build 6-position Rounded Key Matrix + Top-of-Stage Dashed Column Headings ── */
   function buildCameraMatrix() {
@@ -278,29 +284,18 @@ export function createStageController({ onPose, onStatusChange } = {}) {
         showStandbyNotice(true);
       }
     }, 45000);
-    const mountNow = () => {
-      if (myEpoch !== loadEpoch || !sceneEnabled || !canvas) return;
-      unmountScene?.();
-      unmountScene = null;
-      resetCanvasCloneIfTransferred();
-      canvasTransferred = true;
-      unmountScene = mountMossViewFn(canvas);
-    };
-    if (mountMossViewFn) {
-      mountNow();
-      return;
-    }
-    import('/conversation-assets/stage/moss-view.js?entry=fui-console&lifecycle=1')
+    const viewer = revealMode === 'assembly'
+      ? import('/conversation-assets/stage/assembly/moss-view.js?entry=fui-console&lifecycle=1')
+      : import('/conversation-assets/stage/moss-view.js?entry=fui-console&lifecycle=1');
+    viewer
       .catch(() => import('/conversation-assets/moss-view.js?entry=fui-console&lifecycle=1'))
-      .then((mod) => {
-        if (typeof mod?.mountMossView === 'function') {
-          mountMossViewFn = mod.mountMossView;
-          mountNow();
-        } else if (myEpoch === loadEpoch) {
-          clearLoadWatch();
-          if (stageRootEl) delete stageRootEl.dataset.modelReveal;
-          canvasTransferred = true;
-        }
+      .then(({ mountMossView }) => {
+        if (myEpoch !== loadEpoch || !sceneEnabled || !canvas) return;
+        unmountScene?.();
+        unmountScene = null;
+        resetCanvasCloneIfTransferred();
+        canvasTransferred = true;
+        unmountScene = mountMossView(canvas);
       })
       .catch(() => {
         if (myEpoch !== loadEpoch) return;
@@ -311,6 +306,23 @@ export function createStageController({ onPose, onStatusChange } = {}) {
       });
   }
 
+  function reloadStageModel() {
+    unmountScene?.();
+    unmountScene = null;
+    pendingPreset = activeCamera === 'interview' ? null : activeCamera;
+    resetCanvasCloneIfTransferred();
+    sceneLoaded = false;
+    load3DScene();
+  }
+
+  function setRevealMode(mode) {
+    if ((mode !== 'pulse' && mode !== 'assembly') || revealMode === mode) return false;
+    revealMode = mode;
+    try { localStorage.setItem(MODEL_REVEAL_MODE_KEY, mode); } catch { /* session preference still applies */ }
+    if (sceneEnabled) reloadStageModel();
+    return true;
+  }
+
   bindStageCanvas(canvas);
 
   resetBtn?.addEventListener('click', () => selectCamera('interview', 0));
@@ -319,12 +331,8 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     const now = performance.now();
     if (now - lastReloadClickMs < 250) return;
     lastReloadClickMs = now;
-    unmountScene?.();
-    unmountScene = null;
-    resetCanvasCloneIfTransferred();
-    sceneLoaded = false;
     sceneEnabled = true;
-    load3DScene();
+    reloadStageModel();
   });
 
   /* ── Dynamic Headline Plate & Stage Phase ── */
@@ -657,6 +665,8 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     setFrozen,
     setAudioStyle: audioViz.setAudioStyle,
     getAudioStyle: audioViz.getAudioStyle,
+    getRevealMode: () => revealMode,
+    setRevealMode,
     setSceneEnabled,
     destroy() {
       digitalTwin.destroy();

@@ -35,6 +35,8 @@ const OFFLINE_MODE = args.includes('--offline') || process.env.MOSS_FUI_OFFLINE 
 const STAGE_MODEL_ALIASES = new Map([
   ['stage/moss-view.js', path.join(MOSS_ASSETS_DIR, 'moss-view.js')],
   ['stage/moss-render.js', path.join(PUBLIC_DIR, 'js', 'stage-model-reveal-worker.js')],
+  ['stage/assembly/moss-view.js', path.join(MOSS_ASSETS_DIR, 'moss-view.js')],
+  ['stage/assembly/moss-render.js', path.join(PUBLIC_DIR, 'js', 'stage-model-reveal-worker.js')],
 ]);
 
 const MIME = {

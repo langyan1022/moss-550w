@@ -1,8 +1,10 @@
 import { createModelContourPositions } from './stage-reveal-lines.js';
 import { createLensPulse } from './stage-reveal-pulse.js';
+import { createAssemblyPowerUp } from './stage-reveal-assembly.js';
 
 const HOLD_MS = 360;
 const SWEEP_MS = 1900;
+const ASSEMBLY_MS = 2580;
 const MAX_FRAME_MS = 120;
 const FOLLOWUP_FRAME_MS = 47;
 const MAX_FOLLOWUP_PAINT_MS = 30;
@@ -13,7 +15,10 @@ const WIRE_COLOR = 0x56d9ec;
 function contourSurface(mesh, rail) {
   for (let node = mesh; node && node !== rail; node = node.parent) {
     if (OPTICS_GROUPS.has(node.name)) return 'optic';
-    if (node.userData?.exteriorGroup) return 'housing';
+    const group = node.userData?.exteriorGroup;
+    if (group === 'mount') return 'mount';
+    if (group === 'shoulder' || group === 'elbow') return 'arm';
+    if (group) return 'body';
   }
   return null;
 }
@@ -38,7 +43,7 @@ function meshBounds(mesh, matrix, low, high) {
   return { mesh, matrix, weight, depthFrom: partLow.z, depthSpan: span.z };
 }
 
-function inspectModel(rail, camera) {
+function inspectModel(rail, camera, mode) {
   rail.updateWorldMatrix(true, true);
   const origin = rail.matrixWorld.clone().invert();
   const Vector = rail.position.constructor;
@@ -46,6 +51,7 @@ function inspectModel(rail, camera) {
   const high = new Vector(-Infinity, -Infinity, -Infinity);
   const parts = [];
   const materials = new Set();
+  const drawables = [];
   let planeSource, geometrySource, lens;
   rail.traverseVisible((mesh) => {
     if (!mesh.isMesh || !mesh.layers.test(camera.layers) || !mesh.geometry.getAttribute('position')?.count) return;
@@ -55,6 +61,9 @@ function inspectModel(rail, camera) {
     if (mesh.geometry.type === 'BufferGeometry') geometrySource = mesh.geometry;
     const surface = contourSurface(mesh, rail);
     if (surface === 'optic' && mesh.userData?.coatedWindow) lens = mesh;
+    if (mode === 'assembly') {
+      drawables.push({ mesh, material: mesh.material, layers: mesh.layers.mask, surface: surface ?? 'body' });
+    }
     const matrix = origin.clone().multiply(mesh.matrixWorld);
     const part = meshBounds(mesh, matrix, low, high);
     if (part && surface) parts.push({ ...part, surface });
@@ -64,10 +73,10 @@ function inspectModel(rail, camera) {
   }
   if (!lens.geometry.boundingSphere) lens.geometry.computeBoundingSphere();
   const lensCenter = lens.geometry.boundingSphere.center.clone().applyMatrix4(lens.matrixWorld).applyMatrix4(origin);
-  return { low, high, parts, materials, planeSource, geometrySource, lens, lensCenter };
+  return { low, high, parts, materials, drawables, planeSource, geometrySource, lens, lensCenter };
 }
 
-function createResources(model, camera) {
+function createResources(model, camera, mode) {
   const { low, high, lens, lensCenter, geometrySource, planeSource, parts } = model;
   const Geometry = geometrySource.constructor;
   const Attribute = planeSource.geometry.getAttribute('position').constructor;
@@ -77,15 +86,21 @@ function createResources(model, camera) {
   const totalWeight = parts.reduce((sum, part) => sum + part.weight, 0);
   if (!(span.x > 0 && span.y > 0 && totalWeight > 0)) return null;
 
-  const pulse = createLensPulse(lens, lensCenter, low, high);
+  const pulse = mode === 'pulse' ? createLensPulse(lens, lensCenter, low, high) : null;
+  let assembly;
+  const wires = new Map();
   const meshes = [];
-  const materials = [];
-  const material = (opacity) => {
-    const value = new Material({ color: WIRE_COLOR, fog: false, toneMapped: false, transparent: true, depthWrite: false, opacity });
-    materials.push(value);
-    pulse.apply(value, true);
-    return value;
-  };
+
+  function wireFor(surface) {
+    const key = pulse && surface !== 'optic' ? 'housing' : surface;
+    if (!wires.has(key)) {
+      const opacity = surface === 'optic' ? 0.62 : 0.32;
+      const wire = new Material({ color: WIRE_COLOR, fog: false, toneMapped: false, transparent: true, depthWrite: false, opacity });
+      wires.set(key, wire);
+      pulse?.apply(wire, true);
+    }
+    return wires.get(key);
+  }
   function lineSegments(positions, surface) {
     const geometry = new Geometry().setAttribute('position', new Attribute(positions, 3));
     const lines = new Object3D();
@@ -95,17 +110,16 @@ function createResources(model, camera) {
     return lines;
   }
   function dispose() {
-    pulse.dispose();
+    pulse?.dispose();
+    assembly?.dispose();
     for (const object of meshes) {
       object.removeFromParent();
       object.geometry.dispose();
     }
-    for (const surface of materials) surface.dispose();
+    for (const surface of wires.values()) surface.dispose();
   }
 
   try {
-    const wire = material(0.32);
-    const opticWire = material(0.62);
     const grids = [
       { axis: 0, start: low.x + span.x / 50, step: span.x / 25, count: 25 },
       { axis: 1, start: low.y + span.y / 58, step: span.y / 29, count: 29 },
@@ -119,7 +133,7 @@ function createResources(model, camera) {
       const depth = { axis: 2, start: part.depthFrom + part.depthSpan / 6, step: part.depthSpan / 3, count: 3 };
       const outline = createModelContourPositions(part.mesh.geometry, part.matrix, optic ? [depth, ...grids] : grids, limit);
       if (!outline.length) continue;
-      const lines = lineSegments(outline, optic ? opticWire : wire);
+      const lines = lineSegments(outline, wireFor(part.surface));
       lines.layers.mask = part.mesh.layers.mask;
       lines.renderOrder = 10;
       part.mesh.add(lines);
@@ -127,11 +141,13 @@ function createResources(model, camera) {
     }
     if (!lineCount) { dispose(); return null; }
 
-    for (const surface of model.materials) pulse.apply(surface);
+    if (pulse) for (const surface of model.materials) pulse.apply(surface);
+    else assembly = createAssemblyPowerUp(model.drawables, wires);
     function draw(next, scene, progress, charge) {
+      if (assembly) return { assembly: assembly.draw(() => next(scene, camera), progress) };
       const sample = pulse.update(camera, progress, charge);
       next(scene, camera);
-      return sample;
+      return { pulse: sample };
     }
     return { draw, dispose, lineCount };
   } catch (error) {
@@ -146,7 +162,7 @@ function isSoftwareRenderer(renderer) {
   return debug && /swiftshader|llvmpipe|software|microsoft basic/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL));
 }
 
-export function createStageModelReveal({ onState }) {
+export function createStageModelReveal({ onState, mode = 'pulse' }) {
   let status, resources, lastFrame, followup;
   let elapsed = 0, terminal = false, firstVoice = false;
   const canPlay = () => status?.visible && !status.opening;
@@ -171,8 +187,8 @@ export function createStageModelReveal({ onState }) {
         if (isSoftwareRenderer(renderer)) finish('software');
         else {
           const rail = scene.getObjectByName('550W translation axis');
-          const model = rail && inspectModel(rail, camera);
-          resources = model && createResources(model, camera);
+          const model = rail && inspectModel(rail, camera, mode);
+          resources = model && createResources(model, camera, mode);
           if (!resources) finish('unavailable');
         }
       }
@@ -180,13 +196,14 @@ export function createStageModelReveal({ onState }) {
         const now = performance.now();
         const playing = canPlay();
         if (playing && lastFrame !== undefined) elapsed += Math.min(now - lastFrame, MAX_FRAME_MS);
-        const progress = Math.max(0, (elapsed - HOLD_MS) / SWEEP_MS);
+        const duration = mode === 'assembly' ? ASSEMBLY_MS : SWEEP_MS;
+        const progress = Math.max(0, (elapsed - HOLD_MS) / duration);
         if (progress < 1) {
-          const pulse = resources.draw(next, scene, progress, elapsed / HOLD_MS);
+          const sample = resources.draw(next, scene, progress, elapsed / HOLD_MS);
           const paintedAt = performance.now();
           // Exclude the cold shader compile from the first visible interval.
           lastFrame = playing ? (lastFrame === undefined ? paintedAt : now) : undefined;
-          onState({ phase: progress ? 'sweep' : 'wireframe', progress, lineSegments: resources.lineCount, pulse });
+          onState({ phase: progress ? 'sweep' : 'wireframe', progress, lineSegments: resources.lineCount, ...sample });
           const cost = paintedAt - now;
           // Fill one gap in the native idle cadence. A regular frame cancels this draw.
           if (nativeFrame && playing && !firstVoice && cost < MAX_FOLLOWUP_PAINT_MS) {

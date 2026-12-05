@@ -1,5 +1,6 @@
 // The stage entry stays byte-identical. Its sibling worker URL selects this wrapper.
 const url = new URL(import.meta.url);
+const mode = url.pathname === '/conversation-assets/stage/assembly/moss-render.js' ? 'assembly' : 'pulse';
 const lockedUrl = new URL('/conversation-assets/moss-render.js', url);
 if (url.searchParams.has('v')) lockedUrl.searchParams.set('v', url.searchParams.get('v'));
 
@@ -10,8 +11,9 @@ self.onmessage = event => {
   pending.push(event);
 };
 
-let revealState = { phase: 'waiting', progress: 0, lineSegments: 0 };
+let revealState = { mode, phase: 'waiting', progress: 0, lineSegments: 0 };
 const revealHistory = [];
+const assemblySteps = [];
 let restoreRenderer = () => {};
 let stopObserving = () => {};
 let lastOptics, sentPhase;
@@ -43,6 +45,8 @@ self.postMessage = (message, ...transferArgs) => {
 };
 
 function onState(state) {
+  const part = state.assembly?.part;
+  if (state.phase === 'sweep' && part && assemblySteps.at(-1) !== part) assemblySteps.push(part);
   if (revealHistory.at(-1)?.phase !== state.phase) {
     const { phase, progress, lineSegments } = state;
     revealHistory.push({ phase, progress, lineSegments, ms: performance.now() });
@@ -52,7 +56,7 @@ function onState(state) {
       if (revealState.phase !== sentPhase) postOptics(lastOptics, [], true);
     });
   }
-  revealState = { ...state };
+  revealState = { ...state, mode };
   if (state.phase === 'solid') {
     restoreRenderer();
     stopObserving();
@@ -68,7 +72,7 @@ let locked;
 let captured = false;
 try {
   const { createStageModelReveal } = await import('/js/stage-model-reveal.js');
-  reveal = createStageModelReveal({ onState });
+  reveal = createStageModelReveal({ onState, mode });
   if (typeof CustomEvent !== 'function') showSolid('unavailable');
   else if (revealState.phase !== 'solid') {
     // Three r180 supplies its live renderer to the DevTools observe hook in this worker.
@@ -127,5 +131,5 @@ export function inspectScene() {
   const scene = locked.inspectScene?.();
   if (!scene) return null;
   if (scene.ready && !captured && revealState.phase !== 'solid') showSolid('unavailable');
-  return { ...scene, reveal: { ...revealState }, revealHistory: revealHistory.slice() };
+  return { ...scene, reveal: { ...revealState }, revealHistory: revealHistory.slice(), assemblySteps: assemblySteps.slice() };
 }

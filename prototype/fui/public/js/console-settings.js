@@ -23,12 +23,22 @@ function request(resource, body, signal) {
   return requestApi(base + '/' + resource, body, signal);
 }
 
-export function createSettingsController({ onPreviewEmotion } = {}) {
+export function createSettingsController({ onPreviewEmotion, stage } = {}) {
   const get = id => document.getElementById(id);
   const dialog = get('dlg-settings');
   const providerSection = get('set-provider-section');
   const librarySection = get('set-library-section');
   if (!dialog || !providerSection || !librarySection) return { syncVisibility() {}, refreshEmotions() {} };
+
+  const stageReveal = get('set-stage-reveal');
+  let pendingRevealMode = null;
+  stageReveal?.addEventListener('change', () => { pendingRevealMode = stageReveal.value; });
+  dialog.addEventListener('close', () => {
+    if (pendingRevealMode !== null && pendingRevealMode !== stage?.getRevealMode?.()) {
+      stage?.setRevealMode?.(pendingRevealMode);
+    }
+    pendingRevealMode = null;
+  });
 
   const providerForm = get('set-provider-form');
   const providerFields = get('set-provider-fields');
@@ -616,6 +626,10 @@ export function createSettingsController({ onPreviewEmotion } = {}) {
   });
 
   function syncVisibility() {
+    if (dialog.open && stageReveal && pendingRevealMode === null) {
+      const revealMode = stage?.getRevealMode?.();
+      if (revealMode && stageReveal.value !== revealMode) stageReveal.value = revealMode;
+    }
     const showProvider = visible(providerSection);
     const showLibrary = visible(librarySection);
     const showOnlineMusic = Boolean(omSection && visible(omSection));

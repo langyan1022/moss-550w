@@ -585,6 +585,7 @@ const modals = createModalsController({
 });
 
 const consoleSettings = createSettingsController({
+  stage,
   onPreviewEmotion: (item) => {
     benben?.previewMood?.(item?.benben_mood, 6500);
     stage?.setEmotionResonance?.(item);

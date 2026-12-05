@@ -24,10 +24,15 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
 }
 
-const stageWorkerPath = '/conversation-assets/stage/moss-render.js';
+const stageAssetPaths = {
+  pulse: '/conversation-assets/stage',
+  assembly: '/conversation-assets/stage/assembly',
+};
+const assemblyOrder = ['mount', 'arm', 'body', 'optic'];
 const release = JSON.parse(fs.readFileSync(new URL('./model-release.json', import.meta.url), 'utf8'));
 
-function findStageWorker(page, previous) {
+function findStageWorker(page, { mode = 'pulse', previous } = {}) {
+  const stageWorkerPath = `${stageAssetPaths[mode]}/moss-render.js`;
   return page.workers().find((worker) => worker !== previous && new URL(worker.url()).pathname === stageWorkerPath);
 }
 
@@ -52,35 +57,40 @@ async function observeStageParticle(page, { phase, centered, dimmed = false }, t
   }
 }
 
-async function observeStageReveal(page, { reduced = false, previous } = {}) {
+async function observeStageReveal(page, { reduced = false, mode = 'pulse', previous } = {}) {
   const phases = new Map();
   let pulseSample, sweepParticle;
   const deadline = Date.now() + 45000;
   while (Date.now() < deadline) {
-    const worker = findStageWorker(page, previous);
+    const worker = findStageWorker(page, { mode, previous });
     const snapshot = await worker?.evaluate(async () => {
       const { inspectScene } = await import(self.location.href);
       const view = inspectScene?.();
       if (!view) return null;
-      const { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software, gaze } = view;
-      return { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software, gaze };
+      const { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software, gaze, assemblySteps } = view;
+      return { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software, gaze, assemblySteps };
     });
     if (snapshot?.reveal) {
-      const { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software } = snapshot;
+      const { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software, assemblySteps } = snapshot;
       const interior = reveal.phase === 'sweep' && reveal.progress > 0 && reveal.progress < 1;
       if (!phases.has(reveal.phase) && (reveal.phase !== 'sweep' || interior)) phases.set(reveal.phase, reveal);
       if (interior) {
-        const { origin, radius } = reveal.pulse ?? {};
-        const eye = snapshot.gaze?.eye;
-        assert(Array.isArray(origin) && origin.length === 3 && Array.isArray(eye) && eye.length === 3
-          && Math.hypot(...origin.map((value, index) => value - eye[index])) < 0.0001,
-        `Stage pulse is not centered on the live 550W lens: ${JSON.stringify({ origin, eye })}`);
-        assert(Number.isFinite(radius) && radius >= (pulseSample?.lastRadius ?? 0),
-          `Stage pulse did not move outward: ${JSON.stringify({ radius, pulseSample })}`);
-        pulseSample = { origin, firstRadius: pulseSample?.firstRadius ?? radius, lastRadius: radius };
+        if (mode === 'pulse') {
+          const { origin, radius } = reveal.pulse ?? {};
+          const eye = snapshot.gaze?.eye;
+          assert(Array.isArray(origin) && origin.length === 3 && Array.isArray(eye) && eye.length === 3
+            && Math.hypot(...origin.map((value, index) => value - eye[index])) < 0.0001,
+          `Stage pulse is not centered on the live 550W lens: ${JSON.stringify({ origin, eye })}`);
+          assert(Number.isFinite(radius) && radius >= (pulseSample?.lastRadius ?? 0),
+            `Stage pulse did not move outward: ${JSON.stringify({ radius, pulseSample })}`);
+          pulseSample = { origin, firstRadius: pulseSample?.firstRadius ?? radius, lastRadius: radius };
+        } else {
+          assert(!reveal.pulse, 'Assembly must reveal by group without running the lens pulse');
+        }
         sweepParticle ??= await observeStageParticle(page, { phase: 'sweep', centered: true, dimmed: true }, 2000);
       }
       if (ready && reveal.phase === 'solid') {
+        assert(reveal.mode === mode, `Expected ${mode} reveal, got ${reveal.mode}`);
         const phaseOrder = revealHistory.map(({ phase }) => phase).filter((phase) => phase !== 'waiting');
         const geometry = { meshCount, triangles, sourceSha256: modelRelease.sourceSha256, glbSha256: modelRelease.glbSha256 };
         assert(meshCount > 0 && triangles > 0, 'Stage reveal did not render the 550W geometry');
@@ -97,15 +107,22 @@ async function observeStageReveal(page, { reduced = false, previous } = {}) {
             `Stage reveal phases incorrect: ${JSON.stringify({ phaseOrder, reveal })}`);
           assert(wireframe?.progress === 0 && wireframe.lineSegments > 0 && sweep?.lineSegments > 0 && sweep.progress > 0 && sweep.progress < 1,
             `Stage did not render actual lines and an intermediate sweep: ${JSON.stringify({ wireframe, sweep })}`);
-          assert(pulseSample?.lastRadius > 0, 'Stage did not render an expanding lens pulse');
+          if (mode === 'pulse') {
+            assert(pulseSample?.lastRadius > 0, 'Stage did not render an expanding lens pulse');
+          } else {
+            assert(Array.isArray(assemblySteps) && assemblySteps.length === assemblyOrder.length
+              && assemblySteps.every((group, index) => group === assemblyOrder[index]),
+              `Stage assembly groups ran out of order: ${JSON.stringify(assemblySteps)}`);
+          }
         }
         const solidParticle = await observeStageParticle(page, { phase: 'solid', centered: false });
-        return { phaseOrder, geometry, reason: reveal.reason, pulse: pulseSample, particles: { sweep: sweepParticle, solid: solidParticle } };
+        return { mode, phaseOrder, geometry, reason: reveal.reason, pulse: pulseSample, assemblySteps,
+          particles: { sweep: sweepParticle, solid: solidParticle } };
       }
     }
     await page.waitForTimeout(40);
   }
-  throw new Error(`Stage renderer did not reach solid: ${JSON.stringify([...phases.values()])}`);
+  throw new Error(`Stage renderer did not reach solid in ${mode} mode: ${JSON.stringify([...phases.values()])}`);
 }
 
 const pageErrors = [];
@@ -160,8 +177,10 @@ try {
   const renderEnc = renderResp.headers()['content-encoding'] || '';
   const jsResp = await ctx.request.get(`${BASE}/conversation-assets/moss-view.js`);
   assert(jsResp.status() === 200, `Expected 200 for moss-view.js, got ${jsResp.status()}`);
-  const stageView = await ctx.request.get(`${BASE}/conversation-assets/stage/moss-view.js`);
-  assert(stageView.ok() && (await stageView.body()).equals(await jsResp.body()), 'Stage must serve byte-exact locked viewer');
+  for (const [mode, assets] of Object.entries(stageAssetPaths)) {
+    const stageView = await ctx.request.get(`${BASE}${assets}/moss-view.js`);
+    assert(stageView.ok() && (await stageView.body()).equals(await jsResp.body()), `${mode} must serve the byte-exact locked viewer`);
+  }
   const jsCache = jsResp.headers()['cache-control'] || '';
   report.cacheHeaders = { glb: glbCache, mossRenderJs: renderCache, mossRenderEncoding: renderEnc, mossViewJs: jsCache };
   console.log('  Cache-Control & Gzip:', report.cacheHeaders);
@@ -1107,17 +1126,44 @@ try {
   await opCtx.close();
 
   assert(op403s.length === 0, `C-operator session hit unexpected 403s: ${JSON.stringify(op403s)}`);
+
+  // Use the existing host reload to verify the display preference across a real navigation.
+  const pulseWorker = findStageWorker(page);
+  assert(pulseWorker, 'Cannot test switching reveal modes without the original pulse worker');
+  await page.locator('#strip-settings').click();
+  await page.waitForSelector('#dlg-settings[open]', { timeout: 5000 });
+  await page.locator('[data-set-tab="display"]').click();
+  const revealModeSelect = page.locator('#set-stage-reveal');
+  assert(await revealModeSelect.isVisible() && await revealModeSelect.inputValue() === 'pulse', 'Display should offer pulse as the default 550W reveal');
+  await revealModeSelect.selectOption('assembly');
+  assert(findStageWorker(page) === pulseWorker, 'Reveal selection must wait for Settings to close before remounting');
+  await page.locator('#dlg-settings [data-dialog-close]').first().click();
+  const selectedAssembly = await observeStageReveal(page, { mode: 'assembly', previous: pulseWorker });
+  assert(!page.workers().includes(pulseWorker), 'Assembly remount left the previous pulse worker running');
+  assert(JSON.stringify(selectedAssembly.geometry) === JSON.stringify(initialReveal.geometry), 'Assembly changed the locked 550W geometry');
+
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.body.dataset.backend === 'live', { timeout: 15000 });
   if (await page.locator('#dlg-badge').evaluate((el) => Boolean(el?.open)).catch(() => false)) {
     await page.locator('#badge-verify').click().catch(() => {});
   }
+  const persistedAssembly = await observeStageReveal(page, { mode: 'assembly' });
+  const assemblyWorker = findStageWorker(page, { mode: 'assembly' });
+  assert(assemblyWorker, 'Expected an assembly worker after reloading the host page');
+  assert(JSON.stringify(persistedAssembly.geometry) === JSON.stringify(initialReveal.geometry), 'Assembly after page reload changed the locked 550W geometry');
   await page.locator('#strip-settings').click();
   await page.waitForSelector('#dlg-settings[open]', { timeout: 5000 });
   await page.locator('[data-set-tab="badge"]').click();
   const hostBadgeAfter = await page.inputValue('#set-badge-name');
   assert(hostBadgeAfter === '刘启-HOST', `Host badge name overwritten by C-operator: ${hostBadgeAfter}`);
+  await page.locator('[data-set-tab="display"]').click();
+  assert(await revealModeSelect.inputValue() === 'assembly', 'Display lost the selected assembly reveal after page reload');
+  await revealModeSelect.selectOption('pulse');
   await page.locator('#dlg-settings [data-dialog-close]').first().click();
+  const restoredPulse = await observeStageReveal(page, { previous: assemblyWorker });
+  assert(!page.workers().includes(assemblyWorker), 'Switching back to pulse left the assembly worker running');
+  assert(JSON.stringify(restoredPulse.geometry) === JSON.stringify(initialReveal.geometry), 'Switching back to pulse changed the locked 550W geometry');
+  report.stageReveal.settings = { selectedAssembly, persistedAssembly, restoredPulse };
 
   // 17. Stage 3D data-error recovery unlock + double-reload stability
   console.log('[UI 17/17] Verifying Stage 3D #stage-reload-3d error recovery & double-reload unlock...');

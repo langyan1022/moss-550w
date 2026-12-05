@@ -1672,6 +1672,14 @@
           <div class="moss-set-card">
             <span class="fui-label" data-i18n="set.stage_section">显示与 550W 三维舞台</span>
             <label class="moss-check"><input id="set-scene-3d" type="checkbox" checked><span data-i18n="set.scene_3d">启用 550W 三维 WebGL 机身</span></label>
+            <label class="moss-field">
+              <span class="fui-label" data-i18n="set.stage_reveal">550W 机身显形方式</span>
+              <select class="fui-dialog__input" id="set-stage-reveal" aria-describedby="set-stage-reveal-hint">
+                <option value="pulse" data-i18n="set.stage_reveal_pulse">镜头脉冲</option>
+                <option value="assembly" data-i18n="set.stage_reveal_assembly">分部位上电</option>
+              </select>
+            </label>
+            <p class="moss-card__meta" id="set-stage-reveal-hint" data-i18n="set.stage_reveal_hint">启用三维机身时，切换样式后关闭设置即可重播。</p>
             <label class="moss-check"><input id="set-gesture" type="checkbox"><span data-i18n="set.gesture_cam">开启手势切换机位（本机摄像头）</span></label>
             <output id="set-gesture-status" class="moss-card__meta" role="status" data-i18n="gesture.idle">开启后用本机摄像头识别手势。</output>
             <p class="moss-card__meta" data-i18n="gesture.legend">☝下机位 · ✌上机位 · 🤟滑轨 · 🖐姿态 · 🤏缩放 · ✊复位 (Alt+G)</p>

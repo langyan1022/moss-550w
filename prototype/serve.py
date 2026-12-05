@@ -478,6 +478,8 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         web.get("/conversation-assets/moss-view.js", model_view),
         web.get("/conversation-assets/stage/moss-view.js", model_view),
         web.get("/conversation-assets/stage/moss-render.js", stage_model_worker),
+        web.get("/conversation-assets/stage/assembly/moss-view.js", model_view),
+        web.get("/conversation-assets/stage/assembly/moss-render.js", stage_model_worker),
         web.static("/conversation-assets", ROOT / "static/conversation-assets"),
         web.static("/static", ROOT / "static"),
     ])
