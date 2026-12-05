@@ -108,7 +108,7 @@ try {
 locked = await import(lockedUrl.href);
 const lockedHandler = self.onmessage;
 self.onmessage = event => {
-  const { type, status } = event.data ?? {};
+  const { type, status, detail } = event.data ?? {};
   if ((type === 'init' || type === 'status') && revealState.phase !== 'solid') {
     try {
       reveal.setStatus(status);
@@ -117,6 +117,7 @@ self.onmessage = event => {
       showSolid('unavailable');
     }
   }
+  if (type === 'signal' && revealState.phase !== 'solid') reveal?.setFirstVoice?.(Boolean(detail?.firstVoice));
   lockedHandler.call(self, event);
 };
 for (const event of pending) self.onmessage(event);

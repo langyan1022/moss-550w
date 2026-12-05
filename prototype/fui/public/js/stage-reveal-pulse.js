@@ -6,21 +6,51 @@ const POSITION = 'varying vec3 vMossPulsePosition;';
 
 const PULSE_DECLARATIONS = `${POSITION}
 uniform vec3 mossPulseOrigin;
+uniform vec3 mossPulseRight;
+uniform vec3 mossPulseUp;
 uniform float mossPulseRadius;
 uniform float mossPulseWidth;
-uniform float mossPulseEnergy;`;
+uniform float mossPulseEnergy;
+uniform float mossPulseProgress;
+uniform float mossPulseCharge;`;
+
+const PULSE_DISTANCE = `
+  vec3 lensOffset = vMossPulsePosition - mossPulseOrigin;
+  float lensDistance = length(lensOffset);
+  vec3 lensDirection = lensOffset / max(lensDistance, 0.0001);
+  float pulseX = dot(lensDirection, mossPulseRight);
+  float pulseY = dot(lensDirection, mossPulseUp);
+  float shoulderDelay = 0.11 * pulseY;
+  float contourBend = -0.08 * pulseX * pulseY + 0.05 * pulseY * (3.0 * pulseX * pulseX - pulseY * pulseY);
+  float pulseDistance = lensDistance * (1.0 + shoulderDelay + contourBend) - mossPulseRadius;`;
 
 const PULSE_LIGHT = `
-  float pulseOffset = pulseDistance / mossPulseWidth;
-  float rim = exp2(-18.0 * pulseOffset * pulseOffset);
-  float echoOffset = pulseOffset + 0.65;
-  float echo = exp2(-44.0 * echoOffset * echoOffset);
-  float halo = exp2(-3.2 * abs(pulseOffset));
-  float intensity = (rim * 0.92 + echo * 0.39 + halo * 0.24) * mossPulseEnergy;
-  vec3 pulseInk = mix(vec3(0.015, 0.33, 0.73), vec3(0.31, 0.86, 1.0), rim);
-  float projection = (rim * 0.57 + echo * 0.15) * mossPulseEnergy;
-  outgoingLight = mix(outgoingLight, pulseInk * 1.35, projection);
-  outgoingLight += pulseInk * intensity;`;
+  float drift = sin(3.0 * pulseY + 2.7 * pulseX - 6.0 * mossPulseProgress);
+  float shimmer = sin(4.0 * pulseX - 1.2 * pulseY + 4.6 * mossPulseProgress + 0.7);
+  float crest = 0.54 + 0.28 * drift + 0.18 * shimmer;
+  float bandWidth = mossPulseWidth * (0.77 + 0.38 * crest);
+  float pulseOffset = pulseDistance / bandWidth;
+  float rim = exp2(-23.0 * pulseOffset * pulseOffset);
+  float wake = exp2(-1.8 * abs(pulseOffset + 0.52)) * (1.0 - smoothstep(-0.38, 0.36, pulseOffset));
+  float halo = exp2(-2.8 * abs(pulseOffset));
+  float lensGlow = lensDistance / mossPulseWidth;
+  float charge = exp2(-3.2 * lensGlow * lensGlow) * mossPulseCharge;
+  float intensity = (rim * (0.39 + 0.53 * crest) + wake * (0.17 + 0.25 * crest) + halo * 0.18) * mossPulseEnergy;
+  vec3 pulseInk = mix(vec3(0.018, 0.29, 0.78), vec3(0.24, 0.84, 1.0), rim * (0.32 + 0.65 * crest));
+  float projection = (rim * 0.51 + wake * 0.11) * (0.64 + 0.36 * crest) * mossPulseEnergy;
+  outgoingLight = mix(outgoingLight, pulseInk * 1.26, projection);
+  outgoingLight += pulseInk * intensity + vec3(0.04, 0.34, 0.86) * charge;`;
+
+const WIRE_OPACITY = '\n  diffuseColor.a = mix(diffuseColor.a, 0.88, (rim * 0.64 + wake * 0.14) * mossPulseEnergy + charge * 0.36);';
+const SURFACE_WAKE = `
+  float settled = smoothstep(0.06, 1.37, -pulseOffset);
+  vec3 freshSurface = outgoingLight * vec3(0.72, 0.86, 0.95) + vec3(0.012, 0.04, 0.09);
+  outgoingLight = mix(outgoingLight, freshSurface, (1.0 - settled) * mossPulseEnergy);`;
+
+function smooth(value) {
+  const t = Math.max(0, Math.min(1, value));
+  return t * t * (3 - 2 * t);
+}
 
 export function createLensPulse(lens, localOrigin, low, high) {
   const worldOrigin = localOrigin.clone();
@@ -32,9 +62,13 @@ export function createLensPulse(lens, localOrigin, low, high) {
   const width = Math.max(0.01, reach * 0.051);
   const uniforms = {
     mossPulseOrigin: { value: worldOrigin.clone() },
+    mossPulseRight: { value: worldOrigin.clone() },
+    mossPulseUp: { value: worldOrigin.clone() },
     mossPulseRadius: { value: 0 },
     mossPulseWidth: { value: width },
     mossPulseEnergy: { value: 0 },
+    mossPulseProgress: { value: 0 },
+    mossPulseCharge: { value: 0 },
   };
   const releaseHooks = [];
 
@@ -46,17 +80,17 @@ export function createLensPulse(lens, localOrigin, low, high) {
     const key = `${cacheKey.call(material)}|moss-lens-pulse-${wire ? 'wire' : 'surface'}`;
     material.onBeforeCompile = function (shader, renderer) {
       compile.call(this, shader, renderer);
-      if (!shader.vertexShader.includes(PROJECT) || !shader.fragmentShader.includes(CLIP) || !shader.fragmentShader.includes(OUTPUT)) {
+      if (![COMMON, PROJECT].every(chunk => shader.vertexShader.includes(chunk))
+        || ![COMMON, CLIP, OUTPUT].every(chunk => shader.fragmentShader.includes(chunk))) {
         throw new Error('550W lens pulse shader hooks unavailable');
       }
       Object.assign(shader.uniforms, uniforms);
       shader.vertexShader = shader.vertexShader.replace(COMMON, `${COMMON}\n${POSITION}`)
         .replace(PROJECT, `${PROJECT}\n  vMossPulsePosition = mvPosition.xyz;`);
       shader.fragmentShader = shader.fragmentShader.replace(COMMON, `${COMMON}\n${PULSE_DECLARATIONS}`)
-        .replace(CLIP, `${CLIP}
-  float pulseDistance = distance(vMossPulsePosition, mossPulseOrigin) - mossPulseRadius;
+        .replace(CLIP, `${CLIP}${PULSE_DISTANCE}
   if (pulseDistance ${wire ? '<' : '>='} 0.0) discard;`)
-        .replace(OUTPUT, `${PULSE_LIGHT}${wire ? '\n  diffuseColor.a = mix(diffuseColor.a, 0.94, rim * mossPulseEnergy);' : ''}\n${OUTPUT}`);
+        .replace(OUTPUT, `${PULSE_LIGHT}${wire ? WIRE_OPACITY : SURFACE_WAKE}\n${OUTPUT}`);
     };
     material.customProgramCacheKey = () => key;
     material.needsUpdate = true;
@@ -71,14 +105,20 @@ export function createLensPulse(lens, localOrigin, low, high) {
 
   return {
     apply,
-    update(camera, progress) {
+    update(camera, progress, charge) {
       camera.updateWorldMatrix(true, false);
       lens.localToWorld(worldOrigin.copy(lens.geometry.boundingSphere.center));
-      uniforms.mossPulseOrigin.value.copy(worldOrigin).applyMatrix4(camera.matrixWorldInverse);
-      const eased = progress * progress * (3 - 2 * progress);
-      const radius = -width * 0.55 + (reach + width * 2.45) * eased;
+      const view = camera.matrixWorldInverse;
+      uniforms.mossPulseOrigin.value.copy(worldOrigin).applyMatrix4(view);
+      uniforms.mossPulseRight.value.set(1, 0, 0).transformDirection(lens.matrixWorld).transformDirection(view);
+      uniforms.mossPulseUp.value.set(0, 1, 0).transformDirection(lens.matrixWorld).transformDirection(view);
+      const eased = progress ** 1.21;
+      // Leave room for the longest direction of the bent front.
+      const radius = -width * 0.37 + (reach * 1.19 + width * 1.9) * eased;
       uniforms.mossPulseRadius.value = radius;
-      uniforms.mossPulseEnergy.value = Math.min(1, 0.22 + progress * 11) * Math.min(1, (1 - progress) * 7);
+      uniforms.mossPulseProgress.value = progress;
+      uniforms.mossPulseEnergy.value = smooth(progress / 0.19) * (1 - smooth((progress - 0.63) / 0.37));
+      uniforms.mossPulseCharge.value = smooth(charge) * (1 - smooth(progress / 0.29)) * 0.56;
       return { origin: worldOrigin.toArray(), radius: Math.max(0, radius) };
     },
     dispose() {

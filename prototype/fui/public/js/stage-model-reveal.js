@@ -1,9 +1,11 @@
 import { createModelContourPositions } from './stage-reveal-lines.js';
 import { createLensPulse } from './stage-reveal-pulse.js';
 
-const HOLD_MS = 320;
-const SWEEP_MS = 1760;
+const HOLD_MS = 360;
+const SWEEP_MS = 1900;
 const MAX_FRAME_MS = 120;
+const FOLLOWUP_FRAME_MS = 47;
+const MAX_FOLLOWUP_PAINT_MS = 30;
 const LINE_BUDGET = 26000;
 const OPTICS_GROUPS = new Set(['front-outer-ring', 'front-inner-ring', 'fixed-optical-center']);
 const WIRE_COLOR = 0x56d9ec;
@@ -126,8 +128,8 @@ function createResources(model, camera) {
     if (!lineCount) { dispose(); return null; }
 
     for (const surface of model.materials) pulse.apply(surface);
-    function draw(next, scene, progress) {
-      const sample = pulse.update(camera, progress);
+    function draw(next, scene, progress, charge) {
+      const sample = pulse.update(camera, progress, charge);
       next(scene, camera);
       return sample;
     }
@@ -145,52 +147,78 @@ function isSoftwareRenderer(renderer) {
 }
 
 export function createStageModelReveal({ onState }) {
-  let status, resources, lastFrame;
-  let elapsed = 0, terminal = false;
+  let status, resources, lastFrame, followup;
+  let elapsed = 0, terminal = false, firstVoice = false;
+  const canPlay = () => status?.visible && !status.opening;
+  function cancelFollowup() {
+    clearTimeout(followup);
+    followup = undefined;
+  }
   function finish(reason, detail) {
     if (terminal) return;
     terminal = true;
+    cancelFollowup();
     resources?.dispose();
     resources = null;
     onState({ phase: 'solid', progress: 1, lineSegments: 0, reason, detail });
   }
 
+  function render(next, renderer, scene, camera, nativeFrame = true) {
+    cancelFollowup();
+    if (terminal) return next(scene, camera);
+    try {
+      if (!resources) {
+        if (isSoftwareRenderer(renderer)) finish('software');
+        else {
+          const rail = scene.getObjectByName('550W translation axis');
+          const model = rail && inspectModel(rail, camera);
+          resources = model && createResources(model, camera);
+          if (!resources) finish('unavailable');
+        }
+      }
+      if (resources) {
+        const now = performance.now();
+        const playing = canPlay();
+        if (playing && lastFrame !== undefined) elapsed += Math.min(now - lastFrame, MAX_FRAME_MS);
+        const progress = Math.max(0, (elapsed - HOLD_MS) / SWEEP_MS);
+        if (progress < 1) {
+          const pulse = resources.draw(next, scene, progress, elapsed / HOLD_MS);
+          const paintedAt = performance.now();
+          // Exclude the cold shader compile from the first visible interval.
+          lastFrame = playing ? (lastFrame === undefined ? paintedAt : now) : undefined;
+          onState({ phase: progress ? 'sweep' : 'wireframe', progress, lineSegments: resources.lineCount, pulse });
+          const cost = paintedAt - now;
+          // Fill one gap in the native idle cadence. A regular frame cancels this draw.
+          if (nativeFrame && playing && !firstVoice && cost < MAX_FOLLOWUP_PAINT_MS) {
+            followup = setTimeout(() => {
+              if (terminal || firstVoice || !canPlay()) return;
+              if (renderer.getContext().isContextLost()) lastFrame = undefined;
+              else render(next, renderer, scene, camera, false);
+            }, FOLLOWUP_FRAME_MS);
+          }
+          return;
+        }
+        finish('completed');
+      }
+    } catch (error) {
+      finish('unavailable', error?.message);
+    }
+    return next(scene, camera);
+  }
+
   return {
+    render,
     setStatus(current) {
       status = current;
-      if (!status.visible || status.opening) lastFrame = undefined;
+      if (!canPlay()) {
+        cancelFollowup();
+        lastFrame = undefined;
+      }
       if (status.reduced) finish('reduced');
     },
-    render(next, renderer, scene, camera) {
-      if (terminal) return next(scene, camera);
-      try {
-        if (!resources) {
-          if (isSoftwareRenderer(renderer)) {
-            finish('software');
-          } else {
-            const rail = scene.getObjectByName('550W translation axis');
-            const model = rail && inspectModel(rail, camera);
-            resources = model && createResources(model, camera);
-            if (!resources) finish('unavailable');
-          }
-        }
-        if (resources) {
-          const playing = status?.visible && !status.opening;
-          if (playing && lastFrame !== undefined) elapsed += Math.min(performance.now() - lastFrame, MAX_FRAME_MS);
-          const progress = Math.max(0, (elapsed - HOLD_MS) / SWEEP_MS);
-          if (progress < 1) {
-            const pulse = resources.draw(next, scene, progress);
-            // Start timing after the first pulse shaders are ready.
-            lastFrame = playing ? performance.now() : undefined;
-            onState({ phase: progress ? 'sweep' : 'wireframe', progress, lineSegments: resources.lineCount, pulse });
-            return;
-          }
-          finish('completed');
-        }
-      } catch (error) {
-        finish('unavailable', error?.message);
-      }
-      return next(scene, camera);
+    setFirstVoice(active) {
+      firstVoice = active;
+      if (active) cancelFollowup();
     },
   };
 }
