@@ -345,6 +345,28 @@
     pointer-events: auto;
   }
 }
+@media (prefers-reduced-motion: no-preference) {
+  .moss-stage__canvas-wrap[data-model-reveal] .moss-think-matrix__canvas {
+    transition: left var(--fui-dur-slow) var(--fui-ease), top var(--fui-dur-slow) var(--fui-ease), opacity var(--fui-dur-slow) var(--fui-ease);
+  }
+  .moss-stage__canvas-wrap:is([data-model-reveal="wireframe"], [data-model-reveal="sweep"]) .moss-think-matrix__canvas {
+    opacity: 0.15;
+    pointer-events: none;
+  }
+  .moss-stage__canvas-wrap[data-model-reveal="solid"] .moss-think-matrix__canvas {
+    transition-delay: 0s, 0s, var(--fui-dur-press);
+  }
+}
+@media (min-width: 1101px) and (prefers-reduced-motion: no-preference) {
+  .moss-stage__canvas-wrap:is([data-model-reveal="waiting"], [data-model-reveal="wireframe"], [data-model-reveal="sweep"]) .moss-think-matrix__canvas {
+    left: 23%; /* Center the existing 54% width until the model is solid. */
+  }
+}
+@media (max-width: 1100px) and (prefers-reduced-motion: no-preference) {
+  .moss-stage__canvas-wrap:is([data-model-reveal="waiting"], [data-model-reveal="wireframe"], [data-model-reveal="sweep"]) .moss-think-matrix__canvas {
+    top: 28%; /* Center the existing 44% height. */
+  }
+}
 .moss-think-matrix__canvas:active { cursor: grabbing; }
 .moss-think-matrix__meta {
   position: absolute;

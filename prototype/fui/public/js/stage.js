@@ -33,6 +33,7 @@ const EMOTION_RESONANCE = {
   wonder: { color: '#5ce6ff', orbitState: undefined, cadence: 1.08 }, gravity: { color: '#ff4d3d', orbitState: 'crit', cadence: 1.24 },
   core: { color: '#4ad8f5', orbitState: undefined, cadence: 0.96 },
 };
+const MODEL_REVEAL_PHASES = ['waiting', 'wireframe', 'sweep', 'solid'];
 
 export function createStageController({ onPose, onStatusChange } = {}) {
   const qs = new URLSearchParams(location.search);
@@ -172,9 +173,17 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   }
 
   /* ── 3D 550W Scene Loader ── */
+  function advanceModelReveal(phase) {
+    const current = stageRootEl?.dataset.modelReveal;
+    if (current && MODEL_REVEAL_PHASES.indexOf(phase) > MODEL_REVEAL_PHASES.indexOf(current)) {
+      stageRootEl.dataset.modelReveal = phase;
+    }
+  }
+
   function showStandbyNotice(show) {
     if (standbyNotice) standbyNotice.hidden = !show;
     if (canvas) canvas.hidden = Boolean(show);
+    if (show && stageRootEl) delete stageRootEl.dataset.modelReveal;
     if (tagSceneEl) {
       if (show) tagSceneEl.dataset.state = 'warn';
       else tagSceneEl.dataset.state = 'data';
@@ -193,6 +202,10 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   function onCanvasOptics(ev) {
     const o = ev.detail;
     if (!o) return;
+    if (o.modelReveal) {
+      advanceModelReveal(o.modelReveal.phase);
+      if (o.modelReveal.phaseOnly) return;
+    }
     const yaw = Math.round((((o.yaw + 180) % 360) + 360) % 360 - 180);
     const pitch = Math.round(o.pitch);
     const yawStr = `${yaw > 0 ? '+' : ''}${yaw}°`;
@@ -221,6 +234,8 @@ export function createStageController({ onPose, onStatusChange } = {}) {
         sceneLoaded = true;
         if (loadBox) loadBox.hidden = true;
         showStandbyNotice(false);
+        // The original viewer can run without the optional reveal worker.
+        if (stageRootEl?.dataset.modelReveal === 'waiting') advanceModelReveal('solid');
         applyCameraPreset();
         digitalTwin.update(currentLiveOps?.hardware_frame);
       }
@@ -252,6 +267,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     if (sceneLoaded) return;
     sceneLoaded = true;
     const myEpoch = ++loadEpoch;
+    if (stageRootEl) stageRootEl.dataset.modelReveal = 'waiting';
     if (loadBox) loadBox.hidden = false;
     clearLoadWatch();
     loadWatchTimer = setTimeout(() => {
@@ -282,6 +298,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
           mountNow();
         } else if (myEpoch === loadEpoch) {
           clearLoadWatch();
+          if (stageRootEl) delete stageRootEl.dataset.modelReveal;
           canvasTransferred = true;
         }
       })
@@ -646,6 +663,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
       loadEpoch += 1; unmountScene?.(); unmountScene = null; clearLoadWatch();
       audioViz.destroy();
       bindStageCanvas(null);
+      if (stageRootEl) delete stageRootEl.dataset.modelReveal;
     },
     getStatus() {
       const idx = Math.max(0, CAMERAS.findIndex((c) => c.id === activeCamera));

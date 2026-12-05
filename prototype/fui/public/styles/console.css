@@ -991,6 +991,14 @@ body[data-frozen="true"] .moss-strip__live .fui-live__dot {
     transform: translateX(182px);
   }
 }
+@media (min-width: 1101px) and (prefers-reduced-motion: no-preference) {
+  .moss-stage__canvas-wrap[data-think-active="true"]:not([data-hud-dock]):is([data-model-reveal="waiting"], [data-model-reveal="wireframe"], [data-model-reveal="sweep"]) .moss-stage__canvas {
+    transform: none;
+  }
+  .moss-stage__canvas-wrap[data-think-active="true"][data-model-reveal="solid"]:not([data-hud-dock]) .moss-stage__canvas {
+    transition-duration: var(--fui-dur-slow);
+  }
+}
 
 /* Camera Preset Optical Lock-On & Horizontal Scanner Sweep Animations */
 .moss-stage__sweep {

@@ -1,7 +1,8 @@
 import { createModelContourPositions } from './stage-reveal-lines.js';
+import { createLensPulse } from './stage-reveal-pulse.js';
 
 const HOLD_MS = 320;
-const SWEEP_MS = 1420;
+const SWEEP_MS = 1760;
 const MAX_FRAME_MS = 120;
 const LINE_BUDGET = 26000;
 const OPTICS_GROUPS = new Set(['front-outer-ring', 'front-inner-ring', 'fixed-optical-center']);
@@ -15,40 +16,35 @@ function contourSurface(mesh, rail) {
   return null;
 }
 
-function meshBounds(mesh, matrix, axis, low, high) {
+function meshBounds(mesh, matrix, low, high) {
   const geometry = mesh.geometry;
   if (!geometry.boundingBox) geometry.computeBoundingBox();
   const { min, max } = geometry.boundingBox;
   const corner = low.clone();
   const partLow = low.clone().set(Infinity, Infinity, Infinity);
   const partHigh = high.clone().set(-Infinity, -Infinity, -Infinity);
-  let from = Infinity, to = -Infinity;
   for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
     corner.set(x, y, z).applyMatrix4(matrix);
     partLow.min(corner);
     partHigh.max(corner);
-    const distance = corner.dot(axis);
-    from = Math.min(from, distance);
-    to = Math.max(to, distance);
   }
-  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
+  if (!Number.isFinite(partLow.lengthSq()) || !Number.isFinite(partHigh.lengthSq())) return null;
   low.min(partLow);
   high.max(partHigh);
   const span = partHigh.sub(partLow);
   const weight = Math.sqrt(span.x * span.y + span.x * span.z + span.y * span.z);
-  return { mesh, matrix, from, to, weight, depthFrom: partLow.z, depthSpan: span.z };
+  return { mesh, matrix, weight, depthFrom: partLow.z, depthSpan: span.z };
 }
 
 function inspectModel(rail, camera) {
   rail.updateWorldMatrix(true, true);
   const origin = rail.matrixWorld.clone().invert();
   const Vector = rail.position.constructor;
-  const axis = new Vector(1, 0.16, 0.13).normalize();
   const low = new Vector(Infinity, Infinity, Infinity);
   const high = new Vector(-Infinity, -Infinity, -Infinity);
   const parts = [];
   const materials = new Set();
-  let planeSource, geometrySource;
+  let planeSource, geometrySource, lens;
   rail.traverseVisible((mesh) => {
     if (!mesh.isMesh || !mesh.layers.test(camera.layers) || !mesh.geometry.getAttribute('position')?.count) return;
     const surfaces = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
@@ -56,40 +52,36 @@ function inspectModel(rail, camera) {
     if (mesh.geometry.type === 'PlaneGeometry' && mesh.material.isMeshBasicMaterial) planeSource = mesh;
     if (mesh.geometry.type === 'BufferGeometry') geometrySource = mesh.geometry;
     const surface = contourSurface(mesh, rail);
-    if (!surface) return;
+    if (surface === 'optic' && mesh.userData?.coatedWindow) lens = mesh;
     const matrix = origin.clone().multiply(mesh.matrixWorld);
-    const part = meshBounds(mesh, matrix, axis, low, high);
-    if (part) parts.push({ ...part, surface });
+    const part = meshBounds(mesh, matrix, low, high);
+    if (part && surface) parts.push({ ...part, surface });
   });
-  if (!parts.length || !planeSource || !geometrySource) return null;
-  return {
-    axis, low, high, parts, materials, planeSource, geometrySource,
-    start: Math.min(...parts.map(part => part.from)),
-    end: Math.max(...parts.map(part => part.to)),
-  };
+  if (!parts.length || !planeSource || !geometrySource || !lens) {
+    throw new Error('550W lens or model geometry unavailable');
+  }
+  if (!lens.geometry.boundingSphere) lens.geometry.computeBoundingSphere();
+  const lensCenter = lens.geometry.boundingSphere.center.clone().applyMatrix4(lens.matrixWorld).applyMatrix4(origin);
+  return { low, high, parts, materials, planeSource, geometrySource, lens, lensCenter };
 }
 
-function createResources(rail, model, camera) {
-  const { low, high, axis, geometrySource, planeSource, parts } = model;
+function createResources(model, camera) {
+  const { low, high, lens, lensCenter, geometrySource, planeSource, parts } = model;
   const Geometry = geometrySource.constructor;
   const Attribute = planeSource.geometry.getAttribute('position').constructor;
   const Material = planeSource.material.constructor;
-  const Object3D = Object.getPrototypeOf(rail.constructor);
-  const Mesh = planeSource.constructor;
+  const Object3D = Object.getPrototypeOf(planeSource.constructor);
   const span = high.clone().sub(low);
-  const center = low.clone().lerp(high, 0.5);
-  const width = span.z * 1.13 + span.x * 0.11;
-  const height = span.y * 1.06;
   const totalWeight = parts.reduce((sum, part) => sum + part.weight, 0);
-  if (!(width > 0 && height > 0 && totalWeight > 0)) return null;
+  if (!(span.x > 0 && span.y > 0 && totalWeight > 0)) return null;
 
+  const pulse = createLensPulse(lens, lensCenter, low, high);
   const meshes = [];
   const materials = [];
-  const clip = { normal: axis.clone(), constant: 0 };
-  const solidClip = { normal: axis.clone(), constant: 0 };
-  const material = (options) => {
-    const value = new Material({ color: WIRE_COLOR, fog: false, toneMapped: false, transparent: true, depthWrite: false, ...options });
+  const material = (opacity) => {
+    const value = new Material({ color: WIRE_COLOR, fog: false, toneMapped: false, transparent: true, depthWrite: false, opacity });
     materials.push(value);
+    pulse.apply(value, true);
     return value;
   };
   function lineSegments(positions, surface) {
@@ -101,6 +93,7 @@ function createResources(rail, model, camera) {
     return lines;
   }
   function dispose() {
+    pulse.dispose();
     for (const object of meshes) {
       object.removeFromParent();
       object.geometry.dispose();
@@ -109,11 +102,11 @@ function createResources(rail, model, camera) {
   }
 
   try {
-    const wire = material({ opacity: 0.40, clippingPlanes: [clip] });
-    const opticWire = material({ opacity: 0.72, clippingPlanes: [clip] });
+    const wire = material(0.32);
+    const opticWire = material(0.62);
     const grids = [
-      { axis: 0, start: low.x + span.x / 58, step: span.x / 29, count: 29 },
-      { axis: 1, start: low.y + span.y / 66, step: span.y / 33, count: 33 },
+      { axis: 0, start: low.x + span.x / 50, step: span.x / 25, count: 25 },
+      { axis: 1, start: low.y + span.y / 58, step: span.y / 29, count: 29 },
     ];
     let lineCount = 0;
     const baseline = Math.min(28, Math.floor(LINE_BUDGET / parts.length));
@@ -132,44 +125,11 @@ function createResources(rail, model, camera) {
     }
     if (!lineCount) { dispose(); return null; }
 
-    const sheet = new Mesh(new planeSource.geometry.constructor(width, height), material({ opacity: 0.045, side: 2 }));
-    meshes.push(sheet);
-    sheet.layers.mask = camera.layers.mask;
-    sheet.quaternion.setFromUnitVectors(axis.clone().set(0, 0, 1), axis);
-    const left = -width / 2, bottom = -height / 2;
-    const corners = [[left, bottom, 0], [-left, bottom, 0], [-left, -bottom, 0], [left, -bottom, 0]];
-    const border = lineSegments(new Float32Array(corners.flatMap((position, index) => [...position, ...corners[(index + 1) % 4]])),
-      material({ opacity: 0.37 }));
-    sheet.renderOrder = 11;
-    border.renderOrder = 12;
-    border.layers.mask = camera.layers.mask;
-    sheet.add(border);
-    rail.add(sheet);
-
-    const worldPoint = center.clone();
-    const originalPlanes = [...model.materials].map(surface => [surface, surface.clippingPlanes, [...(surface.clippingPlanes || []), solidClip]]);
-    const margin = (model.end - model.start) * 0.023;
-    const start = model.start - margin, end = model.end + margin;
-    function draw(next, renderer, scene, progress) {
-      const t = progress * progress * (3 - 2 * progress);
-      const position = start + (end - start) * t;
-      sheet.visible = progress > 0;
-      sheet.position.copy(center).addScaledVector(axis, position - center.dot(axis));
-      rail.updateWorldMatrix(true, false);
-      worldPoint.copy(sheet.position).applyMatrix4(rail.matrixWorld);
-      clip.normal.copy(axis).transformDirection(rail.matrixWorld);
-      clip.constant = -clip.normal.dot(worldPoint);
-      solidClip.normal.copy(clip.normal).negate();
-      solidClip.constant = -clip.constant;
-      const clipping = renderer.localClippingEnabled;
-      renderer.localClippingEnabled = true;
-      try {
-        for (const [surface, , planes] of originalPlanes) surface.clippingPlanes = planes;
-        next(scene, camera);
-      } finally {
-        for (const [surface, original] of originalPlanes) surface.clippingPlanes = original;
-        renderer.localClippingEnabled = clipping;
-      }
+    for (const surface of model.materials) pulse.apply(surface);
+    function draw(next, scene, progress) {
+      const sample = pulse.update(camera, progress);
+      next(scene, camera);
+      return sample;
     }
     return { draw, dispose, lineCount };
   } catch (error) {
@@ -187,12 +147,12 @@ function isSoftwareRenderer(renderer) {
 export function createStageModelReveal({ onState }) {
   let status, resources, lastFrame;
   let elapsed = 0, terminal = false;
-  function finish(reason) {
+  function finish(reason, detail) {
     if (terminal) return;
     terminal = true;
     resources?.dispose();
     resources = null;
-    onState({ phase: 'solid', progress: 1, lineSegments: 0, reason });
+    onState({ phase: 'solid', progress: 1, lineSegments: 0, reason, detail });
   }
 
   return {
@@ -210,7 +170,7 @@ export function createStageModelReveal({ onState }) {
           } else {
             const rail = scene.getObjectByName('550W translation axis');
             const model = rail && inspectModel(rail, camera);
-            resources = model && createResources(rail, model, camera);
+            resources = model && createResources(model, camera);
             if (!resources) finish('unavailable');
           }
         }
@@ -219,16 +179,16 @@ export function createStageModelReveal({ onState }) {
           if (playing && lastFrame !== undefined) elapsed += Math.min(performance.now() - lastFrame, MAX_FRAME_MS);
           const progress = Math.max(0, (elapsed - HOLD_MS) / SWEEP_MS);
           if (progress < 1) {
-            resources.draw(next, renderer, scene, progress);
-            // The first clipped frame can compile shaders. That time is invisible to the user.
+            const pulse = resources.draw(next, scene, progress);
+            // Start timing after the first pulse shaders are ready.
             lastFrame = playing ? performance.now() : undefined;
-            onState({ phase: progress ? 'sweep' : 'wireframe', progress, lineSegments: resources.lineCount });
+            onState({ phase: progress ? 'sweep' : 'wireframe', progress, lineSegments: resources.lineCount, pulse });
             return;
           }
           finish('completed');
         }
-      } catch {
-        finish('unavailable');
+      } catch (error) {
+        finish('unavailable', error?.message);
       }
       return next(scene, camera);
     },

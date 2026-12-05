@@ -31,8 +31,30 @@ function findStageWorker(page, previous) {
   return page.workers().find((worker) => worker !== previous && new URL(worker.url()).pathname === stageWorkerPath);
 }
 
+async function observeStageParticle(page, { phase, centered, dimmed = false }, timeout = 6000) {
+  const sample = await page.waitForFunction(({ phase, centered, dimmed }) => {
+    const stage = document.querySelector('#stage-canvas-wrap');
+    const particles = stage?.querySelector('#stage-think-canvas');
+    if (stage?.dataset.modelReveal !== phase || !particles) return false;
+    const view = stage.getBoundingClientRect();
+    const canvas = particles.getBoundingClientRect();
+    if (view.width <= 0 || canvas.width <= 0) return false;
+    const centerX = (canvas.left + canvas.width / 2 - view.left) / view.width;
+    const opacity = Number(getComputedStyle(particles).opacity);
+    const positionMatches = centered ? Math.abs(centerX - 0.5) < 0.05 : centerX < 0.4;
+    const opacityMatches = dimmed ? opacity < 0.5 : opacity > 0.8;
+    return positionMatches && opacityMatches && { phase, centerX, opacity };
+  }, { phase, centered, dimmed }, { timeout });
+  try {
+    return await sample.jsonValue();
+  } finally {
+    await sample.dispose();
+  }
+}
+
 async function observeStageReveal(page, { reduced = false, previous } = {}) {
   const phases = new Map();
+  let pulseSample, sweepParticle;
   const deadline = Date.now() + 45000;
   while (Date.now() < deadline) {
     const worker = findStageWorker(page, previous);
@@ -40,20 +62,31 @@ async function observeStageReveal(page, { reduced = false, previous } = {}) {
       const { inspectScene } = await import(self.location.href);
       const view = inspectScene?.();
       if (!view) return null;
-      const { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software } = view;
-      return { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software };
+      const { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software, gaze } = view;
+      return { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software, gaze };
     });
     if (snapshot?.reveal) {
       const { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software } = snapshot;
       const interior = reveal.phase === 'sweep' && reveal.progress > 0 && reveal.progress < 1;
       if (!phases.has(reveal.phase) && (reveal.phase !== 'sweep' || interior)) phases.set(reveal.phase, reveal);
+      if (interior) {
+        const { origin, radius } = reveal.pulse ?? {};
+        const eye = snapshot.gaze?.eye;
+        assert(Array.isArray(origin) && origin.length === 3 && Array.isArray(eye) && eye.length === 3
+          && Math.hypot(...origin.map((value, index) => value - eye[index])) < 0.0001,
+        `Stage pulse is not centered on the live 550W lens: ${JSON.stringify({ origin, eye })}`);
+        assert(Number.isFinite(radius) && radius >= (pulseSample?.lastRadius ?? 0),
+          `Stage pulse did not move outward: ${JSON.stringify({ radius, pulseSample })}`);
+        pulseSample = { origin, firstRadius: pulseSample?.firstRadius ?? radius, lastRadius: radius };
+        sweepParticle ??= await observeStageParticle(page, { phase: 'sweep', centered: true, dimmed: true }, 2000);
+      }
       if (ready && reveal.phase === 'solid') {
         const phaseOrder = revealHistory.map(({ phase }) => phase).filter((phase) => phase !== 'waiting');
         const geometry = { meshCount, triangles, sourceSha256: modelRelease.sourceSha256, glbSha256: modelRelease.glbSha256 };
         assert(meshCount > 0 && triangles > 0, 'Stage reveal did not render the 550W geometry');
         assert(geometry.sourceSha256 === release.sourceSha256 && geometry.glbSha256 === release.assets['moss-exterior.glb'], 'Stage reveal changed the locked geometry');
         assert(await page.locator('canvas#moss-model').count() === 1, 'Stage reveal must use the existing 550W canvas');
-        assert(reveal.progress === 1, `Stage did not finish solid: ${JSON.stringify(reveal)}`);
+        assert(reveal.progress === 1 && !reveal.pulse, `Stage did not finish solid: ${JSON.stringify(reveal)}`);
         if (reduced || software) {
           assert(phaseOrder.join(',') === 'solid' && (reveal.reason === 'reduced' || (software && reveal.reason === 'software')),
             `Stage animated with reduced motion or software rendering: ${JSON.stringify({ phaseOrder, reveal })}`);
@@ -64,8 +97,10 @@ async function observeStageReveal(page, { reduced = false, previous } = {}) {
             `Stage reveal phases incorrect: ${JSON.stringify({ phaseOrder, reveal })}`);
           assert(wireframe?.progress === 0 && wireframe.lineSegments > 0 && sweep?.lineSegments > 0 && sweep.progress > 0 && sweep.progress < 1,
             `Stage did not render actual lines and an intermediate sweep: ${JSON.stringify({ wireframe, sweep })}`);
+          assert(pulseSample?.lastRadius > 0, 'Stage did not render an expanding lens pulse');
         }
-        return { phaseOrder, geometry, reason: reveal.reason };
+        const solidParticle = await observeStageParticle(page, { phase: 'solid', centered: false });
+        return { phaseOrder, geometry, reason: reveal.reason, pulse: pulseSample, particles: { sweep: sweepParticle, solid: solidParticle } };
       }
     }
     await page.waitForTimeout(40);
@@ -138,10 +173,14 @@ try {
   // 2. Verify reduced-motion and normal startup in one tab, then use the live console.
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(`${BASE}/?skipOpening=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  const reducedParticle = await observeStageParticle(page, { phase: 'waiting', centered: false });
   const reducedReveal = await observeStageReveal(page, { reduced: true });
+  reducedReveal.particles.waiting = reducedParticle;
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto(`${BASE}/?skipOpening=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  const loadingParticle = await observeStageParticle(page, { phase: 'waiting', centered: true });
   const initialReveal = await observeStageReveal(page);
+  initialReveal.particles.waiting = loadingParticle;
   assert(JSON.stringify(reducedReveal.geometry) === JSON.stringify(initialReveal.geometry), 'Reduced motion changed the 550W geometry');
   report.stageReveal = { initial: initialReveal, reduced: reducedReveal };
   const skipBtn = page.locator('#skip-opening, #opening-skip').first();
@@ -1094,7 +1133,9 @@ try {
     btn?.click();
     btn?.click();
   });
+  const reloadingParticle = await observeStageParticle(page, { phase: 'waiting', centered: true });
   const reloadedReveal = await observeStageReveal(page, { previous: previousStageWorker });
+  reloadedReveal.particles.waiting = reloadingParticle;
   assert(JSON.stringify(reloadedReveal.geometry) === JSON.stringify(initialReveal.geometry), 'Reloaded reveal changed the 550W geometry');
   report.stageReveal.reloaded = reloadedReveal;
   await page.waitForFunction(() => {

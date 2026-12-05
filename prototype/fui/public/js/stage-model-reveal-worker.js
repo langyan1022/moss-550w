@@ -14,11 +14,43 @@ let revealState = { phase: 'waiting', progress: 0, lineSegments: 0 };
 const revealHistory = [];
 let restoreRenderer = () => {};
 let stopObserving = () => {};
+let lastOptics, sentPhase;
+const originalPostMessage = self.postMessage;
+const postToView = originalPostMessage.bind(self);
+
+function postOptics(message, transferArgs = [], phaseOnly = false) {
+  const phase = revealState.phase;
+  const next = phase === sentPhase ? message : {
+    ...message,
+    optics: { ...message.optics, modelReveal: { phase, phaseOnly } },
+  };
+  postToView(next, ...transferArgs);
+  sentPhase = phase;
+  if (phase === 'solid') {
+    self.postMessage = originalPostMessage;
+    lastOptics = null;
+  }
+}
+
+// The locked viewer forwards its optics detail to this worker's own canvas.
+self.postMessage = (message, ...transferArgs) => {
+  if (message?.type === 'optics') {
+    lastOptics = { type: 'optics', optics: message.optics, grip: message.grip };
+    return postOptics(message, transferArgs);
+  }
+  if (message?.type === 'ready' && !captured && revealState.phase === 'waiting') showSolid('unavailable');
+  return postToView(message, ...transferArgs);
+};
 
 function onState(state) {
   if (revealHistory.at(-1)?.phase !== state.phase) {
     const { phase, progress, lineSegments } = state;
     revealHistory.push({ phase, progress, lineSegments, ms: performance.now() });
+    // Prefer fresh telemetry from the same draw. If the camera stood still,
+    // forward just the phase with the last measured optics.
+    if (lastOptics) queueMicrotask(() => {
+      if (revealState.phase !== sentPhase) postOptics(lastOptics, [], true);
+    });
   }
   revealState = { ...state };
   if (state.phase === 'solid') {
