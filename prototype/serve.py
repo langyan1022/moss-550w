@@ -442,6 +442,12 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         return web.FileResponse(ROOT / "static/conversation-assets/moss-view.js",
                                 headers={"Cache-Control": "no-cache"})
 
+    async def stage_model_worker(request):
+        if fui_public is None:
+            raise web.HTTPNotFound()
+        return web.FileResponse(fui_public / "js/stage-model-reveal-worker.js",
+                                headers={"Cache-Control": "no-cache"})
+
     async def watch_knowledge_folders(_app):
         moss.sag_folder_watcher.start()
         try:
@@ -470,6 +476,8 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         web.get("/media/{media_id}", moss.media.stream),
         web.get("/conversation", index),
         web.get("/conversation-assets/moss-view.js", model_view),
+        web.get("/conversation-assets/stage/moss-view.js", model_view),
+        web.get("/conversation-assets/stage/moss-render.js", stage_model_worker),
         web.static("/conversation-assets", ROOT / "static/conversation-assets"),
         web.static("/static", ROOT / "static"),
     ])

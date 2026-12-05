@@ -32,6 +32,10 @@ const UPSTREAM = new URL(getArg('--upstream', process.env.MOSS_UPSTREAM || 'http
 const MOSS_ASSETS_DIR = path.resolve(getArg('--moss-assets', process.env.MOSS_ASSETS_DIR || DEFAULT_MOSS_ASSETS));
 const MOSS_STATIC_DIR = path.resolve(getArg('--moss-static', process.env.MOSS_STATIC_DIR || DEFAULT_MOSS_STATIC));
 const OFFLINE_MODE = args.includes('--offline') || process.env.MOSS_FUI_OFFLINE === '1';
+const STAGE_MODEL_ALIASES = new Map([
+  ['stage/moss-view.js', path.join(MOSS_ASSETS_DIR, 'moss-view.js')],
+  ['stage/moss-render.js', path.join(PUBLIC_DIR, 'js', 'stage-model-reveal-worker.js')],
+]);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -412,6 +416,8 @@ const server = http.createServer((req, res) => {
   // Read-only passthrough for 550W 3D model, opening video, and fonts from F:\moss
   if (pathname.startsWith('/conversation-assets/')) {
     const sub = pathname.slice('/conversation-assets/'.length);
+    const alias = STAGE_MODEL_ALIASES.get(sub);
+    if (alias && fs.existsSync(alias)) return serveFile(req, res, alias);
     const localAsset = safeResolve(MOSS_ASSETS_DIR, sub);
     if (localAsset && fs.existsSync(localAsset)) {
       const immutable = /\.(glb|woff2|ttf|mp4|webp|wasm|task)$/i.test(localAsset) || (/\.js$/i.test(localAsset) && path.basename(localAsset) !== 'moss-view.js');

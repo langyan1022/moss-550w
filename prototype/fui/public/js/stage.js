@@ -274,7 +274,8 @@ export function createStageController({ onPose, onStatusChange } = {}) {
       mountNow();
       return;
     }
-    import('/conversation-assets/moss-view.js?entry=fui-console&lifecycle=1')
+    import('/conversation-assets/stage/moss-view.js?entry=fui-console&lifecycle=1')
+      .catch(() => import('/conversation-assets/moss-view.js?entry=fui-console&lifecycle=1'))
       .then((mod) => {
         if (typeof mod?.mountMossView === 'function') {
           mountMossViewFn = mod.mountMossView;

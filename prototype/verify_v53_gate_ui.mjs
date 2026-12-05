@@ -24,6 +24,55 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
 }
 
+const stageWorkerPath = '/conversation-assets/stage/moss-render.js';
+const release = JSON.parse(fs.readFileSync(new URL('./model-release.json', import.meta.url), 'utf8'));
+
+function findStageWorker(page, previous) {
+  return page.workers().find((worker) => worker !== previous && new URL(worker.url()).pathname === stageWorkerPath);
+}
+
+async function observeStageReveal(page, { reduced = false, previous } = {}) {
+  const phases = new Map();
+  const deadline = Date.now() + 45000;
+  while (Date.now() < deadline) {
+    const worker = findStageWorker(page, previous);
+    const snapshot = await worker?.evaluate(async () => {
+      const { inspectScene } = await import(self.location.href);
+      const view = inspectScene?.();
+      if (!view) return null;
+      const { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software } = view;
+      return { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software };
+    });
+    if (snapshot?.reveal) {
+      const { reveal, revealHistory, meshCount, triangles, modelRelease, ready, software } = snapshot;
+      const interior = reveal.phase === 'sweep' && reveal.progress > 0 && reveal.progress < 1;
+      if (!phases.has(reveal.phase) && (reveal.phase !== 'sweep' || interior)) phases.set(reveal.phase, reveal);
+      if (ready && reveal.phase === 'solid') {
+        const phaseOrder = revealHistory.map(({ phase }) => phase).filter((phase) => phase !== 'waiting');
+        const geometry = { meshCount, triangles, sourceSha256: modelRelease.sourceSha256, glbSha256: modelRelease.glbSha256 };
+        assert(meshCount > 0 && triangles > 0, 'Stage reveal did not render the 550W geometry');
+        assert(geometry.sourceSha256 === release.sourceSha256 && geometry.glbSha256 === release.assets['moss-exterior.glb'], 'Stage reveal changed the locked geometry');
+        assert(await page.locator('canvas#moss-model').count() === 1, 'Stage reveal must use the existing 550W canvas');
+        assert(reveal.progress === 1, `Stage did not finish solid: ${JSON.stringify(reveal)}`);
+        if (reduced || software) {
+          assert(phaseOrder.join(',') === 'solid' && (reveal.reason === 'reduced' || (software && reveal.reason === 'software')),
+            `Stage animated with reduced motion or software rendering: ${JSON.stringify({ phaseOrder, reveal })}`);
+        } else {
+          const wireframe = revealHistory.find(({ phase }) => phase === 'wireframe');
+          const sweep = phases.get('sweep') ?? revealHistory.find(({ phase }) => phase === 'sweep');
+          assert(phaseOrder.join(',') === 'wireframe,sweep,solid' && reveal.reason === 'completed',
+            `Stage reveal phases incorrect: ${JSON.stringify({ phaseOrder, reveal })}`);
+          assert(wireframe?.progress === 0 && wireframe.lineSegments > 0 && sweep?.lineSegments > 0 && sweep.progress > 0 && sweep.progress < 1,
+            `Stage did not render actual lines and an intermediate sweep: ${JSON.stringify({ wireframe, sweep })}`);
+        }
+        return { phaseOrder, geometry, reason: reveal.reason };
+      }
+    }
+    await page.waitForTimeout(40);
+  }
+  throw new Error(`Stage renderer did not reach solid: ${JSON.stringify([...phases.values()])}`);
+}
+
 const pageErrors = [];
 const consoleErrors = [];
 const report = {
@@ -76,6 +125,8 @@ try {
   const renderEnc = renderResp.headers()['content-encoding'] || '';
   const jsResp = await ctx.request.get(`${BASE}/conversation-assets/moss-view.js`);
   assert(jsResp.status() === 200, `Expected 200 for moss-view.js, got ${jsResp.status()}`);
+  const stageView = await ctx.request.get(`${BASE}/conversation-assets/stage/moss-view.js`);
+  assert(stageView.ok() && (await stageView.body()).equals(await jsResp.body()), 'Stage must serve byte-exact locked viewer');
   const jsCache = jsResp.headers()['cache-control'] || '';
   report.cacheHeaders = { glb: glbCache, mossRenderJs: renderCache, mossRenderEncoding: renderEnc, mossViewJs: jsCache };
   console.log('  Cache-Control & Gzip:', report.cacheHeaders);
@@ -84,8 +135,15 @@ try {
   assert(/gzip/i.test(renderEnc), `moss-render.js missing gzip encoding: ${renderEnc}`);
   assert(/no-cache/i.test(jsCache), `moss-view.js must remain no-cache: ${jsCache}`);
 
-  // 2. Load live console
+  // 2. Verify reduced-motion and normal startup in one tab, then use the live console.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(`${BASE}/?skipOpening=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  const reducedReveal = await observeStageReveal(page, { reduced: true });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto(`${BASE}/?skipOpening=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  const initialReveal = await observeStageReveal(page);
+  assert(JSON.stringify(reducedReveal.geometry) === JSON.stringify(initialReveal.geometry), 'Reduced motion changed the 550W geometry');
+  report.stageReveal = { initial: initialReveal, reduced: reducedReveal };
   const skipBtn = page.locator('#skip-opening, #opening-skip').first();
   if (await skipBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
     await skipBtn.click().catch(() => {});
@@ -1024,6 +1082,8 @@ try {
 
   // 17. Stage 3D data-error recovery unlock + double-reload stability
   console.log('[UI 17/17] Verifying Stage 3D #stage-reload-3d error recovery & double-reload unlock...');
+  const previousStageWorker = findStageWorker(page);
+  assert(previousStageWorker, 'Cannot verify 550W reload without the original stage worker');
   await page.evaluate(() => {
     const c = document.getElementById('moss-model');
     if (c) c.dataset.error = 'Simulated WebGL lost context';
@@ -1034,6 +1094,9 @@ try {
     btn?.click();
     btn?.click();
   });
+  const reloadedReveal = await observeStageReveal(page, { previous: previousStageWorker });
+  assert(JSON.stringify(reloadedReveal.geometry) === JSON.stringify(initialReveal.geometry), 'Reloaded reveal changed the 550W geometry');
+  report.stageReveal.reloaded = reloadedReveal;
   await page.waitForFunction(() => {
     const c = document.getElementById('moss-model');
     const notice = document.getElementById('stage-standby-notice');
