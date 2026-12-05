@@ -186,6 +186,8 @@ def verify_routing() -> None:
     long = "The inspection checklist describes the equipment and records each observation separately."
     scenarios = (
         ("local GPU LLM active", {"local_gpu_llm_active": True}, "cpu_onnx", True),
+        ("resident GPU reserved with no free-VRAM sample", {"mode": "omnivoice", "gpu_llm_exclusive": True},
+         "cpu_onnx", True),
         ("low free VRAM", {"free_vram_mib": 2799}, "cpu_onnx", True),
         ("short auto response", {"text": " " + "好" * 48 + " ", "free_vram_mib": 5500}, "cpu_onnx", False),
         ("long auto response", {"free_vram_mib": 2800}, "omnivoice", False),

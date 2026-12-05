@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from cognitive_utils import redact_secrets
-from cpu_onnx_tts_engine import CpuOnnxAdmission, CpuOnnxTtsEngine, CpuOnnxTtsError
+from cpu_onnx_tts_engine import CpuOnnxAdmission, CpuOnnxTtsEngine, CpuOnnxTtsError, resolve_model_assets
 from cpu_tts_router import AUTO_SHORT_REPLY_MAX_CHARS, ESTIMATED_TTFA_MS, cpu_onnx_status, read_cpu_onnx_config, select_speech_engine
 import model_catalog
 from voice.pronunciation import PINYIN, apply_pronunciations, inspect_pronunciations
@@ -280,6 +280,21 @@ class SpeechBackendRegistry:
     def _cpu_onnx_status(self) -> dict:
         return cpu_onnx_status(self.data_dir)
 
+    @staticmethod
+    def _is_two_step_matcha(config) -> bool:
+        if config.model_type != "matcha":
+            return False
+        assets = resolve_model_assets(config.model_dir, "matcha")
+        return bool(assets and assets[1]["acoustic_model"].resolve().name == "model-steps-2.onnx")
+
+    def matcha_schedule_ready(self) -> bool:
+        if self.active != "cpu_onnx":
+            return False
+        try:
+            return self._is_two_step_matcha(read_cpu_onnx_config(self.data_dir)) and self._cpu_onnx_status()["ok"]
+        except (CpuOnnxTtsError, OSError, RuntimeError):
+            return False
+
     def permits_zipvoice(self, text: str, category: str) -> bool:
         return (self._active == "cpu_onnx" or category in AUTO_READING_CATEGORIES
                 or len(text.strip()) > AUTO_SHORT_REPLY_MAX_CHARS)
@@ -307,9 +322,12 @@ class SpeechBackendRegistry:
         )["engine"]
         return "streaming_local" if decision == "streaming" else decision
 
-    async def synthesize_cpu_onnx(self, text, *, category, speed, permit_zipvoice=True, disconnected=None) -> bytes:
+    async def synthesize_cpu_onnx(self, text, *, category, speed, permit_zipvoice=True, disconnected=None,
+                                  require_two_step_matcha=False) -> bytes:
         def submit():
             config = read_cpu_onnx_config(self.data_dir)
+            if require_two_step_matcha and (self.active != "cpu_onnx" or not self._is_two_step_matcha(config)):
+                raise CpuOnnxTtsError("cpu_onnx_route_changed", "两步 Matcha 已不可用。")
             if config.model_type == "zipvoice" and not permit_zipvoice:
                 raise CpuOnnxTtsError("cpu_onnx_route_changed", "自动短答的 CPU 模型配置已切换。")
             if self._cpu_engine is None or self._cpu_config != config:

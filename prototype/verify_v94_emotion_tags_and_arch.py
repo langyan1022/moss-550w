@@ -149,6 +149,11 @@ def test_catalog_and_markup() -> None:
     plain = "明天北京晴，最低 10 度，最高 21 度。"
     clean_plain, tag_plain = strip_emotion_markup(plain)
     _check(clean_plain == plain and tag_plain is None, f"Plain Chinese modified: {(clean_plain, tag_plain)}")
+    partial = "先简要概括，[emotion:analy"
+    _check(strip_emotion_markup(partial, streaming=True) == ("先简要概括，", None), "Unfinished emotion leaked")
+    _check(strip_emotion_markup(partial) == (partial, None), "Final literal text changed")
+    _check(strip_emotion_markup("代码 `x[0` 原样。", streaming=True) == ("代码 `x[0` 原样。", None),
+           "Streaming changed bracket in complete code")
 
 
 def test_analyze_turn_emotion() -> None:

@@ -18,6 +18,7 @@ import {
   validRoomAmount,
 } from './voice-audio-utils.js';
 import { createVoicePlayback } from './voice-playback.js';
+import { createLocalMatchaPlayback } from './local-matcha-playback.js';
 
 /**
  * Voice I/O Engine for MOSS 550W Console.
@@ -555,6 +556,7 @@ export function createVoiceEngine({
     onCaptionMeta,
     onStatus,
   });
+  const localMatcha = createLocalMatchaPlayback(speakText);
 
   function userAction(action, payload = {}, state = null, { deferOutput = false, keepSpeech = false } = {}) {
     clearDraftPreparation();
@@ -635,6 +637,7 @@ export function createVoiceEngine({
     const latest = state?.turns?.at(-1);
     const key = latest ? `${latest.id}:${latest.status}` : null;
     if (initial || !latest) {
+      localMatcha.cancel();
       lastSpeechState = key;
       if (tts.prepared && tts.prepared.id !== latest?.id) discardPrepared();
       return;
@@ -645,6 +648,17 @@ export function createVoiceEngine({
     }
     if (tts.prepared && (tts.prepared.id !== latest.id || (owner && owner.chat !== state.chat_id))) {
       discardPrepared();
+    }
+    const handledByMatcha = localMatcha.observe(latest, state.turns, {
+      allowed: owner?.id === latest.id && owner.chat === state.chat_id && owner.ownerCode === state.owner_code &&
+        currentModelId === 'local' && state.voice_backend?.active === 'cpu_onnx' &&
+        ttsEnabled && getMode?.() === 'live' && !document.hidden &&
+        ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname),
+      hasOutput: Boolean(tts.ctx || tts.openingOutput), space: roomAmount,
+    });
+    if (handledByMatcha) {
+      lastSpeechState = key;
+      return;
     }
     if (latest.status === 'cancelled') {
       if (tts.id === latest.id || tts.prepared?.id === latest.id) interruptSpeech();
@@ -706,11 +720,12 @@ export function createVoiceEngine({
       }
     },
   });
-  window.addEventListener('pagehide', stopSimMicWatch);
+  window.addEventListener('pagehide', () => { localMatcha.cancel(); stopSimMicWatch(); });
 
   return {
     toggleMic: startMic,
     stopMic: () => stopMicCapture({ transcribe: false }),
+    cancelLocalMatchaSpeech: localMatcha.cancel,
     interrupt: () => {
       if (micActive) stopMicCapture({ transcribe: false });
       interruptSpeech();

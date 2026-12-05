@@ -1,7 +1,7 @@
 /**
  * Speech output playback runner for MOSS 550W Console.
  *
- * Handles sentence-pair batch prefetch queue, media ducking/restoration,
+ * Handles sentence-pair and incremental playback queues, media ducking,
  * quiet-edge crossfades, timed captions, and live AnalyserNode FFT pumping.
  *
  * Pure factory-injected — zero bare DOM queries and zero circular imports.
@@ -33,14 +33,14 @@ export function createVoicePlayback(deps) {
     category = 'reply', turnId = null, optional = false, signal,
     space = getRoomAmount(), useGreetingCache = false, expression = undefined,
     emotion = undefined, emotionMeta = null,
-    narration = undefined, allowEdgeTrim = true, replaying = false,
+    narration = undefined, allowEdgeTrim = true, replaying = false, incremental = null,
   } = {}) {
     if (category === 'greeting') { category = 'reply'; optional = true; }
     if (!getTtsEnabled()) {
       if (optional) onStatus?.('voice.disabled');
       return 'disabled';
     }
-    if (!text?.trim() || signal?.aborted) return 'stopped';
+    if ((!incremental && !text?.trim()) || signal?.aborted) return 'stopped';
     if (getMode?.() !== 'live') {
       onStatus?.('voice.unavailable');
       return 'unavailable';
@@ -50,14 +50,14 @@ export function createVoicePlayback(deps) {
       return 'busy';
     }
 
-    const { sentences: plannedSentences, finalPause } = playbackPlan(text, category, narration);
-    if (!plannedSentences.length) return 'unavailable';
-    const { sentences, firstSpoken, lead } = resolvePreparedLead(plannedSentences, tts.prepared, {
+    const plan = incremental ? null : playbackPlan(text, category, narration);
+    if (plan && !plan.sentences.length) return 'unavailable';
+    const { sentences = [], firstSpoken, lead } = plan ? resolvePreparedLead(plan.sentences, tts.prepared, {
       turnId, category, space, expression, emotion, narration, replaying, useGreetingCache,
-    });
+    }) : {};
     const trim = allowEdgeTrim && ['reply', 'warm'].includes(category) && !expression &&
       sentences.length > 1 && firstSpoken === sentences[0].spoken;
-    const trimLead = allowEdgeTrim && ['reply', 'warm'].includes(category) && !expression && !narration && !replaying && !useGreetingCache;
+    const trimLead = !incremental && allowEdgeTrim && ['reply', 'warm'].includes(category) && !expression && !narration && !replaying && !useGreetingCache;
     if (lead) tts.prepared = null;
 
     interruptSpeech();
@@ -109,11 +109,17 @@ export function createVoicePlayback(deps) {
 
     try {
       await openSpeechOutput(controller.signal);
-      if (useGreetingCache) {
+      if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
+      if (incremental) {
+        await incremental.bind({
+          signal: controller.signal,
+          decodeAudioData: (bytes) => tts.ctx.decodeAudioData(bytes),
+        });
+      } else if (useGreetingCache) {
         const clips = await greetingCache.read(text, space);
         if (clips?.length === sentences.length) savedGreeting = clips;
       }
-      if (controller.signal.aborted) return 'stopped';
+      if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
 
       const allowsPair = !useGreetingCache && (isVerseCategory(category) || ['reply', 'warm'].includes(category));
       let batchAvailable = false;
@@ -171,8 +177,9 @@ export function createVoicePlayback(deps) {
         return res.decoded;
       }
 
-      const queue = [prefetchSlot(prepareOne(0))];
+      const queue = [];
       let audioEnd = null;
+      let stopIncrementalClip;
 
       async function pauseIfNeeded(ms) {
         const elapsed = audioEnd === null ? 0 : Math.max(0, (tts.ctx.currentTime - audioEnd) * 1000);
@@ -181,7 +188,16 @@ export function createVoicePlayback(deps) {
       }
 
       function fillQueue(index, playingSeconds) {
-        if (queue.length || index >= sentences.length) return;
+        if (queue.length) return;
+        if (incremental) {
+          const next = prefetchSlot(Promise.resolve().then(() => incremental.take()));
+          queue.push(next);
+          void next.done.then(() => {
+            if (next.error && !controller.signal.aborted && outputEpoch.isCurrent(myEpoch)) stopIncrementalClip?.();
+          });
+          return;
+        }
+        if (index >= sentences.length) return;
         const parts = sentences.slice(index, index + 2);
         if (batchAvailable && !batchFailed && canBatchSentencePair(parts, playingSeconds)) {
           const pair = preparePair(index);
@@ -193,17 +209,22 @@ export function createVoicePlayback(deps) {
         }
       }
 
-      for (let index = 0; index < sentences.length; index++) {
+      fillQueue(0, 0);
+      for (let index = 0; incremental || index < sentences.length; index++) {
+        const sentence = index + 1;
+        const count = incremental ? sentence : sentences.length;
         const next = queue.shift();
-        if (index && !next.ready) emitSpeech('pending', { id, sentence: index + 1, count: sentences.length });
+        if (index && !next.ready) emitSpeech('pending', { id, sentence, count });
         await next.done;
         if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
         if (next.error) throw next.error;
+        if (incremental && next.value === null) break;
 
         const { audio, caption, shortCue } = next.value;
         fillQueue(index + 1, audio.duration);
-        if (sentences[index].pauseBefore) {
-          await pauseIfNeeded(sentences[index].pauseBefore);
+        const pauseBefore = sentences[index]?.pauseBefore;
+        if (pauseBefore) {
+          await pauseIfNeeded(pauseBefore);
           if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
         }
 
@@ -211,7 +232,7 @@ export function createVoicePlayback(deps) {
         src.buffer = audio;
         const edges = trim && !shortCue ? quietEdges(audio) : { head: 0, tail: 0 };
         const nextSentence = sentences[index + 1];
-        const offset = sentences[index].pauseBefore ? 0
+        const offset = pauseBefore ? 0
           : index ? edges.head : (trimLead && !shortCue ? leadingReplySilence(audio) : 0);
         const tail = nextSentence && !nextSentence.pauseBefore ? edges.tail : 0;
         const gain = offset || tail ? tts.ctx.createGain() : null;
@@ -235,7 +256,7 @@ export function createVoicePlayback(deps) {
         let lastProgress = -1;
         let lastMetaAt = -1;
         const timing = {
-          id, text: fullCaption, category, sentence: index + 1, count: sentences.length, seconds: duration, shortCue,
+          id, text: fullCaption, category, sentence, count, seconds: duration, shortCue,
           ...(emotion ? { emotion } : {}),
         };
         const buildCaptionMeta = (pos) => {
@@ -243,8 +264,9 @@ export function createVoicePlayback(deps) {
           const startAt = cue?.at || 0;
           const endAt = cueIdx + 1 < cues.length ? cues[cueIdx + 1].at : Math.max(startAt + 0.05, timing.seconds);
           const progress = Math.min(1, Math.max(0, (pos - startAt) / Math.max(0.05, endAt - startAt)));
-          const cueCount = sentences.length > 1 ? sentences.length : cues.length;
-          const cueIndex = sentences.length > 1 ? index : cueIdx;
+          const sentenceCue = incremental || count > 1;
+          const cueCount = sentenceCue ? count : cues.length;
+          const cueIndex = sentenceCue ? index : cueIdx;
           return { text: cue?.text || '', progress, cueIndex, cueCount, category };
         };
         const emitProgress = (position, meta) => emitSpeech('progress', {
@@ -316,6 +338,7 @@ export function createVoicePlayback(deps) {
           const finish = (error) => {
             if (finished) return;
             finished = true;
+            if (stopIncrementalClip === abort) stopIncrementalClip = undefined;
             controller.signal.removeEventListener('abort', abort);
             try { src.disconnect(); } catch { /* ignore */ }
             try { gain?.disconnect(); } catch { /* ignore */ }
@@ -335,6 +358,7 @@ export function createVoicePlayback(deps) {
           };
           src.onended = () => finish();
           controller.signal.addEventListener('abort', abort, { once: true });
+          if (incremental) stopIncrementalClip = abort;
 
           try {
             if (offset) src.start(0, offset);
@@ -362,8 +386,8 @@ export function createVoicePlayback(deps) {
         if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
       }
 
-      if (finalPause) {
-        await pauseIfNeeded(finalPause);
+      if (plan?.finalPause) {
+        await pauseIfNeeded(plan.finalPause);
         if (controller.signal.aborted) return 'stopped';
       }
       emitSpeech('end', { id });
@@ -379,8 +403,8 @@ export function createVoicePlayback(deps) {
       controller.signal.removeEventListener('abort', restoreMusic);
       restoreMusic();
       resolveFinish?.();
-      controller.abort();
       signal?.removeEventListener('abort', cancel);
+      controller.abort();
       if (tts.abort === controller) {
         tts.id = null;
         tts.abort = null;

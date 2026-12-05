@@ -14,7 +14,7 @@ from cognitive_utils import redact_secrets
 from cpu_onnx_tts_engine import CpuOnnxTtsError
 from emotion_tags import list_emotion_catalog, normalize_emotion_id
 from realtime_duplex_bridge import RealtimeDuplexBridge, public_realtime_status
-from request_security import bind_session_check
+from request_security import bind_session_check, is_trusted_loopback
 from voice.pronunciation import entry_key, lexicon_stats, load_entries, save_entries
 from voice_input import MAX_STREAM_CHUNK_BYTES
 from voice_output import SPEECH_RATES, SpeechInputError
@@ -382,12 +382,48 @@ def install_voice_routes(
             raw_emotion = body.get("emotion")
             emotion = normalize_emotion_id(raw_emotion) if isinstance(raw_emotion, str) else None
             extra = {**room, **({"emotion": emotion} if emotion else {})}
+            scoped_turn = body.get("local_matcha_turn")
+            session_is_current = None
+            if scoped_turn is not None:
+                if (request.path != "/api/speak" or category not in {"reply", "warm"}
+                        or not isinstance(scoped_turn, str) or not 0 < len(scoped_turn) <= 64):
+                    raise SpeechInputError("本机增量播报请求参数无效")
+                ident = _resolve_identity(request)
+                if not is_trusted_loopback(request) or ident.get("role") != "CS":
+                    return web.Response(status=403)
+                if not getattr(moss, "local_matcha_schedule_ready", lambda: False)():
+                    return web.Response(status=409)
+                try:
+                    turn = moss._get(scoped_turn)
+                except ValueError:
+                    return web.Response(status=404)
+                if moss.chat_owner(turn.get("chat_id")) != ident.get("code"):
+                    return web.Response(status=403)
+                if (turn.get("chat_id") != moss.active_chat_for(ident.get("code"))
+                        or turn.get("status") not in {"thinking", "replied"} or turn.get("source") != "holo"
+                        or not isinstance(turn.get("local_matcha_schedule"), dict)):
+                    return web.Response(status=409)
+                session_is_current = bind_session_check(request, ident)
+                extra["require_two_step_matcha"] = True
             headers = {"Cache-Control": "no-store", "X-MOSS-Voice": "OmniVoice", "X-MOSS-Delivery": category}
             if emotion:
                 headers["X-MOSS-Emotion"] = emotion
 
             def disconnected():
-                return transport is None or transport.is_closing()
+                if transport is None or transport.is_closing():
+                    return True
+                if scoped_turn is None:
+                    return False
+                if session_is_current is not None and not session_is_current():
+                    return True
+                try:
+                    current = moss._get(scoped_turn)
+                except ValueError:
+                    return True
+                return (moss.model_id != "local" or speech.backends.active != "cpu_onnx"
+                        or current.get("chat_id") != moss.active_chat_for(ident.get("code"))
+                        or current.get("status") not in {"thinking", "replied"}
+                        or not isinstance(current.get("local_matcha_schedule"), dict))
 
             if request.path == "/api/speak-batch":
                 waves, mode = await speech.render_batch(body.get("texts"), disconnected, category=category, **extra)
@@ -404,7 +440,7 @@ def install_voice_routes(
             binary = await speech.render(body.get("text"), disconnected, category=category,
                                          cached_only=category == "media" and body.get("prefer_cached") is True,
                                          timings=timings, **extra)
-            backend_used = getattr(speech, "_last_rendered_backend", "omnivoice")
+            backend_used = "cpu_onnx" if scoped_turn is not None else getattr(speech, "_last_rendered_backend", "omnivoice")
             headers["X-MOSS-Voice"] = _VOICE_HEADER.get(backend_used, "OmniVoice")
             headers["Server-Timing"] = ", ".join(f"{name};dur={duration:.1f}" for name, duration in timings.items())
             headers["X-MOSS-Batch-Capable"] = "1" if speech.batch_capable else "0"

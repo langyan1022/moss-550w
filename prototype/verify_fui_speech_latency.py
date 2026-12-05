@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import time
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -36,6 +37,7 @@ LONG_SAMPLE = (
     "沿着河走。过桥后向左转。前面不远就是老码头，石阶边停着几条木船。"
     "风起的时候，水面会轻轻晃动，灯影拉得很长。夜里走这段路记得慢一点，脚下有青苔，拐角处有一盏暖黄的路灯。"
 )
+STREAM_PARAGRAPH_PROMPT = "为什么反复练习能加深理解？"
 
 FUI_SPEECH_PROBE = """
 sessionStorage.setItem('moss-fui.opened', '1');
@@ -440,13 +442,13 @@ async def run_parity_suite(out_dir: Path, tag: str):
             except asyncio.CancelledError:
                 stream_cancelled.set()
                 raise
-        elif "两段" in user_msg:
+        elif STREAM_PARAGRAPH_PROMPT in user_msg:
             c1 = {"id": "p1", "object": "chat.completion.chunk", "created": 0, "model": "fui-qa-loopback",
-                  "choices": [{"index": 0, "delta": {"role": "assistant", "content": "第一段说明在这里完成。\n\n"}, "finish_reason": None}]}
+                  "choices": [{"index": 0, "delta": {"role": "assistant", "content": "练习能让你反复调用刚学到的知识。\n\n"}, "finish_reason": None}]}
             await stream.write(f"data: {json.dumps(c1, ensure_ascii=False)}\n\n".encode("utf-8"))
             await asyncio.sleep(0.55)
             c2 = {"id": "p2", "object": "chat.completion.chunk", "created": 0, "model": "fui-qa-loopback",
-                  "choices": [{"index": 0, "delta": {"content": "第二段补充说明也完成了。"}, "finish_reason": "stop"}]}
+                  "choices": [{"index": 0, "delta": {"content": "每次回想也能暴露上一次没有真正掌握的部分。"}, "finish_reason": "stop"}]}
             await stream.write(f"data: {json.dumps(c2, ensure_ascii=False)}\n\n".encode("utf-8"))
             await stream.write(b"data: [DONE]\n\n")
         else:
@@ -769,7 +771,7 @@ async def run_parity_suite(out_dir: Path, tag: str):
                         # --- Check 8: Streaming first-paragraph pre-synthesis ---
                         print("[parity] check 8 streaming first-paragraph pre-synth", flush=True)
                         await page.evaluate("window.resetFuiSpeechQA()")
-                        await composer.fill("请给我写两段说明。")
+                        await composer.fill(STREAM_PARAGRAPH_PROMPT)
                         await send_btn.click()
                         finished8 = await wait_speech_end(12000)
                         t_stream = await page.evaluate("window.collectFuiSpeechMetrics()")
@@ -818,11 +820,150 @@ async def run_parity_suite(out_dir: Path, tag: str):
     return report
 
 
+LOCAL_SPEECH_QUEUE_PROBE = r"""
+import assert from 'node:assert/strict';
+import { createLocalSpeechTurn } from './fui/public/js/local-speech-turn.js';
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const sampleRate = 16000;
+
+function fixture() {
+  const loads = [];
+  const owner = new AbortController();
+  const passThrough = (audio) => audio;
+  const turn = createLocalSpeechTurn((unit, signal, decode) => new Promise(resolve => {
+    assert.equal(decode, passThrough);
+    loads.push({ unit, signal, finish: (...clips) => resolve(clips) });
+  }));
+  turn.bind({ signal: owner.signal, decodeAudioData: passThrough });
+  return { turn, owner, loads };
+}
+
+function clip(length, caption) {
+  return { audio: { sampleRate, length, duration: 9 }, caption, shortCue: false };
+}
+
+function watchTake(turn) {
+  const state = { pending: true };
+  state.done = turn.take().then(
+    value => { state.pending = false; state.value = value; },
+    error => { state.pending = false; state.error = error; },
+  );
+  return state;
+}
+
+async function testEarlyReleaseAtOneSecond() {
+  const { turn, loads } = fixture();
+  turn.update('先静候，');
+  assert.equal(loads.length, 1, 'synthesis must start before any final reply');
+  assert.deepEqual(loads[0].unit, { text: '先静候，', kind: 'comma' });
+  const output = watchTake(turn);
+  const first = clip(4800, '先静候，');
+  const second = clip(11199, '接着处理。');
+  const boundary = clip(1, '还在检查。');
+  loads[0].finish(first);
+  await tick();
+  assert.ok(output.pending, 'a fictitious duration must not release the first clip');
+  turn.update('先静候，接着处理。还在检查。');
+  assert.deepEqual(loads[1].unit, { text: '接着处理。', kind: 'sentence' });
+  loads[1].finish(second);
+  await tick();
+  assert.ok(output.pending, '15999 real frames are below the watermark');
+  assert.deepEqual(loads[2].unit, { text: '还在检查。', kind: 'sentence' });
+  loads[2].finish(boundary);
+  await tick();
+  assert.equal(output.pending, false, '16000 real frames must release without a final reply');
+  assert.equal(output.value, first);
+  assert.equal(await turn.take(), second);
+  assert.equal(await turn.take(), boundary);
+  turn.update('先静候，接着处理。还在检查。', true);
+  assert.equal(await turn.take(), null);
+}
+
+async function testShortFinalPlaysWithoutPadding() {
+  const { turn, loads } = fixture();
+  turn.update('检查完，');
+  const output = watchTake(turn);
+  const first = clip(3200, '检查完，');
+  const tail = clip(1600, '交回原处');
+  loads[0].finish(first);
+  await tick();
+  assert.ok(output.pending);
+  turn.update('检查完，交回原处', true);
+  assert.deepEqual(loads[1].unit, { text: '交回原处', kind: 'tail' });
+  await tick();
+  assert.ok(output.pending, 'final text alone cannot release outstanding audio');
+  loads[1].finish(tail);
+  await output.done;
+  assert.equal(output.value, first, 'short final clips retain the original audio buffer');
+  assert.equal(await turn.take(), tail);
+  assert.equal(await turn.take(), null);
+}
+
+async function testSentenceFallbackStartsImmediately() {
+  const { turn, loads } = fixture();
+  turn.update('行，下一步，');
+  assert.equal(loads.length, 0, 'a short first clause disables later comma promotion');
+  turn.update('行，下一步，转到这边。');
+  assert.deepEqual(loads[0].unit, { text: '行，下一步，转到这边。', kind: 'sentence' });
+  const output = watchTake(turn);
+  const first = clip(2100, '行，下一步，转到这边。');
+  loads[0].finish(first);
+  await tick();
+  assert.equal(output.pending, false, 'sentence fallback has no comma watermark');
+  assert.equal(output.value, first);
+  turn.update('行，下一步，转到这边。', true);
+  assert.equal(await turn.take(), null);
+}
+
+async function testRewriteAndCancellationDiscardQueuedAudio() {
+  for (const stop of [
+    ({ turn }) => turn.update('重新确认，变更内容。', true),
+    ({ owner }) => owner.abort(),
+  ]) {
+    const state = fixture();
+    const { turn, loads } = state;
+    turn.update('继续查，先核对。再收尾。');
+    const output = watchTake(turn);
+    loads[0].finish(clip(2000, '继续查，'));
+    await tick();
+    assert.ok(output.pending, 'one unplayed clip should already be buffered');
+    assert.equal(loads.length, 2, 'the second request should be in flight');
+    stop(state);
+    await output.done;
+    assert.equal(output.error?.name, 'AbortError');
+    assert.equal(loads[1].signal.aborted, true, 'cancellation must abort the active fetch');
+    loads[1].finish(clip(18000, '先核对。'));
+    await tick();
+    assert.equal(loads.length, 2, 'even a late completion must not start the remaining request');
+    await assert.rejects(turn.take(), { name: 'AbortError' });
+  }
+}
+
+await testEarlyReleaseAtOneSecond();
+await testShortFinalPlaysWithoutPadding();
+await testSentenceFallbackStartsImmediately();
+await testRewriteAndCancellationDiscardQueuedAudio();
+console.log('LOCAL_SPEECH_QUEUE_OK');
+"""
+
+
+def check_local_speech_queue():
+    subprocess.run(
+        ["node", "--input-type=module", "-"], cwd=ROOT, input=LOCAL_SPEECH_QUEUE_PROBE,
+        encoding="utf-8", check=True, timeout=15,
+    )
+
+
 async def main():
     parser = argparse.ArgumentParser(epilog=f"Other checks: --suite {{{', '.join(SPEECH_SUITES)}}}")
-    parser.add_argument("--mode", choices=("cuda", "parity"), required=True)
+    parser.add_argument("--mode", choices=("cuda", "parity", "local-queue"), required=True)
     parser.add_argument("--tag", default="run")
     args = parser.parse_args()
+    if args.mode in ("parity", "local-queue"):
+        check_local_speech_queue()
+    if args.mode == "local-queue":
+        return
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out_dir = ROOT / "runs" / f"fui-speech-{args.mode}-{args.tag}-{stamp}"
     out_dir.mkdir(parents=True, exist_ok=True)

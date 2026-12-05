@@ -143,6 +143,7 @@ def _decision(engine: str, reason: str, *, guard: bool = False) -> dict:
 
 def select_speech_engine(
     *, text: str, mode: str = "auto", local_gpu_llm_active: bool = False,
+    gpu_llm_exclusive: bool = False,
     free_vram_mib: float | None = None, cpu_tts_available: bool = False,
     omnivoice_available: bool = True, streaming_available: bool = True, short_char_limit: int = 48,
     cpu_model_type: str | None = None, background: bool = False, cloud_available: bool = False,
@@ -153,14 +154,15 @@ def select_speech_engine(
     short = not background and len(text.strip()) <= short_char_limit
     cpu_eligible = cpu_tts_available and (not short or cpu_model_type != "zipvoice" or mode == "cpu_onnx")
     explicit_guard = (
-        mode == "omnivoice" and local_gpu_llm_active
-        and free_vram_mib is not None and free_vram_mib < OMNIVOICE_MIN_VRAM_MIB
+        mode == "omnivoice" and (gpu_llm_exclusive or (
+            local_gpu_llm_active and free_vram_mib is not None and free_vram_mib < OMNIVOICE_MIN_VRAM_MIB
+        ))
     )
     low_vram = free_vram_mib is not None and free_vram_mib < AUTO_MIN_FREE_VRAM_MIB
     if explicit_guard or (mode == "auto" and (local_gpu_llm_active or low_vram)):
         reason = "local_gpu_llm_active" if local_gpu_llm_active else "low_free_vram"
         if explicit_guard:
-            reason = "insufficient_vram_for_explicit_omnivoice"
+            reason = "gpu_llm_exclusive" if gpu_llm_exclusive else "insufficient_vram_for_explicit_omnivoice"
         if cpu_eligible:
             return _decision("cpu_onnx", reason, guard=True)
         if mode == "auto" and short and cloud_available:

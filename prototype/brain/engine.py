@@ -65,6 +65,7 @@ from brain.weather_flow import (
 from brain.working_state import build_working_state, has_working_continuation_marker, resolve_working_keepalive
 from cognitive_utils import redact_secrets
 from colloquial_zh import normalize_colloquial_erhua, normalize_weather_erhua
+from emotion_tags import analyze_turn_emotion, strip_emotion_markup
 from holo_kernel import run_holo
 from holojarvis_runtime.brain import undisclosed_tool_result
 from local_overview import LOCAL_CLOCK
@@ -369,6 +370,8 @@ async def answer(
             res_text = ToolResult(clipped, res_text.status, res_text.target) if isinstance(res_text, ToolResult) else clipped
         return res_text
 
+    local_matcha_schedule = False
+
     def on_text(content):
         nonlocal last_write, published_preview, sent_paragraph_end, sent_first_sentence
         if content == published_preview:
@@ -377,14 +380,23 @@ async def answer(
         stripped = content.strip()
         paragraph_end = not sent_paragraph_end and bool(stripped) and PARAGRAPH_END.search(content) is not None
         sentence_end = not sent_first_sentence and bool(stripped) and FIRST_SENTENCE_END.match(stripped) is not None
-        if content and not (paragraph_end or sentence_end or stamp - last_write >= 0.15):
+        comma_boundary = (local_matcha_schedule and not sent_first_sentence and content.startswith(published_preview)
+                          and (published_preview.endswith((",", "，"))
+                               or any(mark in content[len(published_preview):] for mark in (",", "，"))))
+        if content and not (paragraph_end or sentence_end or comma_boundary or stamp - last_write >= 0.15):
             return
         if content and (filter_unverified_media_reply(content) != content or not literal_repeat and
             detect_unverified_action_claim(user_text=text, reply_text=content, available_tools=ctx.available_tools, executed_tools=used, media=moss._get(turn["id"]).get("media"), receipts=receipts)):
             content, paragraph_end, sentence_end = "", False, False
         if content == published_preview:
             return
-        moss._update(current(), partial_reply=content)
+        if local_matcha_schedule:
+            clean, emotion = strip_emotion_markup(content, streaming=True)
+            tone = analyze_turn_emotion(text, clean, personality_id=personality_id,
+                                        source="holo", existing_tag=emotion) if clean else None
+            moss._update(current(), partial_reply=clean, local_matcha_schedule=tone)
+        else:
+            moss._update(current(), partial_reply=content)
         published_preview = content
         last_write = stamp
         sent_paragraph_end |= paragraph_end
@@ -588,9 +600,12 @@ async def answer(
     failover_info: dict | None = None
 
     def on_failover(from_pid, to_pid, to_model, reason):
-        nonlocal failover_info
+        nonlocal failover_info, local_matcha_schedule
         failover_info = {"from": from_pid, "to": to_pid, "model": to_model, "reason": redact_secrets(str(reason or ""))[:120]}
         try:
+            if local_matcha_schedule:
+                on_text("")
+                local_matcha_schedule = False
             moss._update(current(), failover_provider=dict(failover_info))
         except Exception:
             pass
@@ -605,6 +620,11 @@ async def answer(
         usage_totals["total"] += int(chunk_usage.get("total") or 0)
 
     local_temp = 0.28 if (is_local_model and plain_prose and not tools and personality_id != "rational") else None
+    local_matcha_schedule = (
+        is_local_model and stream_prose and plain_prose and not tools and not required and is_host_owner
+        and turn.get("source") == "holo" and not turn.get("transport") and turn.get("_screen_trusted_loopback") is True
+        and getattr(moss, "local_matcha_schedule_ready", lambda: False)()
+    )
     holo_fn = _ab("run_holo", run_holo)
     run_kwargs = dict(
         client=client, provider_id=moss.model_id, model=moss.model_name,
@@ -638,6 +658,10 @@ async def answer(
         return active_system, active_tools
 
     async def _invoke_model(*, corrective_retry=False, **options):
+        nonlocal local_matcha_schedule
+        if corrective_retry and local_matcha_schedule:
+            on_text("")
+            local_matcha_schedule = False
         if holo_fn is run_holo:
             forced_tool = next(
                 (schema for schema in options["tools"] if schema["name"] == options["required_tool"]), None,

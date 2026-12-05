@@ -522,7 +522,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
                 self.lines.popitem(last=False)
 
     async def _render_backend_segments(self, target_backend, segments, category, prosody, room_amount,
-                                       disconnected, permit_zipvoice):
+                                       disconnected, permit_zipvoice, *, require_two_step_matcha=False):
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
             raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
         if self.closing or disconnected():
@@ -531,6 +531,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
             await self.backends.ensure_gpu_exclusive(target_backend)
         style = prosody["streaming_style"] or None
         emo_kw = {"emotion": prosody["emotion_id"], "style": style} if prosody["emotion_id"] else {}
+        cpu_kw = {"require_two_step_matcha": True} if require_two_step_matcha else {}
         waves = []
         for segment in segments:
             if self.closing or disconnected():
@@ -538,7 +539,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
             if target_backend == "cpu_onnx":
                 wav_bytes = await self.backends.synthesize_cpu_onnx(
                     segment, category=category, speed=prosody["speed"], permit_zipvoice=permit_zipvoice,
-                    disconnected=lambda: self.closing or disconnected(),
+                    disconnected=lambda: self.closing or disconnected(), **cpu_kw,
                 )
             elif target_backend == "streaming_local":
                 wav_bytes = await self.backends.synthesize_streaming_local(
@@ -603,15 +604,22 @@ class MossSpeech(OmniVoiceWorkerMixin):
                     raise
         raise RuntimeError("当前没有可用的语音引擎。")
 
-    async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100, emotion: str | None = None):
+    async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100,
+                     emotion: str | None = None, require_two_step_matcha=False):
         started = perf_counter()
         cleaned, _ = self._prepare_spoken_input(text, category)
         prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
             raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
-        data, mode = await self._render_routed_segments(
-            (text,), (cleaned,), category, disconnected, cached_only, timings, room_amount, prosody,
-        )
+        if require_two_step_matcha:
+            mode = "cpu_onnx"
+            data = await self._render_backend_segments(
+                mode, (cleaned,), category, prosody, room_amount, disconnected, False, require_two_step_matcha=True,
+            )
+        else:
+            data, mode = await self._render_routed_segments(
+                (text,), (cleaned,), category, disconnected, cached_only, timings, room_amount, prosody,
+            )
         if timings is not None:
             elapsed = (perf_counter() - started) * 1000
             timings["tts"] = elapsed

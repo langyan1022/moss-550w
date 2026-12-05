@@ -125,11 +125,21 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
                 default_session_warm="0", fui_public=None, lan_hosts=(), tls_port=0):
     voice = LocalVoice()
     device_status = DEFAULT_DEVICE_CACHE
+    resident_minicpm = (
+        os.environ.get("MOSS_RESIDENT_MINICPM_MATCHA") == "1"
+        and local_engine() == "external"
+        and getattr(moss, "local_model", None) == "MiniCPM5-15B-A2.5B"
+        and urlsplit(getattr(moss, "local_base", "")).hostname in {"127.0.0.1", "localhost"}
+    )
     speech = MossSpeech(data, idle_seconds=speech_idle_seconds, standby_seconds=speech_standby_seconds,
                         routing_inputs=lambda: {
-                            "local_gpu_llm_active": local_engine() in {"cuda", "vulkan"},
+                            "local_gpu_llm_active": resident_minicpm or local_engine() in {"cuda", "vulkan"},
+                            "gpu_llm_exclusive": resident_minicpm,
                             "free_vram_mib": device_status.recent_free_vram_mib(),
                         })
+    moss.local_matcha_schedule_ready = lambda: (
+        resident_minicpm and moss.model_id == "local" and speech.backends.matcha_schedule_ready()
+    )
     current_weather = CurrentWeatherCache()
     handoffs = moss.jev_handoffs
     runtime_subscribers = set()

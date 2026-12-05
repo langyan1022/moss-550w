@@ -317,6 +317,7 @@ export function createDuplexVoice(output, {
     connectionInterrupted() {
       releasePreparation();
       output.releaseSessionWarm?.('idle');
+      output.cancelLocalMatchaSpeech();
       capture.pause?.('连接中断，已暂停语音监听。');
     },
     connectionRestored() {

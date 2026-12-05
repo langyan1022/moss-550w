@@ -270,11 +270,12 @@ def _strip_tags_in_segment(segment: str, pattern: re.Pattern[str], state: dict[s
     return "\n".join(out_lines)
 
 
-def strip_emotion_markup(text: str) -> tuple[str, str | None]:
+def strip_emotion_markup(text: str, *, streaming: bool = False) -> tuple[str, str | None]:
     """Parse and cleanly strip optional inline emotion tags outside code blocks/markdown links.
 
     Returns ``(clean_text, explicit_tag_id | None)``. When no emotion markup is
-    present, returns the exact input string untouched.
+    present, returns the exact input string untouched. Streaming previews hold an
+    unfinished bracket suffix until it can be distinguished from markup.
     """
     if not isinstance(text, str) or "[" not in text:
         return (text if isinstance(text, str) else ""), None
@@ -286,6 +287,8 @@ def strip_emotion_markup(text: str) -> tuple[str, str | None]:
         if idx % 2 == 1:
             out_parts.append(part)
             continue
+        if streaming and idx == len(parts) - 1 and (opening := part.rfind("[")) > part.rfind("]"):
+            part = part[:opening]
         seg_state = {"tag": state["tag"], "changed": False}
         seg = _strip_tags_in_segment(part, _PREFIXED_TAG_RE, seg_state)
         seg = _strip_tags_in_segment(seg, _BARE_TAG_RE, seg_state)
@@ -296,7 +299,7 @@ def strip_emotion_markup(text: str) -> tuple[str, str | None]:
         out_parts.append(seg)
 
     if not state["changed"]:
-        return text, None
+        return ("".join(out_parts) if streaming else text), None
     return "".join(out_parts).strip(), state["tag"]
 
 
