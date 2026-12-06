@@ -1,0 +1,1010 @@
+/* =====================================================================
+   we2.css — The Wandering Earth II FUI language
+   High-contrast cold-black industrial planes, crisp silver/white ink,
+   5 official scene presets, localized semantic alarms. Hairline-ruled,
+   hard-edged, flat. Zero blur, zero shadow, zero glow, no decorative
+   gradients (single-colour gradient layers draw hairlines, ticks,
+   chevrons and hazard stripes only).
+   Spec: ../SKILL.md · ../references/components.md
+   ===================================================================== */
+
+/* Identifiers and compact control-room bulletins */
+.we2-console-mark { display: block; width: auto; object-fit: contain; flex: none; filter: brightness(0) invert(.91); }
+.we2-bulletin { display: grid; grid-template-columns: 50px minmax(0, 1fr); align-items: start; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--we2-line-2); }
+.we2-bulletin__code { display: block; min-height: 38px; border-inline-start: 2px solid var(--bulletin-accent, var(--we2-line-3)); padding-inline-start: 6px; font: 500 38px/1 var(--we2-font-label); letter-spacing: -.015em; color: var(--we2-ink); }
+.we2-bulletin__body { min-width: 0; }
+.we2-bulletin__body h3 { margin: 0; font: 650 15px/1.3 var(--we2-font-cjk); color: var(--we2-ink); }
+.we2-bulletin__body p { margin: 3px 0 0; color: var(--we2-dim); font: 400 12px/1.5 var(--we2-font-num); }
+
+/* ---------- 1. Fonts & Core Tokens ---------------------------------- */
+@font-face {
+  font-family: "WE2 Han";
+  src: url("./fonts/we2-han.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 250 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DINish";
+  src: url("./fonts/DINish.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 300 900;
+  font-stretch: 75% 125%;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Rajdhani";
+  src: url("./fonts/Rajdhani-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Rajdhani";
+  src: url("./fonts/Rajdhani-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Rajdhani";
+  src: url("./fonts/Rajdhani-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./fonts/JetBrainsMono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Ground: cold-black high-contrast industrial base */
+  --we2-void:  #04070a;   /* trajectory field and deepest page ground */
+  --we2-base:  #090e14;   /* primary instrument plane */
+  --we2-raise: #111922;   /* controls, table headers and hover */
+  --we2-press: #1a2633;   /* pressed and active surfaces */
+
+  /* Hairlines — always 1px */
+  --we2-line-1:  #1a242e; /* row separators and fine grid */
+  --we2-line-2:  #2b3946; /* boundaries between regions */
+  --we2-line-3:  #566b7d; /* control borders and ticks */
+  --we2-line-hi: #dce7ef; /* optical rulers and high-emphasis ink */
+
+  /* Neutral ink */
+  --we2-ink:   #f2f6f8;   /* values, titles, crisp line art */
+  --we2-text:  #ccd6dd;   /* body text */
+  --we2-dim:   #92a4b2;   /* labels, units, captions */
+  --we2-faint: #586976;   /* disabled only */
+
+  /* Signals — each hue has one job */
+  --we2-focus:         #5ad7f5; /* focus, active selection and evidence */
+  --we2-ueg:           #7bc9e8; /* live links, measured traces and UEG identity */
+  --we2-signal:        #f5b938; /* caution, thermal limit or pending attention */
+  --we2-signal-deep:   #3b2d0c; /* unfilled cells on an explicit caution meter */
+  --we2-on-signal:     #04070a; /* dark ink on a solid bright marker */
+  --we2-heat:          #ff6e42; /* thermal output and primary command action */
+  --we2-heat-ink:      #1e0d08; /* dark ink on a solid heat command key */
+  --we2-heat-surface:  #2c1610; /* thermal / command surface bed */
+  --we2-alert:         #ff4f45; /* fault text, broken links and alarms */
+  --we2-alert-fill:    #c22228; /* compact alert fill, carries --we2-ink */
+  --we2-alert-surface: #281115; /* area behind an alarm and its explanation */
+  --we2-eye:           #e5281b; /* 550W/MOSS optical unit and voice */
+  --we2-eye-deep:      #4a0b06; /* 550W eye at rest */
+  --we2-ok:            #46d99a; /* confirmed / restored state */
+  --we2-paper:         #d6dfd7; /* archival sign-off sheet / station fix plate */
+  --we2-paper-ink:     #12201e; /* primary ink on archival paper */
+  --we2-paper-muted:   #46534e; /* secondary ink on archival paper */
+  --we2-paper-rule:    #8f978e; /* hairlines on archival paper */
+  --we2-paper-mark:    #b83a1a; /* stamp / tolerance marker on archival paper */
+  --we2-wire-accent:   var(--we2-focus);
+
+  /* Type */
+  --we2-font-cjk:   "WE2 Han", "Source Han Sans SC", "思源黑体", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --we2-font-label: "Rajdhani", "DINish", var(--we2-font-cjk);
+  --we2-font-code:  "JetBrains Mono", "WE2 Han", "Cascadia Mono", "Consolas", "Source Han Sans SC", "Noto Sans SC", monospace;
+  --we2-font-num:   "DINish", "WE2 Han", "Bahnschrift", "Source Han Sans SC", "思源黑体", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --we2-font-latin: var(--we2-font-label);
+  --we2-font-mono:  var(--we2-font-code);
+
+  --we2-t-micro: 11px;  /* Latin captions under CJK */
+  --we2-t-label: 12px;
+  --we2-t-body:  14px;
+  --we2-t-title: 18px;
+  --we2-t-h:     28px;
+  --we2-t-hero:  64px;
+  --we2-t-mega:  168px; /* chapter-card countdown */
+
+  /* Geometry */
+  --we2-r: 0px;          /* everything */
+  --we2-r-ctl: 2px;      /* keys, inputs — nothing rounder */
+  --we2-cut: 14px;       /* chamfer of .we2-frame */
+  --we2-s1: 4px; --we2-s2: 8px; --we2-s3: 12px; --we2-s4: 16px;
+  --we2-s6: 24px; --we2-s8: 32px; --we2-s12: 48px;
+
+  /* Motion */
+  --we2-dur-press: 80ms;
+  --we2-dur-fast:  120ms;
+  --we2-dur-base:  180ms;
+  --we2-dur-slow:  240ms;
+  --we2-ease:      cubic-bezier(0.2, 0, 0, 1);
+  --we2-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* ---------- 1b. Official Scene Presets ------------------------------ */
+/* 1) Paris Flight Control: cold slate-black + steel cyan + sharp red */
+[data-scene="paris"] {
+  --we2-void:          #05080d;
+  --we2-base:          #0b1118;
+  --we2-raise:         #131d27;
+  --we2-press:         #1c2a38;
+  --we2-line-1:        #1c2834;
+  --we2-line-2:        #2d3e4e;
+  --we2-line-3:        #5a7287;
+  --we2-line-hi:       #e2ecf4;
+  --we2-ink:           #f4f8fb;
+  --we2-text:          #ced9e2;
+  --we2-dim:           #93a7b7;
+  --we2-faint:         #586c7c;
+  --we2-focus:         #84c5e2;
+  --we2-ueg:           #84c5e2;
+  --we2-signal:        #f5b938;
+  --we2-signal-deep:   #3d2e0b;
+  --we2-on-signal:     #05080d;
+  --we2-heat:          #ff6e42;
+  --we2-heat-ink:      #1e0d08;
+  --we2-heat-surface:  #2c1610;
+  --we2-alert:         #ff473e;
+  --we2-alert-fill:    #c72026;
+  --we2-alert-surface: #2a1014;
+  --we2-ok:            #46d99a;
+}
+
+/* 2) Earth Propulsion Wall: obsidian + bright cyan + thermal vermilion + lemon + mint */
+[data-scene="earth-wall"] {
+  --we2-void:          #05080b;
+  --we2-base:          #080d11;
+  --we2-raise:         #0f161b;
+  --we2-press:         #18242d;
+  --we2-line-1:        #1b2830;
+  --we2-line-2:        #25323a;
+  --we2-line-3:        #41535d;
+  --we2-line-hi:       #dce7ef;
+  --we2-ink:           #edf4f6;
+  --we2-text:          #d0dde1;
+  --we2-dim:           #95a6ad;
+  --we2-faint:         #576870;
+  --we2-focus:         #60dcf6;
+  --we2-ueg:           #60dcf6;
+  --we2-signal:        #ffe468;
+  --we2-signal-deep:   #3e3711;
+  --we2-on-signal:     #05080b;
+  --we2-heat:          #ff784f;
+  --we2-heat-ink:      #22110d;
+  --we2-heat-surface:  #301a16;
+  --we2-alert:         #ff5647;
+  --we2-alert-fill:    #c22428;
+  --we2-alert-surface: #2c1215;
+  --we2-ok:            #6be6b0;
+  --we2-paper:         #dae3db;
+  --we2-paper-ink:     #11211f;
+  --we2-paper-muted:   #42534d;
+  --we2-paper-rule:    #8d9990;
+  --we2-paper-mark:    #b83a1a;
+}
+
+/* 3) 550W / MOSS Quantum Terminal: deep void + optical crimson eye */
+[data-scene="550w"] {
+  --we2-void:          #030507;
+  --we2-base:          #080b0f;
+  --we2-raise:         #10151c;
+  --we2-press:         #19212c;
+  --we2-line-1:        #182029;
+  --we2-line-2:        #283340;
+  --we2-line-3:        #506173;
+  --we2-line-hi:       #e4ecf2;
+  --we2-ink:           #f5f8fa;
+  --we2-text:          #cad3db;
+  --we2-dim:           #8c9ba8;
+  --we2-faint:         #52606d;
+  --we2-focus:         #e5281b;
+  --we2-ueg:           #7bc9e8;
+  --we2-signal:        #f5b938;
+  --we2-signal-deep:   #3b2d0c;
+  --we2-on-signal:     #030507;
+  --we2-eye:           #e5281b;
+  --we2-eye-deep:      #4a0b06;
+  --we2-alert:         #ff473e;
+  --we2-alert-fill:    #c91e1e;
+  --we2-alert-surface: #290c10;
+  --we2-ok:            #46d99a;
+}
+
+/* 4) Space Elevator Dispatch: abyssal navy-black + industrial amber + steel cyan */
+[data-scene="elevator"] {
+  --we2-void:          #05090d;
+  --we2-base:          #0a1017;
+  --we2-raise:         #121c26;
+  --we2-press:         #1b2936;
+  --we2-line-1:        #1b2631;
+  --we2-line-2:        #2c3b49;
+  --we2-line-3:        #576d80;
+  --we2-line-hi:       #dfe9f0;
+  --we2-ink:           #f2f6f9;
+  --we2-text:          #cbd6df;
+  --we2-dim:           #92a5b4;
+  --we2-faint:         #596b78;
+  --we2-focus:         #6dc7e8;
+  --we2-ueg:           #6dc7e8;
+  --we2-signal:        #f5b938;
+  --we2-signal-deep:   #3e2f0a;
+  --we2-on-signal:     #05090d;
+  --we2-heat:          #ff6e42;
+  --we2-heat-ink:      #1e0d08;
+  --we2-heat-surface:  #2c1610;
+  --we2-alert:         #ff4f45;
+  --we2-alert-fill:    #c22228;
+  --we2-alert-surface: #281115;
+  --we2-ok:            #46d99a;
+}
+
+/* 5) North Arc Optical & Archival Station: dark teal-slate + evidence cyan + archival paper + action orange */
+[data-scene="optical"] {
+  --we2-void:          #0d1516;
+  --we2-base:          #131e1f;
+  --we2-raise:         #1b2829;
+  --we2-press:         #243536;
+  --we2-line-1:        #243334;
+  --we2-line-2:        #3b4f4f;
+  --we2-line-3:        #5d7474;
+  --we2-line-hi:       #dce6e4;
+  --we2-ink:           #f0f5f4;
+  --we2-text:          #cad5d3;
+  --we2-dim:           #91a4a2;
+  --we2-faint:         #5b6d6b;
+  --we2-focus:         #7ae6de;
+  --we2-ueg:           #7ae6de;
+  --we2-signal:        #f5b938;
+  --we2-signal-deep:   #3d2e0b;
+  --we2-on-signal:     #0d1516;
+  --we2-heat:          #ff7e52;
+  --we2-heat-ink:      #1e0e08;
+  --we2-heat-surface:  #2b1812;
+  --we2-alert:         #ff5647;
+  --we2-alert-fill:    #c22228;
+  --we2-alert-surface: #2a1215;
+  --we2-ok:            #6be6b0;
+  --we2-paper:         #c8c8bc;
+  --we2-paper-ink:     #1b2624;
+  --we2-paper-muted:   #45524d;
+  --we2-paper-rule:    #8e948a;
+  --we2-paper-mark:    #ad391b;
+}
+
+/* ---------- 2. Root and base --------------------------------------- */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+
+.we2 {
+  background: var(--we2-void);
+  color: var(--we2-text);
+  font-family: var(--we2-font-latin);
+  font-size: var(--we2-t-body);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+.we2:lang(zh) { font-family: var(--we2-font-cjk); }
+.we2 button, .we2 input, .we2 select, .we2 textarea { font: inherit; color: inherit; }
+.we2 :focus-visible { outline: 2px solid var(--we2-focus); outline-offset: 2px; }
+.we2 ::selection { background: var(--we2-focus); color: var(--we2-on-signal); }
+
+/* Fixed design canvas, scaled to fit by we2.js fit() — the device profile */
+.we2-viewport {
+  position: fixed; inset: 0;
+  background: var(--we2-void);
+  overflow: hidden;
+}
+.we2-viewport > .we2-screen {
+  position: absolute;
+  top: 50%; left: 50%;
+  translate: -50% -50%;
+}
+.we2-screen {
+  position: relative;
+  width: var(--w, 1920px);
+  height: var(--h, 1080px);
+  flex: none;
+  overflow: hidden;
+  background: var(--we2-void);
+  transform-origin: 50% 50%;
+}
+
+/* ---------- 3. Type primitives ------------------------------------- */
+.we2-label {
+  font-family: var(--we2-font-latin);
+  font-weight: 600;
+  font-size: var(--we2-t-label);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--we2-dim);
+}
+.we2-label:lang(zh) { letter-spacing: 0.02em; font-weight: 500; }
+
+.we2-num {
+  font-family: var(--we2-font-num);
+  font-variant-numeric: lining-nums tabular-nums;
+  color: var(--we2-ink);
+}
+.we2-unit {
+  margin-inline-start: .22em;
+  font-family: var(--we2-font-num);
+  font-weight: 480;
+  font-size: max(11px, 0.55em);
+  white-space: nowrap;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--we2-dim);
+}
+
+/* Bilingual device names: caption tracks the width of the Latin letters only. */
+.we2-bi { display: inline-flex; flex-direction: column; gap: 2px; min-width: 0; }
+.we2-bi__zh {
+  font-family: var(--we2-font-cjk);
+  font-weight: 700;
+  font-size: var(--we2-t-title);
+  line-height: 1.15;
+  color: var(--we2-ink);
+  letter-spacing: 0.02em;
+}
+.we2-bi__en {
+  font-family: var(--we2-font-latin);
+  font-weight: 600;
+  font-size: var(--we2-t-micro);
+  line-height: 1.2;
+  letter-spacing: 0.10em;
+  text-transform: uppercase;
+  color: var(--we2-dim);
+}
+.we2-bi[data-size="s"] .we2-bi__zh { font-size: var(--we2-t-body); }
+.we2-bi[data-size="l"] .we2-bi__zh { font-size: var(--we2-t-h); font-weight: 720; }
+.we2-bi[data-size="xl"] .we2-bi__zh { font-size: 72px; font-weight: 850; letter-spacing: 0.04em; }
+.we2-bi[data-size="xl"] .we2-bi__en { font-size: var(--we2-t-label); letter-spacing: 0.16em; }
+
+/* Vertical CJK edge label */
+.we2-vert {
+  writing-mode: vertical-rl;
+  font-family: var(--we2-font-cjk);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.32em;
+  color: var(--we2-dim);
+}
+
+/* Fixed-width digits: digits lock to 0.6em, narrow punctuation (: . , / - space) to 0.34em,
+   letters and operators (T + D H M S %) keep natural width without colliding. */
+.we2-digits {
+  font-family: var(--we2-font-num);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.we2-digits > i { font-style: normal; display: inline-block; width: 0.6em; text-align: center; }
+.we2-digits > b { font-weight: inherit; display: inline-block; width: 0.34em; text-align: center; opacity: 0.62; }
+.we2-digits > .we2-digits__sym { display: inline-block; min-width: 0.56em; padding-inline: 0.03em; text-align: center; opacity: 0.92; }
+
+/* ---------- 4. Structure ------------------------------------------- */
+/* Ruled grid: regions separated by 1px hairlines, no gutters, no cards */
+.we2-ruled {
+  display: grid;
+  gap: 1px;
+  background: var(--we2-line-2);
+  border: 1px solid var(--we2-line-2);
+}
+.we2-ruled > * { background: var(--we2-void); min-width: 0; min-height: 0; position: relative; }
+.we2-cell { padding: var(--we2-s3) var(--we2-s4); }
+
+/* Top bar */
+.we2-head {
+  display: flex; align-items: center; gap: var(--we2-s4);
+  height: 64px; padding: 0 var(--we2-s6);
+  border-bottom: 1px solid var(--we2-line-2);
+  background: var(--we2-base);
+}
+.we2-head__title { display: flex; align-items: center; gap: var(--we2-s3); min-width: 0; }
+.we2-head__spacer { flex: 1; }
+.we2-head__meta { display: flex; align-items: center; gap: var(--we2-s6); }
+
+/* Section header: [tick] 01  中文 / LATIN  ─────────  meta */
+.we2-section {
+  display: flex; align-items: center; gap: var(--we2-s2);
+  min-height: 28px;
+  margin-bottom: var(--we2-s3);
+}
+.we2-section::before {
+  content: ""; flex: none;
+  width: 2px; height: 13px;
+  background: var(--we2-line-3);
+}
+.we2-section__idx {
+  font-family: var(--we2-font-num); font-weight: 600; font-size: 13px;
+  color: var(--we2-dim); letter-spacing: 0.04em;
+}
+.we2-section__title { display: inline-flex; align-items: baseline; gap: var(--we2-s2); white-space: nowrap; }
+.we2-section__title b { font-family: var(--we2-font-cjk); font-weight: 620; font-size: var(--we2-t-body); color: var(--we2-ink); }
+.we2-section__title span { font-family: var(--we2-font-latin); font-weight: 600; font-size: var(--we2-t-micro); letter-spacing: 0.10em; text-transform: uppercase; color: var(--we2-dim); }
+.we2-section__rule { flex: 1; height: 1px; background: var(--we2-line-2); min-width: 16px; }
+.we2-section__meta { font-family: var(--we2-font-code); font-size: var(--we2-t-micro); color: var(--we2-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.we2-section[data-tone="alert"]::before { background: var(--we2-alert); }
+.we2-section[data-tone="alert"] .we2-section__idx { color: var(--we2-alert); }
+.we2-section[data-tone="ueg"]::before { background: var(--we2-ueg); }
+.we2-section[data-tone="ueg"] .we2-section__idx { color: var(--we2-ueg); }
+.we2-section[data-tone="focus"]::before { background: var(--we2-focus); }
+.we2-section[data-tone="focus"] .we2-section__idx { color: var(--we2-focus); }
+.we2-section[data-tone="signal"]::before { background: var(--we2-signal); }
+.we2-section[data-tone="signal"] .we2-section__idx { color: var(--we2-signal); }
+.we2-section[data-tone="heat"]::before { background: var(--we2-heat); }
+.we2-section[data-tone="heat"] .we2-section__idx { color: var(--we2-heat); }
+
+/* Right-angle frame. A cut corner belongs to a device that needs one. */
+.we2-frame {
+  position: relative;
+  border: 1px solid var(--we2-line-3);
+}
+.we2-frame[data-cut="corner"] {
+  clip-path: polygon(0 0, calc(100% - var(--we2-cut)) 0, 100% var(--we2-cut), 100% 100%, 0 100%);
+}
+.we2-frame[data-cut="corner"]::after {
+  content: ""; position: absolute; pointer-events: none;
+  top: -1px; left: calc(100% - var(--we2-cut));
+  width: calc(var(--we2-cut) * 1.4142 + 1px); height: 1.5px;
+  background: var(--we2-line-3);
+  transform: rotate(45deg); transform-origin: 0 0;
+}
+.we2-frame[data-tone="hi"], .we2-frame[data-tone="hi"]::after { border-color: var(--we2-line-hi); }
+.we2-frame[data-tone="hi"]::after { background: var(--we2-line-hi); }
+.we2-frame[data-tone="signal"] { border-color: var(--we2-signal); }
+.we2-frame[data-tone="signal"]::after { background: var(--we2-signal); }
+.we2-frame[data-tone="alert"] { border-color: var(--we2-alert); }
+.we2-frame[data-tone="alert"]::after { background: var(--we2-alert); }
+.we2-frame[data-tone="focus"] { border-color: var(--we2-focus); }
+.we2-frame[data-tone="focus"]::after { background: var(--we2-focus); }
+
+/* Registration corners on the one stage */
+.we2-corners {
+  --c: var(--we2-line-hi); --l: 16px;
+  background:
+    linear-gradient(var(--c), var(--c)) top left / var(--l) 1px no-repeat,
+    linear-gradient(var(--c), var(--c)) top left / 1px var(--l) no-repeat,
+    linear-gradient(var(--c), var(--c)) top right / var(--l) 1px no-repeat,
+    linear-gradient(var(--c), var(--c)) top right / 1px var(--l) no-repeat,
+    linear-gradient(var(--c), var(--c)) bottom left / var(--l) 1px no-repeat,
+    linear-gradient(var(--c), var(--c)) bottom left / 1px var(--l) no-repeat,
+    linear-gradient(var(--c), var(--c)) bottom right / var(--l) 1px no-repeat,
+    linear-gradient(var(--c), var(--c)) bottom right / 1px var(--l) no-repeat;
+}
+
+/* Measuring field: only inside the stage, where position means something */
+.we2-field {
+  background-color: var(--we2-void);
+  background-image:
+    linear-gradient(var(--we2-line-1) 1px, transparent 1px),
+    linear-gradient(90deg, var(--we2-line-1) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* Rulers: ticks every 8px, majors every 40px */
+.we2-ruler {
+  height: 10px;
+  background:
+    repeating-linear-gradient(90deg, var(--we2-line-3) 0 1px, transparent 1px 40px) bottom / 100% 10px no-repeat,
+    repeating-linear-gradient(90deg, var(--we2-line-2) 0 1px, transparent 1px 8px) bottom / 100% 5px no-repeat;
+}
+.we2-ruler[data-axis="y"] {
+  width: 10px; height: auto;
+  background:
+    repeating-linear-gradient(180deg, var(--we2-line-3) 0 1px, transparent 1px 40px) right / 10px 100% no-repeat,
+    repeating-linear-gradient(180deg, var(--we2-line-2) 0 1px, transparent 1px 8px) right / 5px 100% no-repeat;
+}
+
+/* Hazard band: diagonal stripes — only for a real danger */
+.we2-hazard {
+  height: 8px;
+  background: repeating-linear-gradient(-45deg, var(--we2-signal) 0 8px, var(--we2-void) 8px 16px);
+}
+.we2-hazard[data-tone="alert"] {
+  background: repeating-linear-gradient(-45deg, var(--we2-alert-fill) 0 8px, var(--we2-void) 8px 16px);
+}
+
+/* Logos: single-colour marks take a token ink through a mask */
+.we2-logo {
+  display: inline-block; flex: none;
+  aspect-ratio: var(--ar, 1);
+  background: var(--ink, var(--we2-ink));
+  -webkit-mask: var(--logo) center / contain no-repeat;
+          mask: var(--logo) center / contain no-repeat;
+}
+.we2-logo[data-ink="ueg"]    { --ink: var(--we2-ueg); }
+.we2-logo[data-ink="signal"] { --ink: var(--we2-signal); }
+.we2-logo[data-ink="eye"]    { --ink: var(--we2-eye); }
+.we2-logo[data-ink="dim"]    { --ink: var(--we2-dim); }
+.we2-logo[data-ink="focus"]  { --ink: var(--we2-focus); }
+
+/* Right-angle industrial code badge */
+.we2-code-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 22px; padding: 2px 7px;
+  border: 1px solid var(--we2-line-3);
+  background: var(--we2-raise);
+  color: var(--we2-ink);
+  font-family: var(--we2-font-code);
+  font-weight: 600;
+  font-size: var(--we2-t-micro);
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.we2-code-badge[data-tone="focus"]  { border-color: var(--we2-focus); color: var(--we2-focus); background: var(--we2-base); }
+.we2-code-badge[data-tone="heat"]   { border-color: var(--we2-heat); background: var(--we2-heat); color: var(--we2-heat-ink); }
+.we2-code-badge[data-tone="signal"] { border-color: var(--we2-signal); color: var(--we2-signal); background: var(--we2-signal-deep); }
+.we2-code-badge[data-tone="alert"]  { border-color: var(--we2-alert-fill); background: var(--we2-alert-fill); color: var(--we2-ink); }
+.we2-code-badge[data-tone="ok"]     { border-color: var(--we2-ok); color: var(--we2-ok); background: var(--we2-base); }
+.we2-code-badge[data-tone="paper"]  { border-color: var(--we2-paper); background: var(--we2-paper); color: var(--we2-paper-ink); }
+
+/* ---------- 5. Signals --------------------------------------------- */
+/* Compact label for a documented issuer, mode, or chapter. */
+.we2-kicker {
+  display: inline-flex; align-items: center; gap: var(--we2-s2);
+  height: 22px; padding: 0 var(--we2-s2);
+  background: var(--we2-raise); color: var(--we2-text);
+  font-family: var(--we2-font-latin); font-weight: 700;
+  font-size: var(--we2-t-label); letter-spacing: 0.06em; text-transform: uppercase;
+  white-space: nowrap;
+}
+.we2-kicker:lang(zh), .we2-kicker [lang|="zh"] { font-family: var(--we2-font-cjk); letter-spacing: 0.08em; }
+.we2-kicker[data-tone="alert"] { background: var(--we2-alert-fill); color: var(--we2-ink); }
+.we2-kicker[data-tone="ueg"]   { background: var(--we2-raise); color: var(--we2-ueg); }
+.we2-kicker[data-tone="focus"] { background: var(--we2-press); color: var(--we2-focus); }
+.we2-kicker[data-tone="ink"]   { background: var(--we2-ink); color: var(--we2-on-signal); }
+.we2-kicker[data-tone="line"]  { background: transparent; color: var(--we2-ink); box-shadow: inset 0 0 0 1px var(--we2-line-3); }
+
+/* Tag: small outlined chip with a state word or code */
+.we2-tag {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 20px; padding: 0 6px;
+  border: 1px solid var(--we2-line-3);
+  border-radius: var(--we2-r-ctl);
+  font-family: var(--we2-font-mono); font-size: var(--we2-t-micro);
+  color: var(--we2-text); white-space: nowrap;
+  text-transform: uppercase;
+}
+.we2-tag[data-state="ok"]   { border-color: var(--we2-ok); color: var(--we2-ok); }
+.we2-tag[data-state="live"] { border-color: var(--we2-ueg); color: var(--we2-ueg); }
+.we2-tag[data-state="warn"] { border-color: var(--we2-signal); color: var(--we2-signal); }
+.we2-tag[data-state="crit"] { border-color: var(--we2-alert-fill); background: var(--we2-alert-fill); color: var(--we2-ink); }
+.we2-tag[data-state="idle"] { color: var(--we2-dim); border-color: var(--we2-line-2); }
+.we2-tag[data-state="on"]   { border-color: var(--we2-focus); background: var(--we2-press); color: var(--we2-ink); }
+
+/* Square status mark (never a round dot) */
+.we2-dot { display: inline-block; flex: none; width: 6px; height: 6px; background: var(--we2-dim); }
+.we2-dot[data-state="ok"]    { background: var(--we2-ok); }
+.we2-dot[data-state="live"]  { background: var(--we2-ueg); }
+.we2-dot[data-state="warn"]  { background: var(--we2-signal); }
+.we2-dot[data-state="crit"]  { background: var(--we2-alert); }
+.we2-dot[data-state="heat"]  { background: var(--we2-heat); }
+.we2-dot[data-state="stale"] { background: transparent; box-shadow: inset 0 0 0 1px var(--we2-dim); }
+
+/* ---------- 6. Readouts -------------------------------------------- */
+.we2-readout { display: flex; flex-direction: column; gap: var(--we2-s1); min-width: 0; }
+.we2-readout__v {
+  font-family: var(--we2-font-num); font-weight: 600;
+  font-size: var(--we2-t-h); line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--we2-ink); white-space: nowrap;
+}
+.we2-readout[data-size="s"] .we2-readout__v { font-size: var(--we2-t-title); }
+.we2-readout[data-size="hero"] .we2-readout__v { font-size: var(--we2-t-hero); }
+.we2-readout[data-state="warn"] .we2-readout__v { color: var(--we2-signal); }
+.we2-readout[data-state="crit"] .we2-readout__v { color: var(--we2-alert); }
+.we2-readout[data-state="live"] .we2-readout__v { color: var(--we2-ueg); }
+.we2-readout[data-state="ok"] .we2-readout__v   { color: var(--we2-ok); }
+
+/* Key–value rows */
+.we2-kv { display: grid; grid-template-columns: 1fr auto; column-gap: var(--we2-s3); }
+.we2-kv > dt, .we2-kv > dd { margin: 0; padding: 5px 0; border-bottom: 1px solid var(--we2-line-1); min-width: 0; }
+.we2-kv > dt { color: var(--we2-dim); font-size: var(--we2-t-label); }
+.we2-kv > dd { font-family: var(--we2-font-num); font-size: var(--we2-t-label); color: var(--we2-ink); text-align: right; font-variant-numeric: tabular-nums; }
+.we2-kv > dd[data-state="warn"] { color: var(--we2-signal); }
+.we2-kv > dd[data-state="crit"] { color: var(--we2-alert); }
+.we2-kv > dd[data-state="ok"]   { color: var(--we2-ok); }
+
+/* Countdown block */
+.we2-count { display: flex; flex-direction: column; gap: var(--we2-s2); }
+.we2-count__fig { color: var(--we2-ink); font-size: var(--we2-t-hero); }
+.we2-count[data-size="mega"] .we2-count__fig { font-size: var(--we2-t-mega); letter-spacing: -0.01em; }
+.we2-count[data-state="crit"] .we2-count__fig { color: var(--we2-alert); }
+.we2-count[data-state="warn"] .we2-count__fig { color: var(--we2-signal); }
+.we2-count__units {
+  display: flex; gap: var(--we2-s2);
+  font-family: var(--we2-font-cjk); font-size: var(--we2-t-label); color: var(--we2-dim);
+}
+
+/* Segmented meter: whole cells, filled by we2.js segs() or static markup */
+.we2-seg { display: grid; grid-template-columns: repeat(var(--n, 20), 1fr); gap: 2px; height: 8px; }
+.we2-seg > i { background: var(--we2-line-1); }
+.we2-seg > i.is-on { background: var(--we2-ink); }
+.we2-seg[data-tone="signal"] > i { background: var(--we2-signal-deep); }
+.we2-seg[data-tone="signal"] > i.is-on { background: var(--we2-signal); }
+.we2-seg[data-tone="ueg"] > i.is-on { background: var(--we2-ueg); }
+.we2-seg[data-tone="focus"] > i.is-on { background: var(--we2-focus); }
+.we2-seg[data-tone="heat"] > i { background: var(--we2-heat-surface); }
+.we2-seg[data-tone="heat"] > i.is-on { background: var(--we2-heat); }
+.we2-seg[data-tone="ok"] > i.is-on { background: var(--we2-ok); }
+.we2-seg[data-tone="alert"] > i { background: var(--we2-alert-surface); }
+.we2-seg[data-tone="alert"] > i.is-on { background: var(--we2-alert); }
+.we2-seg[data-size="s"] { height: 6px; gap: 2px; }
+.we2-seg[data-size="l"] { height: 14px; gap: 3px; }
+
+/* Meter row: name · figure · cells */
+.we2-meter { display: grid; grid-template-columns: 1fr auto; row-gap: 6px; align-items: baseline; padding: 6px 0; }
+.we2-meter > .we2-seg { grid-column: 1 / -1; }
+
+/* ---------- 7. Controls -------------------------------------------- */
+.we2-key {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--we2-s2);
+  min-height: 36px; padding: 0 14px;
+  border: 1px solid var(--we2-line-3); border-radius: var(--we2-r-ctl);
+  background: transparent; color: var(--we2-ink);
+  font-family: var(--we2-font-latin); font-weight: 600; font-size: var(--we2-t-label);
+  letter-spacing: 0.12em; text-transform: uppercase;
+  cursor: pointer; user-select: none;
+  transition: border-color var(--we2-dur-fast) var(--we2-ease), background-color var(--we2-dur-fast) var(--we2-ease), color var(--we2-dur-fast) var(--we2-ease), transform var(--we2-dur-press) var(--we2-ease);
+}
+.we2-key:lang(zh), .we2-key [lang|="zh"] { font-family: var(--we2-font-cjk); letter-spacing: 0.04em; }
+.we2-key:hover { border-color: var(--we2-line-hi); background: var(--we2-raise); }
+.we2-key:active { background: var(--we2-press); transform: translateY(1px); }
+.we2-key[aria-pressed="true"], .we2-key[aria-selected="true"], .we2-key[aria-checked="true"], .we2-key.is-on {
+  background: var(--we2-press); border-color: var(--we2-focus); color: var(--we2-ink);
+}
+.we2-key[data-tone="primary"], .we2-key[data-tone="heat"] {
+  background: var(--we2-heat); border-color: var(--we2-heat); color: var(--we2-heat-ink); font-weight: 700;
+}
+.we2-key[data-tone="primary"]:hover, .we2-key[data-tone="heat"]:hover {
+  border-color: var(--we2-line-hi); background: var(--we2-heat); color: var(--we2-heat-ink);
+}
+.we2-key[data-tone="focus"] { border-color: var(--we2-focus); color: var(--we2-focus); }
+.we2-key[data-tone="focus"]:hover { background: var(--we2-focus); color: var(--we2-on-signal); }
+.we2-key[data-tone="alert"] { border-color: var(--we2-alert); color: var(--we2-alert); }
+.we2-key[data-tone="alert"][aria-pressed="true"] { background: var(--we2-alert-fill); border-color: var(--we2-alert-fill); color: var(--we2-ink); }
+.we2-key:disabled, .we2-key[aria-disabled="true"] {
+  cursor: not-allowed; color: var(--we2-faint); border-color: var(--we2-line-2);
+  background: repeating-linear-gradient(-45deg, var(--we2-line-1) 0 1px, transparent 1px 6px);
+}
+.we2-keys { display: flex; flex-wrap: wrap; gap: var(--we2-s2); }
+.we2-keys[data-joined] { gap: 0; }
+.we2-keys[data-joined] > .we2-key + .we2-key { margin-left: -1px; }
+
+/* ---------- 8. Lists, logs, terminal -------------------------------- */
+.we2-list { display: flex; flex-direction: column; }
+.we2-list__row {
+  display: grid; grid-template-columns: var(--cols, auto 1fr auto); align-items: center; gap: var(--we2-s3);
+  min-height: 30px; padding: 0 var(--we2-s2);
+  border-bottom: 1px solid var(--we2-line-1);
+  position: relative;
+}
+.we2-list__row[aria-selected="true"], .we2-list__row.is-on { background: var(--we2-raise); }
+.we2-list__row[aria-selected="true"]::before, .we2-list__row.is-on::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--we2-focus);
+}
+.we2-list__row[data-state="crit"] { color: var(--we2-alert); }
+
+.we2-log { font-family: var(--we2-font-mono); font-size: var(--we2-t-label); line-height: 1.6; color: var(--we2-text); }
+.we2-log__line { display: grid; grid-template-columns: auto auto 1fr; gap: var(--we2-s3); }
+.we2-log__t { color: var(--we2-dim); font-variant-numeric: tabular-nums; }
+.we2-log__line[data-state="warn"] .we2-log__m { color: var(--we2-signal); }
+.we2-log__line[data-state="crit"] .we2-log__m { color: var(--we2-alert); }
+
+.we2-term {
+  font-family: var(--we2-font-mono); font-size: 13px; line-height: 1.6;
+  color: var(--we2-text); white-space: pre-wrap; word-break: break-word;
+  overflow: hidden;
+}
+.we2-term__line { display: block; }
+.we2-term__p { color: var(--we2-eye); margin-right: var(--we2-s2); }
+.we2-term__line[data-who="op"] .we2-term__p { color: var(--we2-focus); }
+.we2-term__line[data-state="warn"] { color: var(--we2-signal); }
+.we2-term__line[data-state="crit"] { color: var(--we2-alert); }
+.we2-term__line[data-state="ok"]   { color: var(--we2-ok); }
+.we2-caret { display: inline-block; width: 0.6em; height: 1.1em; vertical-align: -0.2em; background: var(--we2-ink); }
+[data-live="true"] .we2-caret { animation: we2-caret 1s steps(1) infinite; }
+
+/* ---------- 9. Plate (the one headline) ---------------------------- */
+.we2-plate {
+  display: flex; align-items: stretch; min-height: 40px;
+  border: 1px solid var(--we2-line-2);
+  background: var(--we2-base);
+}
+.we2-plate__tag { display: flex; align-items: center; padding: 0 var(--we2-s3); background: var(--we2-raise); color: var(--we2-text); font-weight: 700; font-size: var(--we2-t-label); letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
+.we2-plate__text { flex: 1; display: flex; align-items: center; gap: var(--we2-s3); padding: 0 var(--we2-s4); color: var(--we2-ink); font-weight: 600; font-size: 16px; letter-spacing: 0.06em; min-width: 0; }
+.we2-plate__state { display: flex; align-items: center; padding: 0 var(--we2-s4); font-family: var(--we2-font-mono); font-size: var(--we2-t-label); color: var(--we2-dim); border-left: 1px solid var(--we2-line-2); white-space: nowrap; }
+.we2-plate[data-state="warn"] { border-left: 2px solid var(--we2-signal); }
+.we2-plate[data-state="warn"] .we2-plate__tag { color: var(--we2-signal); }
+.we2-plate[data-state="warn"] .we2-plate__state { color: var(--we2-signal); }
+.we2-plate[data-state="crit"] { border-left: 2px solid var(--we2-alert); background: var(--we2-alert-surface); }
+.we2-plate[data-state="crit"] .we2-plate__tag { background: transparent; color: var(--we2-alert); }
+.we2-plate[data-state="crit"] .we2-plate__state { color: var(--we2-alert); }
+.we2-plate[data-state="ok"] .we2-plate__tag { color: var(--we2-ok); }
+.is-blink { animation: we2-blink 0.6s steps(1) 3; }
+
+/* ---------- 10. The 550W eye (SVG classes) ------------------------- */
+.we2-eye { display: block; }
+.we2-eye .eye-tick  { stroke: var(--we2-line-3); stroke-width: 2; }
+.we2-eye .eye-tick.is-major { stroke: var(--we2-ink); }
+.we2-eye .eye-ring  { fill: none; stroke: var(--we2-line-2); stroke-width: 2; }
+.we2-eye .eye-tof   { fill: none; stroke: var(--we2-dim); stroke-width: 3; stroke-dasharray: 6 10; transform-origin: center; transform-box: fill-box; }
+.we2-eye .eye-iris  { fill: var(--we2-eye-deep); transition: fill var(--we2-dur-slow) var(--we2-ease); }
+.we2-eye .eye-iris-ring { fill: none; stroke: var(--we2-eye-deep); stroke-width: 6; transition: stroke var(--we2-dur-slow) var(--we2-ease); }
+.we2-eye .eye-pupil { fill: var(--we2-void); }
+.we2-eye .eye-lens  { fill: var(--we2-ink); opacity: 0.85; }
+.we2-eye[data-state="observe"] .eye-iris,
+.we2-eye[data-state="takeover"] .eye-iris { fill: var(--we2-eye); }
+.we2-eye[data-state="observe"] .eye-iris-ring { stroke: var(--we2-eye); }
+.we2-eye[data-state="observe"] .eye-tof { stroke: var(--we2-eye); animation: we2-spin 12s linear infinite; }
+.we2-eye[data-state="takeover"] .eye-iris-ring,
+.we2-eye[data-state="takeover"] .eye-tof { stroke: var(--we2-eye); }
+.we2-eye[data-state="takeover"] .eye-tick { stroke: var(--we2-eye); }
+.we2-eye[data-state="takeover"] .eye-tof { stroke-dasharray: none; }
+
+/* ---------- 11. Scan sweep (allowlisted loop while scanning) ------- */
+.we2-scan { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.we2-scan::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px;
+  background: var(--we2-signal); opacity: 0;
+}
+[data-scanning="true"] > .we2-scan::before, .we2-scan[data-scanning="true"]::before {
+  opacity: 0.9; animation: we2-sweep 2.4s linear infinite;
+}
+
+/* ---------- 12. Reusable Business FUI Components ------------------- */
+/* Segmented toggle group (buttons or radio labels) */
+.we2-seg-group {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--we2-line-3);
+  border-radius: var(--we2-r-ctl);
+  background: var(--we2-void);
+}
+.we2-seg-group > button,
+.we2-seg-group > label {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  margin: 0;
+}
+.we2-seg-group > button + button,
+.we2-seg-group > label + label {
+  border-left: 1px solid var(--we2-line-2);
+}
+.we2-seg-group > button,
+.we2-seg-group > label > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 6px 15px 4px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--we2-dim);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--we2-dur-fast) var(--we2-ease), color var(--we2-dur-fast) var(--we2-ease), border-color var(--we2-dur-fast) var(--we2-ease);
+}
+.we2-seg-group > label > input {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: 0;
+  overflow: hidden; clip-path: inset(50%);
+}
+.we2-seg-group > button:hover,
+.we2-seg-group > label:hover > span {
+  background: var(--we2-raise);
+  color: var(--we2-ink);
+}
+.we2-seg-group > button[aria-pressed="true"],
+.we2-seg-group > button[aria-checked="true"],
+.we2-seg-group > button[aria-selected="true"],
+.we2-seg-group > label > input:checked + span {
+  background: var(--we2-press);
+  color: var(--we2-ink);
+  border-bottom-color: var(--we2-focus);
+}
+.we2-seg-group > label > input:focus-visible + span {
+  position: relative; z-index: 1;
+  outline: 2px solid var(--we2-focus);
+  outline-offset: -2px;
+}
+
+/* Hard-edged industrial form inputs & selects */
+.we2-field-group {
+  display: grid;
+  gap: 6px;
+  color: var(--we2-dim);
+  font-size: var(--we2-t-label);
+}
+.we2-input,
+.we2-select,
+.we2-textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 7px 10px;
+  border: 1px solid var(--we2-line-3);
+  border-radius: var(--we2-r-ctl);
+  background: var(--we2-raise);
+  color: var(--we2-ink);
+  font-size: 13px;
+  transition: border-color var(--we2-dur-fast) var(--we2-ease), background-color var(--we2-dur-fast) var(--we2-ease);
+}
+.we2-select {
+  appearance: none;
+  padding-right: 30px;
+  cursor: pointer;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--we2-dim) 50%),
+    linear-gradient(135deg, var(--we2-dim) 50%, transparent 50%);
+  background-position:
+    calc(100% - 14px) 50%,
+    calc(100% - 9px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+.we2-select option {
+  background: var(--we2-base);
+  color: var(--we2-ink);
+}
+.we2-textarea { min-height: 92px; font-family: var(--we2-font-code); line-height: 1.5; resize: vertical; }
+.we2-input::placeholder, .we2-textarea::placeholder { color: var(--we2-faint); opacity: 1; }
+.we2-input:hover, .we2-select:hover, .we2-textarea:hover { border-color: var(--we2-line-hi); }
+.we2-input:focus-visible, .we2-select:focus-visible, .we2-textarea:focus-visible {
+  outline: 2px solid var(--we2-focus);
+  outline-offset: 1px;
+  border-color: var(--we2-focus);
+}
+.we2-input[aria-invalid="true"], .we2-select[aria-invalid="true"], .we2-textarea[aria-invalid="true"] {
+  border-color: var(--we2-alert);
+  background-color: var(--we2-alert-surface);
+}
+.we2-field-hint { color: var(--we2-dim); font-size: var(--we2-t-label); line-height: 1.45; }
+.we2-field-error {
+  color: var(--we2-alert);
+  font-size: 13px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--we2-alert);
+}
+
+/* Industrial data table */
+.we2-table { width: 100%; border-collapse: collapse; }
+.we2-table th, .we2-table td {
+  padding: 6px 10px;
+  border-top: 1px solid var(--we2-line-1);
+  text-align: left;
+  vertical-align: middle;
+}
+.we2-table thead th {
+  border-top: 1px solid var(--we2-line-2);
+  border-bottom: 1px solid var(--we2-line-2);
+  background: var(--we2-base);
+  color: var(--we2-dim);
+  font-family: var(--we2-font-latin);
+  font-size: var(--we2-t-micro);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.we2-table tbody tr:hover { background: var(--we2-raise); }
+.we2-table tbody tr[aria-selected="true"],
+.we2-table tbody tr.is-selected { background: var(--we2-press); }
+.we2-table tbody tr[aria-selected="true"] > :first-child,
+.we2-table tbody tr.is-selected > :first-child { position: relative; }
+.we2-table tbody tr[aria-selected="true"] > :first-child::before,
+.we2-table tbody tr.is-selected > :first-child::before {
+  content: ""; position: absolute; inset: 0 auto 0 0;
+  width: 2px; background: var(--we2-focus); pointer-events: none;
+}
+
+/* Dialog */
+.we2-dialog {
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--we2-line-3);
+  border-top: 2px solid var(--we2-focus);
+  background: var(--we2-base);
+  color: var(--we2-ink);
+}
+.we2-dialog[data-tone="heat"]  { border-top-color: var(--we2-heat); }
+.we2-dialog[data-tone="alert"] { border-top-color: var(--we2-alert); }
+.we2-dialog::backdrop { background: color-mix(in srgb, var(--we2-void) 82%, transparent); }
+.we2-dialog__head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--we2-line-2);
+  background: var(--we2-raise);
+}
+.we2-dialog__head h2 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.04em; color: var(--we2-ink); }
+.we2-dialog__body { padding: 16px 18px; color: var(--we2-text); font-size: 14px; line-height: 1.55; }
+.we2-dialog__foot {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--we2-line-2);
+  background: var(--we2-void);
+}
+.we2-dialog--stage {
+  width: min(1600px, 97vw);
+  height: 94dvh;
+  max-width: 100%;
+  max-height: 100dvh;
+}
+.we2-dialog--stage[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+
+/* Side inspection drawer */
+.we2-drawer {
+  display: flex; flex-direction: column; min-width: 0;
+  border-left: 1px solid var(--we2-line-2);
+  background: var(--we2-base);
+}
+.we2-drawer[hidden] { display: none !important; }
+.we2-drawer__head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--we2-line-2);
+  background: var(--we2-raise);
+}
+.we2-drawer__body { flex: 1; min-height: 0; padding: 16px 18px; }
+
+/* Status toast */
+.we2-toast {
+  position: fixed; z-index: 20;
+  right: 16px; bottom: 16px;
+  display: flex; align-items: center; gap: 12px;
+  max-width: min(460px, calc(100% - 32px));
+  padding: 8px 10px 8px 14px;
+  border: 1px solid var(--we2-line-3);
+  border-left: 3px solid var(--we2-ok);
+  background: var(--we2-raise);
+  color: var(--we2-ink);
+}
+.we2-toast[hidden] { display: none !important; }
+.we2-toast[data-tone="focus"]  { border-left-color: var(--we2-focus); }
+.we2-toast[data-tone="signal"] { border-left-color: var(--we2-signal); }
+.we2-toast[data-tone="alert"]  { border-left-color: var(--we2-alert); background: var(--we2-alert-surface); }
+.we2-toast__text { margin: 0; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.we2-toast button { flex: none; }
+
+/* ---------- 13. Entrance, freeze, reduced motion ------------------- */
+/* Never hide [data-reveal] via clip-path before JS paints: .we2-ruled uses
+   var(--we2-line-2) as its parent ground, so clipping children exposes gray voids.
+   Content is 100% visible by default; live boots apply a subtle non-clipping register-in. */
+[data-reveal] { opacity: 1; }
+.we2-animating [data-reveal] { animation: we2-enter var(--we2-dur-base) var(--we2-ease) both; }
+
+[data-frozen="true"] *, [data-frozen="true"] *::before, [data-frozen="true"] *::after { animation-play-state: paused !important; }
+
+@keyframes we2-enter { from { opacity: 0.86; } to { opacity: 1; } }
+@keyframes we2-caret { 50% { opacity: 0; } }
+@keyframes we2-blink { 50% { opacity: 0.15; } }
+@keyframes we2-spin  { to { transform: rotate(360deg); } }
+@keyframes we2-sweep { from { transform: translateY(0); } to { transform: translateY(var(--sweep, 1080px)); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .we2 *, .we2 *::before, .we2 *::after { animation: none !important; transition: none !important; }
+}

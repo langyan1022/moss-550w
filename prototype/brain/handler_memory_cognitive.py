@@ -17,6 +17,7 @@ from local_overview import local_clock_reply
 from memory_store import find_memory, remove_memory, save_memory, select_memories
 from sag_sources import add_knowledge_folder, ingest_url_to_sag, sync_all_knowledge_folders, sync_knowledge_folder
 from tool_result import ToolResult
+from wireframe_catalog import extract_wireframes_from_sag_hits, merge_wireframe_items
 
 if TYPE_CHECKING:
     from brain.handlers import BrainTurnContext
@@ -275,8 +276,22 @@ async def _h_search_knowledge(ctx: BrainTurnContext, args: dict) -> ToolResult:
     res = ctx.moss.sag.search(
         q, limit=6, hops=1, touch=False, owner_code=ctx.turn_owner, include_public=True,
     )
+    direct_visible = (
+        [x for x in (res.get("direct") or []) if x.get("source") in SAG_PUBLIC_SOURCES]
+        if (ctx.ignore_memory or not ctx.allow_own_personal)
+        else list(res.get("direct") or [])
+    )
+    wf_items = extract_wireframes_from_sag_hits(direct_visible, explicit=True)
+    if wf_items:
+        try:
+            cur_row = ctx.current_row()
+            merged_wf = merge_wireframe_items(cur_row.get("wireframes"), wf_items)
+            if merged_wf:
+                ctx.moss._update(cur_row, wireframes=merged_wf)
+        except Exception:
+            pass
     if ctx.ignore_memory or not ctx.allow_own_personal:
-        d_pub = [x for x in (res.get("direct") or []) if x.get("source") in SAG_PUBLIC_SOURCES]
+        d_pub = direct_visible
         h_pub = [x for x in (res.get("hyperedge") or []) if x.get("source") in SAG_PUBLIC_SOURCES]
         if not d_pub and not h_pub:
             return ToolResult.soft_error(f"公开文档知识库中暂未检索到与「{q}」相关的条目。", target=q)

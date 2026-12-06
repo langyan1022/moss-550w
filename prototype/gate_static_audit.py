@@ -17,7 +17,7 @@ import sys
 from time import perf_counter
 
 ROOT = Path(__file__).resolve().parent
-MAX_ACTIVE_VERIFIERS = 58
+MAX_ACTIVE_VERIFIERS = 59
 FUI_PUBLIC = ROOT / "fui" / "public"
 FUI_LINT = Path(
     os.environ.get("MOSS_FUI_LINT")
@@ -68,6 +68,8 @@ LEAF_NO_BRAIN_MODULES = (
     "emotion_timeline.py",
     "system_readiness.py",
     "mission_presets.py",
+    "wireframe_catalog.py",
+    "we2_theme_routes.py",
 )
 
 FILE_LINE_LIMITS = {
@@ -94,6 +96,8 @@ FILE_LINE_LIMITS = {
     "emotion_timeline.py": 380,
     "system_readiness.py": 300,
     "mission_presets.py": 280,
+    "wireframe_catalog.py": 480,
+    "we2_theme_routes.py": 220,
     "proactive_pulse.py": 920,
     "soul_memory.py": 850,
     "media_chat.py": 1150,

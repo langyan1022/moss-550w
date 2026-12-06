@@ -382,7 +382,16 @@ def score_sag_candidates(
         if len(row) > 9:
             rec["source_ref"] = row[9]
         by_id[eid] = rec
-        if base_score >= 0.14 or matched_ents:
+        if source == "wireframe":
+            if neural_scores:
+                admitted = (n_sim >= 0.545 and base_score >= 0.36) or (
+                    vec_sim >= 0.20 and fts_s >= 0.70 and base_score >= 0.28
+                )
+            else:
+                admitted = base_score >= 0.22 and (fts_s >= 0.65 or vec_sim >= 0.18 or bool(matched_ents))
+        else:
+            admitted = base_score >= 0.14 or bool(matched_ents)
+        if admitted:
             scored.append(rec)
 
     scored.sort(key=lambda r: (-r["score"], -r["id"]))
@@ -461,7 +470,18 @@ def filter_auto_recall_hits(
 
     direct = [x for x in (raw.get("direct") or []) if _eligible(x, False)][:limit]
     seen_ids = {x["id"] for x in direct}
-    hyper = [x for x in (raw.get("hyperedge") or []) if x["id"] not in seen_ids and _eligible(x, True)][:max(1, limit - len(direct))]
+    has_seed = bool(direct) or any(
+        (allow_private or x.get("source") in SAG_PUBLIC_SOURCES)
+        and (
+            float(x.get("score") or 0.0) >= min_score
+            or (bool(x.get("matched_entities")) and float(x.get("score") or 0.0) >= max(0.24, min_score * 0.7))
+        )
+        for x in (raw.get("direct") or [])
+    )
+    hyper = (
+        [x for x in (raw.get("hyperedge") or []) if x["id"] not in seen_ids and _eligible(x, True)][:max(1, limit - len(direct))]
+        if has_seed else []
+    )
     return direct, hyper
 
 

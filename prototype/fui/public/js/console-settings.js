@@ -31,6 +31,22 @@ export function createSettingsController({ onPreviewEmotion, stage } = {}) {
   if (!dialog || !providerSection || !librarySection) return { syncVisibility() {}, refreshEmotions() {} };
 
   const stageReveal = get('set-stage-reveal');
+  const themeGroup = get('set-theme-group');
+  const themeButtons = themeGroup ? [...themeGroup.querySelectorAll('[data-theme-switch]')] : [];
+  const syncThemeButtons = (active = 'we1') => {
+    for (const btn of themeButtons) btn.setAttribute('aria-checked', String(btn.dataset.themeSwitch === active));
+  };
+  syncThemeButtons('we1');
+  for (const btn of themeButtons) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.themeSwitch;
+      if (!['we1', 'we2-a', 'we2-b'].includes(next)) return;
+      try { localStorage.setItem('moss.theme', next); } catch { /* ignore */ }
+      document.cookie = `moss_fui_theme=${encodeURIComponent(next)}; Path=/; SameSite=Lax; Max-Age=31536000`;
+      syncThemeButtons(next);
+      if (next !== 'we1') location.assign(`/?theme=${encodeURIComponent(next)}`);
+    });
+  }
   let pendingRevealMode = null;
   stageReveal?.addEventListener('change', () => { pendingRevealMode = stageReveal.value; });
   dialog.addEventListener('close', () => {

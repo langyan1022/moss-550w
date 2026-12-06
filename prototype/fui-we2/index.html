@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN" class="we2" data-scene="550w" data-layout="tri-wing">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>550W MOSS 智能量子终端 · WE2 FUI Console</title>
+  <link rel="icon" href="./vendor/we2/logos/550w.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./vendor/we2/we2.css">
+  <link rel="stylesheet" href="./vendor/we2/we2-components.css">
+  <link rel="stylesheet" href="./styles/we2-moss.css">
+</head>
+<body class="we2-moss-body" data-auth-role="C" data-zen="false" data-drawer-open="false" data-cinema-log="false" data-mobile-view="dialogue" data-backend="connecting">
+  <div class="we2-moss-shell" id="we2-shell">
+
+    <!-- Two-Tier Wandering Earth II Film Command Masthead -->
+    <header class="we2-moss-masthead" id="we2-masthead" role="banner">
+      <!-- Tier 1: Ultra-Clean Operations & Scene Control Strip -->
+      <div class="we2-moss-utilbar">
+        <div class="we2-moss-utilbar__left">
+          <span class="we2-logo we2-moss-ueg" data-ink="ueg" data-logo="ueg-emblem" style="--ar:0.857" role="img" aria-label="UEG 地球联合政府" title="United Earth Government · 地球联合政府"></span>
+          <span class="we2-moss-station-crumb">UEG · BSC-IQC · 550W</span>
+          <span class="we2-kicker" id="we2-link-kicker" data-tone="line">CONNECTING</span>
+          <!-- Live 2-Track TX / RX Quantum Telemetry Packet Bridge -->
+          <div class="we2-txrx we2-moss-hide-md" id="we2-txrx" data-activity="idle" title="550W 双向遥测帧通道 · UPLINK / DOWNLINK" aria-hidden="true">
+            <div class="we2-txrx__row" data-dir="tx">
+              <span class="we2-txrx__lbl">TX</span>
+              <span class="we2-txrx__track"><i class="we2-txrx__pip"></i><i class="we2-txrx__pip we2-txrx__pip--b"></i></span>
+            </div>
+            <div class="we2-txrx__row" data-dir="rx">
+              <span class="we2-txrx__lbl">RX</span>
+              <span class="we2-txrx__track"><i class="we2-txrx__pip"></i><i class="we2-txrx__pip we2-txrx__pip--b"></i></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 5 Official WE2 Scene Presets + 3 Spatial Layout Editions Hot-Switch -->
+        <div class="we2-moss-mode-cluster">
+          <div class="we2-seg-group we2-moss-scene-bar" id="we2-scene-bar" role="group" aria-label="视觉场景预设">
+            <button type="button" data-scene-btn="550w" aria-pressed="true" title="550W 量子终端">550W</button>
+            <button type="button" data-scene-btn="paris" aria-pressed="false" title="巴黎飞控中心">PARIS</button>
+            <button type="button" data-scene-btn="earth-wall" aria-pressed="false" title="推进监视墙">EARTH</button>
+            <button type="button" data-scene-btn="elevator" aria-pressed="false" title="太空电梯调度">ELEV</button>
+            <button type="button" data-scene-btn="optical" aria-pressed="false" title="北弧光学复核 · OPTICAL">OPT</button>
+          </div>
+          <div class="we2-seg-group we2-moss-layout-bar" id="we2-layout-bar" role="group" aria-label="三皮肤与布局版式切换">
+            <button type="button" data-theme-we1 data-i18n="head.theme_we1" data-i18n-title="head.theme_we1_title" aria-pressed="false" title="切回 WE1 经典驾驶舱 (/?theme=we1)">WE1</button>
+            <button type="button" data-layout-btn="tri-wing" data-i18n="head.layout_a" aria-pressed="true" title="版式 A · 飞控三翼席（Alt+1）：经典三栏工程驾驶席">A 三翼</button>
+            <button type="button" data-layout-btn="cinema-stage" data-i18n="head.layout_b" aria-pressed="false" title="版式 B · 全景沉浸剧场（Alt+2）：100% 全屏 550W 实景 + 无框 HUD + 右翼 ∞ 核心与 TH/RX/CH 公报 + 底部电影字幕">B 剧场</button>
+          </div>
+        </div>
+
+        <!-- Global Console Actions (3 Calm Functional Zones) -->
+        <div class="we2-moss-head-actions">
+          <button class="we2-key we2-moss-key-sm" type="button" id="we2-live-btn" aria-pressed="false" data-i18n="head.live" data-i18n-title="head.live_title" title="云端全双工实时对话 · Cloud LIVE">LIVE</button>
+          <button class="we2-key we2-moss-key-sm we2-moss-key-ghost" type="button" id="we2-mute-btn" aria-pressed="false" data-i18n="head.mute" data-i18n-title="head.mute_title" title="临时静音播报 (Ctrl+Shift+M)">静音</button>
+          <span class="we2-moss-head-div we2-moss-hide-sm" aria-hidden="true"></span>
+          <button class="we2-key we2-moss-key-sm we2-moss-key-ghost we2-moss-hide-sm" type="button" id="we2-bay-btn" aria-pressed="false" data-i18n="head.bay" data-i18n-title="head.bay_title" title="独立光学检视舱：媒体播放 · 影像复核 · 图文档案 · 3D 线框">检视舱</button>
+          <button class="we2-key we2-moss-key-sm we2-moss-key-ghost we2-moss-hide-sm we2-moss-hide-min" type="button" id="we2-badge-btn" data-i18n="head.badge" data-i18n-title="head.badge_title" title="BSC · IQC 数字工牌与权限">工牌</button>
+          <button class="we2-key we2-moss-key-sm we2-moss-key-ghost we2-moss-hide-min" type="button" id="we2-brain-btn" data-cs-only="true" data-i18n="head.brain" data-i18n-title="head.brain_title" title="550W 认知大脑中枢 · Brain Hub">大脑</button>
+          <a class="we2-key we2-moss-key-sm we2-moss-key-ghost we2-moss-hide-sm we2-moss-hide-min" id="we2-wall-link" href="./wall.html" data-i18n="head.wall" data-i18n-title="head.wall_title" title="打开 16:9 态势大屏">态势墙</a>
+          <button class="we2-key we2-moss-key-sm we2-moss-key-ghost we2-moss-hide-sm" type="button" id="we2-zen-btn" aria-pressed="false" data-i18n="head.zen" data-i18n-title="head.zen_title" title="沉浸专注模式 (Alt+Z)">ZEN</button>
+          <span class="we2-moss-head-div we2-moss-hide-sm" aria-hidden="true"></span>
+          <button class="we2-key we2-moss-key-sm" type="button" id="we2-auth-btn" data-i18n-title="head.auth_title" title="身份授权与切换">
+            <span class="we2-dot" id="we2-auth-dot" data-state="stale" aria-hidden="true"></span>
+            <span id="we2-auth-label">AUTH</span>
+          </button>
+          <button class="we2-key we2-moss-key-sm we2-moss-key-ghost we2-moss-hide-sm we2-moss-hide-min" type="button" id="we2-cmdk-btn" data-i18n="head.cmdk" data-i18n-title="head.cmdk_title" title="全局命令面板 (Ctrl+K)">⌘K</button>
+          <button class="we2-key we2-moss-key-sm we2-moss-key-ghost we2-moss-hide-min" type="button" id="we2-lang-btn" data-i18n="head.lang" data-i18n-title="head.lang_title" title="切换中英文 · Switch ZH/EN">中/EN</button>
+          <button class="we2-key we2-moss-key-sm we2-moss-key-ghost" type="button" id="we2-settings-btn" data-i18n="head.settings" data-i18n-title="head.settings_title" title="系统、语音与扩展设置">设置</button>
+          <div class="we2-moss-win-controls" id="we2-win-controls" hidden>
+            <button type="button" class="we2-key we2-moss-win-btn" id="we2-win-min" aria-label="最小化窗口">─</button>
+            <button type="button" class="we2-key we2-moss-win-btn" id="we2-win-max" aria-label="最大化或还原窗口" aria-pressed="false">□</button>
+            <button type="button" class="we2-key we2-moss-win-btn" id="we2-win-close" data-tone="alert" aria-label="隐藏至托盘">×</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tier 2: Iconic Wandering Earth II Red-Spine Identity Lockup + Mission Chronograph -->
+      <div class="we2-moss-herobar">
+        <div class="we2-moss-brand">
+          <span class="we2-mast-spine" aria-hidden="true"></span>
+          <button type="button" class="we2-moss-brand-btn" id="we2-brand-replay" data-i18n-title="brand.replay" data-i18n-aria="brand.replay" title="重播 550W 开机影像" aria-label="重播 550W 开机影像">
+            <span class="we2-logo we2-moss-logo" data-ink="eye" data-logo="550w" style="--ar:3.094" aria-hidden="true"></span>
+          </button>
+          <span class="we2-moss-head-sep" aria-hidden="true"></span>
+          <!-- Preserved Native Animated Beijing Space Center (BSC) Vector Wordmark -->
+          <img class="we2-moss-bsc-anim" id="we2-bsc-anim" src="./vendor/we2/logos/bsc-wordmark-white.anim.svg" width="149" height="35" alt="北京航天中心 BEIJING SPACE CENTER" title="北京航天中心 · BEIJING SPACE CENTER">
+          <span class="we2-moss-head-sep we2-moss-hide-sm" aria-hidden="true"></span>
+          <div class="we2-head__title we2-moss-title we2-moss-hide-sm">
+            <div class="we2-bi" data-size="s">
+              <span class="we2-bi__zh" data-i18n="brand.title_zh">550W 智能量子终端</span>
+              <span class="we2-bi__en" data-i18n="brand.title_en">INTELLIGENT QUANTUM COMPUTER · MOSS</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quiet Aerospace Coordinate & Mission Epoch Bridge (Wide Viewports) -->
+        <div class="we2-mast-datum" aria-hidden="true">
+          <span class="we2-mast-datum__rule"></span>
+          <span class="we2-mast-datum__seg">UEG-CHN · BEIJING 39°54'N 116°24'E</span>
+          <span class="we2-mast-datum__slash">/</span>
+          <span class="we2-mast-datum__seg we2-mast-datum__seg--hi">EPOCH 2044 · 550W-CORE</span>
+          <span class="we2-mast-datum__rule"></span>
+        </div>
+
+        <!-- Iconic Wandering Earth II Red-Spine Mission Chronograph (Click: CST -> UTC -> 2044 Crisis Countdown) -->
+        <button type="button" class="we2-chrono" id="we2-chrono" data-chrono-mode="cst" title="点击切换时标模式：北京时间 CST / 协调世界时 UTC / 2044 太空电梯危机倒计时" aria-label="任务纪元与北京时间，点击切换时标模式">
+          <span class="we2-chrono__datum">
+            <span class="we2-chrono__date-row">
+              <span class="we2-chrono__sq" aria-hidden="true"></span>
+              <span class="we2-chrono__date" id="we2-chrono-date">2026 年 12 月 06 日</span>
+              <span class="we2-chrono__weekday" id="we2-chrono-weekday">SUN</span>
+            </span>
+            <span class="we2-chrono__sub">
+              <span class="we2-chrono__tz" id="we2-chrono-tz">CST +08</span>
+              <span class="we2-chrono__sep" aria-hidden="true">/</span>
+              <span class="we2-chrono__utc" id="we2-utc-clock">UTC 00:00:00</span>
+            </span>
+          </span>
+          <span class="we2-chrono__spine" aria-hidden="true"></span>
+          <span class="we2-chrono__clock">
+            <span class="we2-chrono__digits-row">
+              <span class="we2-chrono__hms we2-num" id="we2-chrono-hms">00:00:00</span>
+              <span class="we2-chrono__tenth we2-num" id="we2-chrono-tenth">.0</span>
+            </span>
+            <span class="we2-chrono__sec-track" aria-hidden="true">
+              <i class="we2-chrono__sec-fill" id="we2-chrono-secbar"></i>
+            </span>
+          </span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Narrow-Screen Single-Column View Switcher (<= 1024px) -->
+    <nav class="we2-moss-mobile-nav" id="we2-mobile-nav" role="tablist" aria-label="移动端视图切换">
+      <button type="button" class="we2-moss-mobile-tab" role="tab" data-mobile-tab="dialogue" aria-selected="true" data-i18n="mob.dialogue">对话 TERMINAL</button>
+      <button type="button" class="we2-moss-mobile-tab" role="tab" data-mobile-tab="stage" aria-selected="false" data-i18n="mob.stage">视场 STAGE</button>
+      <button type="button" class="we2-moss-mobile-tab" role="tab" data-mobile-tab="ops" aria-selected="false" data-i18n="mob.ops">运维 OPS</button>
+    </nav>
+
+    <!-- Main 3-Column Ruled Console Grid -->
+    <main class="we2-ruled we2-moss-grid" id="we2-main-grid">
+      <!-- Left Wing: Stage (550W 3D / Neural / Optical) + 4-Ch Device Telemetry + Single VOX/Media Slot -->
+      <aside class="we2-cell we2-moss-left" id="we2-left-rail" aria-label="主视场与硬件遥测">
+        <div class="we2-moss-stage-slot" id="we2-stage-root"></div>
+        <div class="we2-moss-device-slot" id="we2-device-root"></div>
+        <div class="we2-moss-vox-slot" id="we2-vox-root"></div>
+      </aside>
+
+      <!-- Centre Wing: Core Dialogue Stream + OP> Command Bar -->
+      <section class="we2-cell we2-moss-centre" id="we2-dialogue-root" aria-label="核心对话终端"></section>
+
+      <!-- Right Wing: 4-Tab Operations Rail (OPS / BRAIN / CHATS / LOGS) -->
+      <aside class="we2-cell we2-moss-right" id="we2-ops-root" aria-label="运维控制台"></aside>
+
+      <!-- Cinema Stage Right-Flank Control-Room TH/RX/CH Telemetry Bulletins (Visible only in B when pod is collapsed) -->
+      <aside class="we2-cinema-bulletins" id="we2-cinema-bulletins" aria-label="实时显存与回执运行通告"></aside>
+    </main>
+
+    <!-- Single Bottom Status Plate + Inline Proactive Pulse Strip -->
+    <footer class="we2-moss-foot" role="contentinfo">
+      <div class="we2-plate" id="we2-plate" data-state="ok">
+        <span class="we2-plate__tag" id="we2-plate-tag">550W · CORE</span>
+        <span class="we2-plate__text" id="we2-plate-text">系统就绪 · 等待指令接入</span>
+        <div class="we2-moss-pulse-strip" id="we2-pulse-strip" hidden>
+          <span class="we2-code-badge" data-tone="signal">PULSE</span>
+          <span class="we2-moss-pulse-msg" id="we2-pulse-text"></span>
+          <button type="button" class="we2-key we2-moss-key-xs" id="we2-pulse-open" data-i18n="pulse.view">查看</button>
+          <button type="button" class="we2-key we2-moss-key-xs" id="we2-pulse-ack" data-i18n="pulse.ack">确认</button>
+        </div>
+        <span class="we2-plate__state" id="we2-plate-state">STANDBY</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Modal 1: 4-Char Authorization Gate -->
+  <dialog class="we2-dialog" id="we2-dlg-auth" data-tone="alert" data-required="false" aria-labelledby="we2-auth-dlg-title">
+    <header class="we2-dialog__head">
+      <h2 id="we2-auth-dlg-title" data-i18n="auth.title">550W 操作员身份授权 · OPERATOR AUTH</h2>
+      <button type="button" class="we2-key we2-moss-key-sm" id="we2-auth-close-btn" data-dialog-close data-i18n="dlg.close" aria-label="关闭授权窗口">关闭</button>
+    </header>
+    <form id="we2-auth-form" autocomplete="off">
+      <div class="we2-dialog__body we2-moss-dlg-stack">
+        <div class="we2-auth-tiers" aria-hidden="true">
+          <div class="we2-auth-tier" data-tier="cs"><strong>CS</strong><span>实验室管理员 · 完整运维与大脑</span></div>
+          <div class="we2-auth-tier" data-tier="c"><strong>C</strong><span>访客操作员 · 独立会话与记忆</span></div>
+        </div>
+        <p class="we2-field-hint" id="we2-auth-hint">输入 4 位授权码接入终端：输入管理员码（如 MOSS）获取 CS 权限，或任意 4 位码进入独立 C 级工作席。</p>
+        <div class="we2-moss-auth-current" id="we2-auth-current" hidden></div>
+        <label class="we2-field-group">
+          <span>4 位授权码 · ACCESS CODE</span>
+          <input class="we2-input we2-moss-code-input" id="we2-auth-code" type="text" maxlength="4" minlength="4" inputmode="text" placeholder="例如 MOSS 或 TEST" required>
+        </label>
+        <label class="we2-field-group" id="we2-auth-pass-wrap" hidden>
+          <span>附加口令 · PASSWORD (可选)</span>
+          <input class="we2-input" id="we2-auth-password" type="password" autocomplete="current-password" placeholder="若已配置管理口令则填写">
+        </label>
+        <p class="we2-field-error" id="we2-auth-error" role="alert" hidden><span></span></p>
+      </div>
+      <footer class="we2-dialog__foot">
+        <button type="button" class="we2-key" id="we2-auth-logout-btn" data-i18n="auth.logout" hidden>注销当前会话</button>
+        <button type="button" class="we2-key" id="we2-auth-cancel-btn" data-dialog-close data-i18n="dlg.cancel">取消</button>
+        <button type="submit" class="we2-key" data-tone="primary" id="we2-auth-submit-btn" data-i18n="auth.submit">核验接入 AUTH</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Modal 2: Ctrl+K Command Palette -->
+  <dialog class="we2-dialog we2-moss-dlg-cmdk" id="we2-dlg-cmdk" aria-labelledby="we2-cmdk-title">
+    <header class="we2-dialog__head">
+      <h2 id="we2-cmdk-title" data-i18n="cmdk.title">指令快速调度 · COMMAND PALETTE</h2>
+      <span class="we2-code-badge" data-tone="ueg">CTRL+K</span>
+    </header>
+    <div class="we2-dialog__body we2-moss-cmdk-body">
+      <input class="we2-input" id="we2-cmdk-input" type="text" autocomplete="off" data-i18n-placeholder="cmdk.placeholder" placeholder="筛选命令、场景、视图、战术模式、大脑模块或直接提问…">
+      <div class="we2-list we2-moss-cmdk-list" id="we2-cmdk-list" role="listbox" aria-label="命令候选列表"></div>
+    </div>
+    <footer class="we2-dialog__foot we2-moss-cmdk-foot">
+      <span class="we2-field-hint" data-i18n="cmdk.hint">↑↓ 选择 · Enter 执行 · Esc 关闭</span>
+      <button type="button" class="we2-key we2-moss-key-sm" data-dialog-close data-i18n="dlg.close">关闭</button>
+    </footer>
+  </dialog>
+
+  <!-- Modal 3: 5-Tab Cognitive Brain Hub (CS-Only Guarded) -->
+  <dialog class="we2-dialog we2-dialog--stage we2-moss-dlg-brain" id="we2-dlg-brain" aria-labelledby="we2-brain-title">
+    <header class="we2-dialog__head">
+      <h2 id="we2-brain-title" data-i18n="brain.title">550W 认知大脑中枢 · BRAIN HUB</h2>
+      <button type="button" class="we2-key we2-moss-key-sm" data-dialog-close data-i18n="dlg.close">关闭</button>
+    </header>
+    <div class="we2-dialog__body we2-moss-brain-body" id="we2-brain-body"></div>
+  </dialog>
+
+  <!-- Modal 4: 7-Tab Full-Parity Console Settings Workbench -->
+  <dialog class="we2-dialog we2-dialog--stage we2-moss-dlg-settings" id="we2-dlg-settings" aria-labelledby="we2-settings-title">
+    <header class="we2-dialog__head">
+      <div class="we2-moss-viewer-head">
+        <span class="we2-code-badge" data-tone="ueg">SYS-CFG</span>
+        <h2 id="we2-settings-title" data-i18n="settings.title">系统与扩展控制台 · CONSOLE SETTINGS</h2>
+      </div>
+      <div class="we2-keys">
+        <span class="we2-label">550W // WORKBENCH</span>
+        <button type="button" class="we2-key we2-moss-key-sm" data-dialog-close data-i18n="dlg.close">关闭</button>
+      </div>
+    </header>
+    <div class="we2-moss-set-shell">
+      <nav class="we2-moss-set-tabs" id="we2-settings-tabs" role="tablist" aria-label="设置面板分类">
+        <button type="button" class="we2-moss-set-tab" role="tab" data-settings-tab="display" aria-selected="true">
+          <span class="we2-set-nav__idx">01</span>
+          <span class="we2-set-nav__meta"><b data-i18n="settings.tab.display">显示与场景</b><small data-i18n="settings.sub.display">WE2 主题 · 布局 · H50 点阵</small></span>
+        </button>
+        <button type="button" class="we2-moss-set-tab" role="tab" data-settings-tab="voice" aria-selected="false">
+          <span class="we2-set-nav__idx">02</span>
+          <span class="we2-set-nav__meta"><b data-i18n="settings.tab.voice">语音与情感</b><small data-i18n="settings.sub.voice">声学引擎 · 18 维情感 · 词典</small></span>
+        </button>
+        <button type="button" class="we2-moss-set-tab" role="tab" data-settings-tab="providers" aria-selected="false" data-cs-only="true">
+          <span class="we2-set-nav__idx">03</span>
+          <span class="we2-set-nav__meta"><b data-i18n="settings.tab.providers">模型与性格</b><small data-i18n="settings.sub.providers">推理核心 · 性格预设 · 服务商</small></span>
+        </button>
+        <button type="button" class="we2-moss-set-tab" role="tab" data-settings-tab="media" aria-selected="false" data-cs-only="true">
+          <span class="we2-set-nav__idx">04</span>
+          <span class="we2-set-nav__meta"><b data-i18n="settings.tab.media">媒体与曲库</b><small data-i18n="settings.sub.media">本地目录 · Navidrome · 在线源</small></span>
+        </button>
+        <button type="button" class="we2-moss-set-tab" role="tab" data-settings-tab="geo" aria-selected="false">
+          <span class="we2-set-nav__idx">05</span>
+          <span class="we2-set-nav__meta"><b data-i18n="settings.tab.geo">城市与定位</b><small data-i18n="settings.sub.geo">点阵地图 · 34 省市 · 气象台</small></span>
+        </button>
+        <button type="button" class="we2-moss-set-tab" role="tab" data-settings-tab="badge" aria-selected="false">
+          <span class="we2-set-nav__idx">06</span>
+          <span class="we2-set-nav__meta"><b data-i18n="settings.tab.badge">工牌与门禁</b><small data-i18n="settings.sub.badge">BSC 身份卡 · 证件照 · 授权码</small></span>
+        </button>
+        <button type="button" class="we2-moss-set-tab" role="tab" data-settings-tab="system" aria-selected="false">
+          <span class="we2-set-nav__idx">07</span>
+          <span class="we2-set-nav__meta"><b data-i18n="settings.tab.system">系统与演练</b><small data-i18n="settings.sub.system">主机自检 · 桌面桥接 · SIM</small></span>
+        </button>
+      </nav>
+      <div class="we2-moss-set-main">
+        <div class="we2-dialog__body we2-moss-settings-body we2-moss-scroll" id="we2-settings-tab-body"></div>
+        <footer class="we2-dialog__foot we2-moss-set-foot">
+          <p class="we2-field-hint" id="we2-set-c-note" data-i18n="settings.c_note" hidden>当前为 C 级操作员视图，管理员专用配置已按 RBAC 策略安全隐藏。</p>
+          <button type="button" class="we2-key" data-dialog-close data-i18n="dlg.done">完成</button>
+        </footer>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal 5: Authentic Wandering Earth II Dual-Sided BSC · IQC Personnel Access Badge -->
+  <dialog class="we2-dialog we2-moss-dlg-badge" id="we2-dlg-badge" aria-labelledby="we2-badge-title">
+    <header class="we2-dialog__head">
+      <div class="we2-moss-viewer-head">
+        <span class="we2-code-badge" data-tone="ueg">AUTH-ID</span>
+        <h2 id="we2-badge-title">BSC · IQC 人员通行工牌与权限核验</h2>
+      </div>
+      <div class="we2-keys">
+        <span class="we2-label" id="we2-badge-meta">CODE-128B</span>
+        <button type="button" class="we2-key we2-moss-key-sm" data-dialog-close data-i18n="dlg.close">关闭</button>
+      </div>
+    </header>
+    <div class="we2-dialog__body we2-moss-badge-dlg-body we2-moss-scroll">
+      <div class="we2-id-stage" id="we2-badge-stage" data-view="dual"></div>
+      <div class="we2-badge-greeting">
+        <span class="we2-tag" data-state="ok">MOSS VOICE</span>
+        <p class="we2-badge-greeting__text" id="we2-badge-greeting"></p>
+      </div>
+    </div>
+    <footer class="we2-dialog__foot we2-moss-badge-dlg-foot">
+      <div class="we2-keys">
+        <button type="button" class="we2-key we2-moss-key-sm" id="we2-badge-dual" aria-pressed="true">单面放大</button>
+        <button type="button" class="we2-key we2-moss-key-sm" id="we2-badge-flip">翻转背面</button>
+        <button type="button" class="we2-key we2-moss-key-sm" data-tone="focus" id="we2-badge-speak">试听问候语</button>
+        <button type="button" class="we2-key we2-moss-key-sm" id="we2-badge-edit">修改工牌</button>
+      </div>
+      <button type="button" class="we2-key" data-tone="primary" id="we2-badge-verify">确认身份 · 进入控制台</button>
+    </footer>
+  </dialog>
+
+  <!-- Modal 6: Full-Stage Viewer (Opening MP4 / Forecast / Status / Bilibili / Document / Image) -->
+  <dialog class="we2-dialog we2-dialog--stage" id="we2-dlg-viewer" aria-labelledby="we2-viewer-title">
+    <header class="we2-dialog__head">
+      <div class="we2-moss-viewer-head">
+        <span class="we2-code-badge" id="we2-viewer-kind" data-tone="focus">VIEW</span>
+        <h2 id="we2-viewer-title" data-i18n="viewer.title">全幅检视器 · STAGE VIEWER</h2>
+      </div>
+      <div class="we2-keys">
+        <button type="button" class="we2-key we2-moss-key-sm" id="we2-viewer-copy" data-i18n="viewer.copy" hidden>复制内容</button>
+        <a class="we2-key we2-moss-key-sm" id="we2-viewer-ext" href="#" target="_blank" rel="noopener noreferrer" data-i18n="viewer.ext" hidden>外部打开</a>
+        <button type="button" class="we2-key we2-moss-key-sm" data-dialog-close data-i18n="dlg.close">关闭</button>
+      </div>
+    </header>
+    <div class="we2-dialog__body we2-moss-viewer-body we2-moss-scroll" id="we2-viewer-body"></div>
+  </dialog>
+
+  <!-- Single Floating Toast -->
+  <div class="we2-toast" id="we2-toast" role="status" aria-live="polite" hidden>
+    <p class="we2-toast__text" id="we2-toast-text"><span></span></p>
+    <button type="button" class="we2-key we2-moss-key-sm" id="we2-toast-close" data-i18n="dlg.close">关闭</button>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

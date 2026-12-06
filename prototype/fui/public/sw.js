@@ -65,6 +65,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (req.method !== 'GET') return;
+  if (url.searchParams.has('theme')) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/media/') || url.pathname.startsWith('/drafts/')) return;
   if (url.pathname === '/sw.js' || url.pathname === '/manifest.webmanifest') return;
 

@@ -28,6 +28,7 @@ import {
   buildTurnAutoSignature,
 } from './hud/card-builders.js';
 import { createMediaPlayerView } from './hud/media-player-view.js';
+import { createWireframeView } from './hud/wireframe-view.js';
 import { createHudCardDrag } from './hud/card-drag.js';
 import { createHudLayerView } from './hud/layer-view.js';
 import {
@@ -123,6 +124,7 @@ export function createHudPopupsController({
   const cardDrag = createHudCardDrag();
   window.addEventListener('resize', () => cardDrag.clampAll(layerEl));
   window.addEventListener('pagehide', () => {
+    wireframeView.destroyAll();
     for (const u of objectUrls) {
       try { URL.revokeObjectURL(u); } catch { /* ignore */ }
     }
@@ -160,6 +162,19 @@ export function createHudPopupsController({
     }
   }
   stage?.setMediaCardVisible?.(false);
+
+  const wireframeView = createWireframeView({ doc: document });
+  if (layerEl && typeof MutationObserver === 'function') {
+    new MutationObserver((records) => {
+      for (const rec of records) {
+        for (const node of rec.removedNodes) {
+          if (node instanceof Element && node.dataset?.hudType === 'wireframe' && node.dataset?.hudKey) {
+            wireframeView.destroyByKey(node.dataset.hudKey, node);
+          }
+        }
+      }
+    }).observe(layerEl, { childList: true });
+  }
 
   const mediaView = createMediaPlayerView({
     stage,
@@ -244,6 +259,7 @@ export function createHudPopupsController({
 
   /* ── Register / Update Cards ── */
   function hideCard(key) {
+    wireframeView.destroyByKey(key);
     cancelAutoHide(key);
     hoveredKeys.delete(key);
     openKeys.delete(key);
@@ -503,6 +519,7 @@ export function createHudPopupsController({
     const el = document.createElement('article');
     el.className = 'moss-hud-card fui-bracket';
     el.dataset.hudType = card.type;
+    el.dataset.hudKey = card.key;
     el.dataset.hudCode = card.code || '';
     el.dataset.state = card.state || 'data';
 
@@ -610,6 +627,8 @@ export function createHudPopupsController({
       populateActionCard(card, titleEl, body, el, { onApprove, onCancel });
     } else if (card.type === 'context') {
       populateContextCard(card, titleEl, body, { getLatestState: () => latestState, onContextSubmit });
+    } else if (card.type === 'wireframe') {
+      wireframeView.populateWireframeCard(card, titleEl, body);
     }
 
     el.append(head, body);

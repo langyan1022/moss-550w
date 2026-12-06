@@ -91,6 +91,7 @@ from core_thinking_mixin import CoreThinkingMixin, MossCancelToken, THINKING_PHA
 from model_catalog import ProviderHealthTracker, before_model_request, profiles, request_json
 from mcp_configured import MODEL_INTENT_PROMPT
 from voiceprint_gate import VoiceprintGate
+from wireframe_catalog import seed_wireframe_knowledge
 
 MEMORY_FOREGROUND_SECONDS = 0.75
 MEMORY_RETRY_SECONDS = 30
@@ -152,7 +153,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
     DEFAULT_OWNER = "MOSS"
 
     def __init__(self, data_dir: Path, base_url: str, model: str, write_delay: float = 0, memory_url=None,
-                 prefer_cloud=False, start_local=None, draft_model_reply=False):
+                 prefer_cloud=False, start_local=None, draft_model_reply=False, seed_wireframes: bool = False):
         if urlsplit(base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("模型地址需要指向本机")
         if write_delay < 0:
@@ -175,6 +176,11 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.notes = NoteStore(self.db)
         self.rsi = RSIEngine(self.db, self.drafts.parent, db_lock=self._db_lock)
         self.sag = SAGKnowledgeBase(self.db, db_lock=self._db_lock)
+        if seed_wireframes:
+            try:
+                seed_wireframe_knowledge(self.sag)
+            except Exception as exc:
+                self.sag._log(f"wireframe seed skipped: {exc}", level="warn")
         self.sag_folder_watcher = KnowledgeFolderWatcher(
             self.sag, interval_s=float(os.environ.get("MOSS_SAG_WATCH_INTERVAL_S", "60")), owner_code=self.DEFAULT_OWNER,
         )

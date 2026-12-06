@@ -40,6 +40,7 @@ from console_routes import install_console_routes
 from online_music_routes import install_online_music_routes
 from runtime_loops import install_runtime_loops
 from voice_routes import install_voice_routes
+from we2_theme_routes import build_theme_index_response, install_we2_theme_routes
 
 
 ROOT = Path(__file__).resolve().parent
@@ -439,9 +440,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
         return web.json_response({"stopping": True})
 
     async def index(request):
-        if fui_public is not None and request.path == "/":
-            return web.FileResponse(fui_public / "index.html", headers={"Cache-Control": "no-cache"})
-        return web.FileResponse(ROOT / "static/conversation.html", headers={"Cache-Control": "no-cache"})
+        return build_theme_index_response(request, fui_public=fui_public, root_dir=ROOT)
 
     async def status_page(request):
         if fui_public is not None:
@@ -477,6 +476,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     )
     app.add_routes([
         web.get("/", index),
+        web.get("/index.html", index),
         web.get("/status", status_page),
         web.get("/status.html", status_page),
         web.get("/mobile", mobile_page),
@@ -526,6 +526,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
     )
     install_brain_v11_routes(app, moss, read_dict=_read_json_dict, device_status=device_status)
     install_online_music_routes(app, moss)
+    install_we2_theme_routes(app, root_dir=ROOT)
     from console_settings import install_console_settings
     install_console_settings(app, moss, lan_exposed=lambda: listening["lan_exposed"])
     if fui_public is not None:
@@ -629,7 +630,7 @@ async def run(args):
             base, model = f"http://127.0.0.1:{args.engine_port}/v1", default_model
         moss = Moss(data, base, model, write_delay=args.write_delay, memory_url=args.memory_url,
                     prefer_cloud=not args.model_url, start_local=start_local,
-                    draft_model_reply=args.draft_model_reply)
+                    draft_model_reply=args.draft_model_reply, seed_wireframes=True)
         stack.push_async_callback(moss.close)
         token = secrets.token_urlsafe(32)
         public = ROOT / "fui/public"

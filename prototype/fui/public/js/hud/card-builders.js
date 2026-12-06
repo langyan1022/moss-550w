@@ -36,6 +36,7 @@ export function cardSignature(card) {
     image: card.images,
     doc: card.doc,
     intel: card.intelMatch?.custom,
+    wireframe: (card.wireframes || []).map((w) => `${w?.id || ''}:${w?.score ?? ''}`),
   };
   return JSON.stringify(values[card.type] ?? null);
 }
@@ -50,6 +51,7 @@ export function buildTurnAutoSignature(turn) {
     hasI: Boolean(turn.images?.length),
     hasR: Boolean(turn.receipt),
     hasC: Boolean(turn.context_action),
+    hasWf: Boolean(turn.wireframes?.length),
   });
 }
 
@@ -229,6 +231,22 @@ export function buildCardsForTurn(turn) {
         return `${t('hud.chip_intel')} · ${String(title || '').split(/[·(]/)[0].trim().slice(0, 8)}`;
       },
       turn, intelMatch,
+    });
+  }
+  if (Array.isArray(turn.wireframes) && turn.wireframes.length) {
+    const primary = turn.wireframes[0] || {};
+    cards.push({
+      key: `wireframe:${turn.id}`,
+      type: 'wireframe',
+      code: 'WIRE-3D',
+      state: 'data',
+      chipLabel: () => {
+        const isZh = getLocale().startsWith('zh');
+        const name = isZh ? (primary.zh || primary.en || primary.id || '') : (primary.en || primary.zh || primary.id || '');
+        return `${t('hud.chip_wireframe')}${name ? ` · ${String(name).slice(0, 8)}` : ''}`;
+      },
+      turn,
+      wireframes: turn.wireframes,
     });
   }
   return cards;

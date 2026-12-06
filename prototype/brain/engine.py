@@ -98,6 +98,7 @@ from weather_location import (
     weather_place_answer,
 )
 from weather_places import known_city
+from wireframe_catalog import extract_wireframes_from_sag_hits, merge_wireframe_items
 
 
 async def answer(
@@ -479,17 +480,24 @@ async def answer(
 
     sag_auto_block = ""
     sag_hit_items: list[dict] = []
-    if not literal_repeat and not required and not one_action and not farewell and len(plain) >= 6:
+    if not literal_repeat and not required and not one_action and not farewell and len(plain) >= 4:
         try:
             if getattr(moss, "sag", None) is not None:
+                auto_min_score = 0.44 if len(plain) < 6 else 0.38
                 sag_res = moss.sag.auto_recall(
                     text, allow_private=allow_own_personal,
                     exclude_sources={"memory", "profile"} if turn.get("memory_ids") else (),
-                    limit=3, min_score=0.38, max_chars=400,
+                    limit=3, min_score=auto_min_score, max_chars=400,
                     owner_code=turn_owner,
                 )
                 sag_auto_block = sag_res.get("evidence_text") or ""
                 sag_hit_items = list(sag_res.get("items") or [])
+                wf_auto = extract_wireframes_from_sag_hits(sag_hit_items, explicit=False)
+                if wf_auto:
+                    cur_row = current()
+                    merged_wf = merge_wireframe_items(cur_row.get("wireframes"), wf_auto)
+                    if merged_wf:
+                        moss._update(cur_row, wireframes=merged_wf)
         except Exception as exc:
             getattr(moss, "sag", None) and moss.sag._log(f"sag auto_recall failed: {exc}", level="warn")
             sag_auto_block = ""

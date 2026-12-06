@@ -1,0 +1,974 @@
+<!doctype html>
+<html lang="zh-CN" class="we2" data-scene="earth-wall">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>MOSS 550W · 全球态势监视墙</title>
+  <link rel="icon" href="./vendor/we2/logos/550w.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./vendor/we2/we2.css">
+  <link rel="stylesheet" href="./vendor/we2/we2-components.css">
+  <style>
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .wall-screen {
+      width: 100%;
+      height: 100dvh;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--we2-void);
+      overflow: hidden;
+    }
+
+    .wall-head {
+      gap: var(--we2-s3);
+      padding: 0 var(--we2-s4);
+      flex: none;
+    }
+
+    .wall-head .we2-head__title {
+      min-width: 0;
+      flex: none;
+    }
+
+    .wall-head .we2-bi__zh,
+    .wall-head .we2-bi__en {
+      white-space: nowrap;
+    }
+
+    .wall-logo-550w {
+      width: calc(28px * 3.094);
+      height: 28px;
+    }
+
+    .wall-logo-ueg {
+      width: calc(28px * 0.857);
+      height: 28px;
+    }
+
+    .wall-logo-bsc {
+      height: 30px;
+      width: auto;
+      display: block;
+      flex: none;
+      object-fit: contain;
+    }
+
+    .wall-head-sep {
+      width: 1px;
+      height: 28px;
+      background: var(--we2-line-2);
+      flex: none;
+    }
+
+    .wall-scene-bar {
+      display: inline-flex;
+      flex: none;
+    }
+
+    .wall-scene-bar > button {
+      min-height: 30px;
+      padding: 2px 10px;
+      font-family: var(--we2-font-code);
+      font-size: var(--we2-t-micro);
+      letter-spacing: 0.06em;
+      white-space: nowrap;
+    }
+
+    .wall-scene-bar > button:hover:not([aria-pressed="true"]) {
+      background: var(--we2-raise);
+      color: var(--we2-ink);
+    }
+
+    .wall-nav-key {
+      min-height: 30px;
+      padding: 0 12px;
+      text-decoration: none;
+      font-size: var(--we2-t-micro);
+      letter-spacing: 0.08em;
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .wall-nav-key:hover:not([aria-pressed="true"]) {
+      background: var(--we2-raise);
+      border-color: var(--we2-line-hi);
+    }
+
+    .wall-nav-key[data-wall-console] {
+      border-color: var(--we2-ueg);
+      color: var(--we2-ueg);
+    }
+
+    .wall-chrono {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      flex: none;
+    }
+
+    .wall-chrono__datum {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 1px;
+    }
+
+    .wall-chrono__date-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--we2-font-cjk);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--we2-ink);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .wall-chrono__sq {
+      width: 5px;
+      height: 5px;
+      background: var(--we2-eye);
+      display: inline-block;
+    }
+
+    .wall-chrono__sub {
+      font-family: var(--we2-font-code);
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      color: var(--we2-dim);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .wall-chrono__spine {
+      position: relative;
+      width: 3px;
+      height: 32px;
+      background: var(--we2-eye);
+      flex: none;
+    }
+
+    .wall-chrono__spine::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      width: 3px;
+      height: 32%;
+      background: var(--we2-line-hi);
+    }
+
+    .wall-chrono__hms {
+      font-family: var(--we2-font-num);
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--we2-ink);
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+    }
+
+    .wall-chrono__col {
+      color: var(--we2-eye);
+      margin: 0 1px;
+    }
+
+    .wall-grid {
+      flex: 1;
+      min-height: 0;
+      min-width: 0;
+      display: grid;
+      grid-template-columns: clamp(360px, 28vw, 560px) minmax(0, 1fr) clamp(340px, 25vw, 520px);
+      border-left: 0;
+      border-right: 0;
+      border-top: 0;
+      border-bottom: 0;
+    }
+
+    .wall-col {
+      display: flex;
+      flex-direction: column;
+      padding: 0;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .wall-left-split {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-rows: minmax(0, 1.05fr) minmax(180px, 0.95fr) auto;
+      gap: 1px;
+      background: var(--we2-line-2);
+    }
+
+    .wall-left-split > section {
+      background: var(--we2-void);
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    .wall-eye-box {
+      padding: var(--we2-s3) var(--we2-s4) 54px;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .wall-eye-hud {
+      position: absolute;
+      top: var(--we2-s2);
+      left: var(--we2-s3);
+      right: var(--we2-s3);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      pointer-events: none;
+    }
+
+    .wall-eye-box .we2-stage-eye-svg {
+      width: min(100%, 290px);
+      max-height: 100%;
+      height: auto;
+    }
+
+    .wall-eye-tof {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: var(--we2-s2);
+      padding: 6px var(--we2-s3);
+      border-top: 1px solid var(--we2-line-2);
+      background: var(--we2-base);
+      pointer-events: none;
+    }
+
+    .wall-eye-tof .we2-readout__v {
+      font-size: var(--we2-t-body);
+    }
+
+    .wall-wire-box {
+      background: var(--we2-void);
+    }
+
+    .wall-wire-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      --we2-ink: var(--we2-ueg);
+      --we2-wire-accent: var(--we2-focus);
+    }
+
+    .wall-wire-foot {
+      position: absolute;
+      bottom: var(--we2-s2);
+      left: var(--we2-s3);
+      right: var(--we2-s3);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      pointer-events: none;
+      font-family: var(--we2-font-code);
+      font-size: var(--we2-t-micro);
+      color: var(--we2-dim);
+    }
+
+    .wall-wire-part {
+      padding: 2px 6px;
+      border-left: 2px solid var(--we2-focus);
+      background: var(--we2-void);
+      color: var(--we2-focus);
+    }
+
+    .wall-wire-actions {
+      position: absolute;
+      top: var(--we2-s2);
+      right: var(--we2-s3);
+      display: inline-flex;
+      gap: 4px;
+    }
+
+    .wall-wire-actions .we2-key {
+      min-height: 26px;
+      padding: 0 8px;
+      font-size: var(--we2-t-micro);
+      background: var(--we2-base);
+    }
+
+    .wall-think-box {
+      padding: var(--we2-s2) var(--we2-s3);
+      background: var(--we2-base);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .wall-think-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--we2-s2);
+      font-family: var(--we2-font-code);
+      font-size: var(--we2-t-micro);
+    }
+
+    .wall-think-steps {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 2px;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .wall-think-seg {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 4px 2px;
+      border: 1px solid var(--we2-line-1);
+      background: var(--we2-void);
+      color: var(--we2-faint);
+      font-family: var(--we2-font-code);
+      font-size: 10px;
+    }
+
+    .wall-think-seg[data-state="done"] {
+      border-color: var(--we2-line-3);
+      color: var(--we2-ok);
+    }
+
+    .wall-think-seg[data-state="active"] {
+      border-color: var(--we2-focus);
+      color: var(--we2-ink);
+      background: var(--we2-press);
+    }
+
+    .wall-think-seg[data-state="crit"] {
+      border-color: var(--we2-alert);
+      color: var(--we2-alert);
+      background: var(--we2-alert-surface);
+    }
+
+    .wall-center-split {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-rows: auto auto minmax(0, 1fr);
+      gap: 1px;
+      background: var(--we2-line-2);
+    }
+
+    .wall-panel {
+      background: var(--we2-void);
+      padding: var(--we2-s3) var(--we2-s4);
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #wall-device-root {
+      background: var(--we2-base);
+      min-width: 0;
+      min-height: 0;
+    }
+
+    /* Fix telemetry-vox multi-mode spans inside wall.html (zero double-rendered labels/values!) */
+    #wall-device-root .we2-tvox-chan__short,
+    #wall-device-root .we2-tvox-chan__hero,
+    #wall-device-root .we2-tvox-chan__sub {
+      display: none;
+    }
+
+    /* 8-Sector Planetary Engine Radial Turbine Matrix on Situation Wall */
+    .wall-radial-wrap {
+      border: 1px solid var(--we2-line-2);
+      background: var(--we2-void);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .wall-radial-canvas {
+      display: block;
+      width: 100%;
+      height: 168px;
+    }
+
+    .wall-radial-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 4px 10px;
+      border-top: 1px solid var(--we2-line-1);
+      background: var(--we2-base);
+      font-family: var(--we2-font-code);
+      font-size: 11px;
+      color: var(--we2-dim);
+    }
+
+    .wall-radial-caption strong {
+      color: var(--we2-ueg);
+      letter-spacing: 0.08em;
+    }
+
+    .wall-sub-pills {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--we2-line-2);
+      border: 1px solid var(--we2-line-2);
+      border-top: 0;
+    }
+
+    .wall-sub-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 8px;
+      border: 0;
+      background: var(--we2-base);
+      color: var(--we2-text);
+      font-family: var(--we2-font-code);
+      font-size: 10.5px;
+      cursor: pointer;
+      min-width: 0;
+      text-align: left;
+    }
+
+    .wall-sub-pill:hover,
+    .wall-sub-pill[aria-pressed="true"] {
+      background: var(--we2-press);
+      color: var(--we2-ink);
+    }
+
+    .wall-sub-pill__lbl {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* TH / RX / CH Control-Room Telemetry Bulletins inside Wall Right Column */
+    .we2-bul-stack {
+      display: flex;
+      flex-direction: column;
+      margin-bottom: 8px;
+    }
+
+    .we2-bul {
+      padding: 8px 4px;
+      border-bottom: 1px solid var(--we2-line-1);
+    }
+
+    .we2-bul--th { --bulletin-accent: var(--we2-heat); }
+    .we2-bul--th[data-state="warn"] { --bulletin-accent: var(--we2-signal); }
+    .we2-bul--th[data-state="crit"] { --bulletin-accent: var(--we2-alert); }
+    .we2-bul--rx { --bulletin-accent: var(--we2-ueg); }
+    .we2-bul--ch { --bulletin-accent: var(--we2-line-hi); }
+    .we2-bul--ch[data-state="warn"] { --bulletin-accent: var(--we2-signal); }
+    .we2-bul--ch[data-state="crit"] { --bulletin-accent: var(--we2-alert); }
+
+    .we2-bul .we2-bulletin__code {
+      min-height: 34px;
+      font-size: 32px;
+      color: var(--we2-ink);
+    }
+
+    .we2-bul__sub,
+    .we2-bul__delta {
+      margin: 2px 0 0;
+      font-size: 11px;
+      color: var(--we2-dim);
+    }
+
+    .we2-bul__sub strong {
+      color: var(--we2-ink);
+      font-weight: 600;
+    }
+
+    .we2-bul-range {
+      position: relative;
+      height: 10px;
+      margin: 8px 0 5px;
+      border: 1px solid var(--we2-line-3);
+      background: var(--we2-void);
+    }
+
+    .we2-bul-range__fill {
+      display: block;
+      height: 100%;
+      background: var(--bulletin-accent);
+    }
+
+    .we2-bul-range::before {
+      content: "";
+      position: absolute;
+      z-index: 2;
+      left: var(--pin, 20%);
+      top: -5px;
+      width: 7px;
+      height: 4px;
+      background: var(--we2-line-hi);
+      clip-path: polygon(0 0, 100% 0, 50% 100%);
+      transform: translateX(-50%);
+    }
+
+    .we2-bul-range::after {
+      content: "";
+      position: absolute;
+      z-index: 2;
+      left: var(--pin, 20%);
+      top: -3px;
+      bottom: -3px;
+      width: 2px;
+      background: var(--we2-line-hi);
+      outline: 1px solid var(--we2-void);
+      transform: translateX(-50%);
+    }
+
+    .we2-bul-rx__head,
+    .we2-bul-rx__route,
+    .we2-bul-rx__time {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .we2-bul-rx__btn {
+      padding: 1px 4px;
+      border: 0;
+      border-bottom: 1px solid var(--we2-ueg);
+      background: transparent;
+      color: var(--we2-ueg);
+      font-family: var(--we2-font-cjk);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .we2-bul-rx__btn:hover {
+      background: var(--we2-raise);
+      color: var(--we2-ink);
+    }
+
+    .we2-bul-rx__route {
+      margin: 4px 0;
+      font-family: var(--we2-font-code);
+      font-size: 11px;
+      color: var(--we2-ink);
+    }
+
+    .we2-bul-rx__track {
+      position: relative;
+      flex: 1;
+      height: 8px;
+      border-top: 1px solid var(--we2-line-2);
+      border-bottom: 1px solid var(--we2-line-2);
+    }
+
+    .we2-bul-rx__track::before {
+      content: "";
+      position: absolute;
+      right: 0;
+      top: -2px;
+      width: 6px;
+      height: 3px;
+      background: var(--we2-ueg);
+    }
+
+    .we2-bul--rx[data-rx-stage="confirmed"] .we2-bul-rx__track::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      bottom: -2px;
+      width: 6px;
+      height: 3px;
+      border: 1px solid var(--we2-ok);
+      background: var(--we2-void);
+    }
+
+    .we2-bul-rx__time {
+      font-family: var(--we2-font-code);
+      font-size: 10.5px;
+      color: var(--we2-dim);
+      margin-top: 2px;
+    }
+
+    .we2-bul-rx__time time {
+      color: var(--we2-text);
+    }
+
+    .we2-bul--rx[data-rx-stage="confirmed"] .we2-bul-rx__time:last-child time {
+      color: var(--we2-ok);
+    }
+
+    .wall-readiness-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--we2-line-2);
+      border: 1px solid var(--we2-line-2);
+    }
+
+    .wall-sub-item {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      gap: var(--we2-s2);
+      padding: 6px 10px;
+      background: var(--we2-base);
+      min-width: 0;
+    }
+
+    .wall-sub-name {
+      font-size: var(--we2-t-label);
+      color: var(--we2-ink);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .wall-sub-detail {
+      grid-column: 2 / -1;
+      font-family: var(--we2-font-code);
+      font-size: 11px;
+      color: var(--we2-dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .wall-turns-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .wall-turn-card {
+      padding: 8px 10px;
+      border: 1px solid var(--we2-line-1);
+      border-left: 2px solid var(--we2-ueg);
+      background: var(--we2-base);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .wall-turn-card[data-status="error"] {
+      border-left-color: var(--we2-alert);
+      background: var(--we2-alert-surface);
+    }
+
+    .wall-turn-card[data-status="thinking"] {
+      border-left-color: var(--we2-signal);
+    }
+
+    .wall-turn-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--we2-s2);
+      font-family: var(--we2-font-code);
+      font-size: 11px;
+      color: var(--we2-dim);
+    }
+
+    .wall-turn-user {
+      font-size: 12px;
+      color: var(--we2-focus);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .wall-turn-reply {
+      font-size: 13px;
+      color: var(--we2-text);
+      line-height: 1.45;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .wall-right-split {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      gap: 1px;
+      background: var(--we2-line-2);
+    }
+
+    .wall-sub-item:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+
+    .wall-log-wrap {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      border-top: 1px solid var(--we2-line-1);
+      padding-top: 6px;
+    }
+
+    .wall-log-line {
+      padding: 3px 0;
+      border-bottom: 1px solid var(--we2-line-1);
+      font-size: 11px;
+    }
+
+    .wall-log-src {
+      color: var(--we2-ueg);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .wall-log-m {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .wall-foot {
+      flex: none;
+      padding: 0;
+      border-top: 1px solid var(--we2-line-2);
+      background: var(--we2-void);
+    }
+
+    .wall-foot .we2-plate {
+      border: 0;
+    }
+
+    @media (max-width: 1600px) {
+      .wall-head {
+        gap: 8px;
+        padding: 0 12px;
+      }
+      .wall-logo-bsc,
+      .wall-head-sep--bsc {
+        display: none;
+      }
+      .wall-scene-bar > button {
+        padding: 2px 7px;
+      }
+      .wall-nav-key {
+        padding: 0 9px;
+        letter-spacing: 0.05em;
+      }
+      .wall-chrono {
+        gap: 8px;
+      }
+      .wall-chrono__hms {
+        font-size: 20px;
+      }
+    }
+
+    @media (max-width: 1280px) {
+      .wall-head .we2-bi__en,
+      .wall-chrono__datum,
+      .wall-chrono__spine {
+        display: none;
+      }
+      .wall-grid {
+        grid-template-columns: clamp(300px, 32vw, 380px) minmax(0, 1fr) clamp(260px, 26vw, 340px);
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="wall-screen">
+
+      <header class="we2-head wall-head">
+        <span class="we2-logo wall-logo-ueg" data-ink="ueg" data-logo="ueg-emblem" style="--ar:0.857" role="img" aria-label="UEG 地球联合政府"></span>
+        <span class="wall-head-sep" aria-hidden="true"></span>
+        <span class="we2-logo wall-logo-550w" data-ink="eye" data-logo="550w" style="--ar:3.094" role="img" aria-label="550W"></span>
+        <span class="wall-head-sep wall-head-sep--bsc" aria-hidden="true"></span>
+        <img class="wall-logo-bsc" src="./vendor/we2/logos/bsc-wordmark-white.anim.svg" width="128" height="30" alt="北京航天中心 BEIJING SPACE CENTER" title="北京航天中心 · BEIJING SPACE CENTER">
+        <div class="we2-head__title">
+          <div class="we2-bi">
+            <span class="we2-bi__zh">MOSS 550W · 全球态势监视墙</span>
+            <span class="we2-bi__en">Quantum Situation Wall · Sector-01</span>
+          </div>
+          <span class="we2-kicker" id="wall-link-kicker" data-tone="ueg">CONNECTING</span>
+        </div>
+        <div class="we2-head__spacer"></div>
+
+        <div class="we2-seg-group wall-scene-bar" id="wall-scene-switch" role="group" aria-label="场景主题切换"></div>
+
+        <button type="button" class="we2-key wall-nav-key" id="wall-freeze-btn" aria-pressed="false">[F] FREEZE</button>
+        <a class="we2-key wall-nav-key" data-wall-console href="./index.html">主控制台 CONSOLE</a>
+
+        <div class="wall-chrono" aria-label="任务纪元与北京时间">
+          <div class="wall-chrono__datum">
+            <div class="wall-chrono__date-row">
+              <span class="wall-chrono__sq" aria-hidden="true"></span>
+              <span id="wall-chrono-date">2026 年 12 月 06 日</span>
+            </div>
+            <div class="wall-chrono__sub" id="wall-utc-clock">CST +08 / UTC 00:00:00</div>
+          </div>
+          <span class="wall-chrono__spine" aria-hidden="true"></span>
+          <span class="wall-chrono__hms we2-num" id="wall-chrono-hms">00:00:00</span>
+        </div>
+      </header>
+
+      <div class="we2-ruled wall-grid">
+
+        <!-- Left Column: Dual-Mode 550W Optical Eye + 3D Wireframe + 6-Stage Thinking -->
+        <section class="we2-cell wall-col">
+          <div class="wall-left-split">
+            <section class="we2-field we2-corners wall-eye-box" id="wall-eye-host">
+              <div class="wall-eye-hud">
+                <span class="we2-label">OPTICAL-TOF SENSOR · 550W-EYE</span>
+                <span class="we2-tag" id="wall-eye-tag" data-state="idle">STANDBY</span>
+              </div>
+              <div class="wall-eye-tof">
+                <div class="we2-readout" data-size="s">
+                  <span class="we2-label">TOF 频率 · RATE</span>
+                  <span class="we2-readout__v"><span class="we2-digits" id="wall-tof-rate">0.0</span><span class="we2-unit">Hz</span></span>
+                </div>
+                <div class="we2-readout" data-size="s">
+                  <span class="we2-label">视场 · FOV</span>
+                  <span class="we2-readout__v"><span class="we2-digits" id="wall-tof-fov">114.2</span><span class="we2-unit">deg</span></span>
+                </div>
+                <div class="we2-readout" data-size="s">
+                  <span class="we2-label">目标 · TARGETS</span>
+                  <span class="we2-readout__v"><span class="we2-digits" id="wall-tof-targets">0</span><span class="we2-unit">OBJ</span></span>
+                </div>
+              </div>
+            </section>
+
+            <section class="we2-field wall-wire-box">
+              <div class="wall-eye-hud">
+                <span class="we2-label">3D HIDDEN-LINE · QUANTUM550W</span>
+              </div>
+              <div class="wall-wire-actions">
+                <button type="button" class="we2-key" id="wall-wire-scan" aria-pressed="false">剖扫</button>
+                <button type="button" class="we2-key" id="wall-wire-reset">复位</button>
+              </div>
+              <canvas class="wall-wire-canvas" id="wall-wire-canvas" aria-label="MOSS 悬挂终端 3D 线框态势"></canvas>
+              <div class="wall-wire-foot">
+                <span>DRAG TO ORBIT · CLICK PART</span>
+                <span class="wall-wire-part" id="wall-wire-part">MOSS 悬挂终端</span>
+              </div>
+            </section>
+
+            <section class="wall-think-box">
+              <div class="wall-think-head">
+                <span class="we2-label" id="wall-think-meta">认知链路 · 待命 IDLE</span>
+                <span class="we2-num" id="wall-think-tool">NO ACTIVE TOOLS</span>
+              </div>
+              <ol class="wall-think-steps" id="wall-think-steps" aria-label="6阶段思考态势"></ol>
+            </section>
+          </div>
+        </section>
+
+        <!-- Center Column: 7-Subsystem Readiness + 4-Channel Telemetry + Recent Turns -->
+        <section class="we2-cell wall-col">
+          <div class="wall-center-split">
+            <section class="wall-panel">
+              <div class="we2-section">
+                <span class="we2-section__idx">01</span>
+                <span class="we2-section__title"><b>八扇区子系统推力矩阵</b><span>SUBSYSTEM TURBINE MATRIX</span></span>
+                <span class="we2-section__rule"></span>
+                <span class="we2-section__meta" id="wall-ready-meta">-- / 7 READY</span>
+              </div>
+              <div class="wall-radial-wrap">
+                <canvas class="wall-radial-canvas" id="wall-radial-canvas" aria-label="550W 八扇区子系统径向矩阵"></canvas>
+                <div class="wall-radial-caption">
+                  <strong id="wall-radial-id">01 · LLM</strong>
+                  <span id="wall-radial-detail">核心大模型 · 等待就绪报告</span>
+                </div>
+              </div>
+              <div class="wall-sub-pills" id="wall-readiness-grid" role="list" aria-label="8通道快捷定位"></div>
+            </section>
+
+            <section id="wall-device-root"></section>
+
+            <section class="wall-panel">
+              <div class="we2-section">
+                <span class="we2-section__idx">03</span>
+                <span class="we2-section__title"><b>近期对话态势</b><span>RECENT CONVERSATION TURNS</span></span>
+                <span class="we2-section__rule"></span>
+                <span class="we2-section__meta" id="wall-turns-meta">0 TURNS</span>
+              </div>
+              <div class="wall-turns-list" id="wall-turns-list" aria-live="polite"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- Right Column: Node & Authority + Live System Log Stream -->
+        <aside class="we2-cell wall-col">
+          <div class="wall-right-split">
+            <section class="wall-panel">
+              <div class="we2-section">
+                <span class="we2-section__idx">04</span>
+                <span class="we2-section__title"><b>核心运行态</b><span>CORE TELEMETRY</span></span>
+                <span class="we2-section__rule"></span>
+                <span class="we2-section__meta" id="wall-auth-tag">ROLE: --</span>
+              </div>
+              <div id="wall-bulletins-root"></div>
+              <dl class="we2-kv">
+                <dt>推理模型 · Model</dt><dd id="wall-kv-model">--</dd>
+                <dt>人格 / 战术 · Profile</dt><dd id="wall-kv-persona">--</dd>
+                <dt>权限等级 · Authority</dt><dd id="wall-kv-auth" data-state="ok">--</dd>
+                <dt>活跃会话 · Session</dt><dd id="wall-kv-chat">--</dd>
+              </dl>
+            </section>
+
+            <section class="wall-panel">
+              <div class="we2-section">
+                <span class="we2-section__idx">05</span>
+                <span class="we2-section__title"><b>系统日志流</b><span>SYSTEM LOG STREAM</span></span>
+                <span class="we2-section__rule"></span>
+                <span class="we2-section__meta" id="wall-log-meta">BUFFER 0</span>
+              </div>
+              <div class="wall-log-wrap we2-log" id="wall-log-list" role="log" aria-live="polite"></div>
+            </section>
+          </div>
+        </aside>
+
+      </div>
+
+      <footer class="wall-foot">
+        <div class="we2-plate" id="wall-plate">
+          <span class="we2-plate__tag" id="wall-plate-tag">550W · WALL</span>
+          <span class="we2-plate__text" id="wall-plate-text">态势墙初始化完成 · 正在同步运行态</span>
+          <span class="we2-plate__state" id="wall-plate-state">STANDBY</span>
+        </div>
+      </footer>
+
+    </main>
+
+  <script type="module">
+    import { getConsoleHref } from './js/theme-store.js';
+    const consoleLink = document.querySelector('[data-wall-console]');
+    if (consoleLink) consoleLink.setAttribute('href', getConsoleHref());
+  </script>
+  <script type="module" src="./js/wall-app.js"></script>
+</body>
+</html>

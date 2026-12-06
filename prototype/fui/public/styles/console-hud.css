@@ -662,18 +662,19 @@
 .moss-hud-bili-page[aria-current="true"] { border-color: var(--fui-act); background: var(--fui-surface-2); color: var(--fui-act); }
 .moss-hud-card[data-expanded="true"] .moss-hud-card__body, .moss-hud-card:fullscreen .moss-hud-card__body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
 .moss-hud-card[data-expanded="true"] .moss-hud-media-stage, .moss-hud-card:fullscreen .moss-hud-media-stage { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.moss-hud-card[data-expanded="true"] .moss-hud-media-deck,
-.moss-hud-card:fullscreen .moss-hud-media-deck {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.moss-hud-card[data-expanded="true"] .moss-hud-embed-wrap,
-.moss-hud-card:fullscreen .moss-hud-embed-wrap {
-  flex: 1 1 auto;
-  min-height: 280px;
-  height: auto;
-  aspect-ratio: auto;
-}
+.moss-hud-card[data-expanded="true"] .moss-hud-media-deck, .moss-hud-card:fullscreen .moss-hud-media-deck { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.moss-hud-card[data-expanded="true"] .moss-hud-embed-wrap, .moss-hud-card:fullscreen .moss-hud-embed-wrap { flex: 1 1 auto; min-height: 280px; height: auto; aspect-ratio: auto; }
 .moss-hud-card[data-expanded="true"] .moss-hud-tracklist, .moss-hud-card:fullscreen .moss-hud-tracklist { max-height: 112px; flex: none; }
+
+/* ── 3D Engineering Wireframe HUD Card (WIRE-3D) ── */
+.moss-hud-card[data-hud-code="WIRE-3D"]:not([data-expanded="true"]) { width: min(432px, calc(100% - 28px)); }
+.moss-hud-wire-chips, .moss-hud-wire-controls, .moss-hud-wire-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.moss-hud-wire-stage { position: relative; width: 100%; aspect-ratio: 16 / 10; min-height: 210px; border: 1px solid var(--fui-line-2); border-radius: var(--fui-radius); overflow: hidden; background: linear-gradient(to right, var(--fui-grid-minor) 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(to bottom, var(--fui-grid-minor) 1px, transparent 1px) 0 0 / 24px 24px, var(--fui-void); }
+.moss-hud-card[data-expanded="true"] .moss-hud-wire-stage, .moss-hud-card:fullscreen .moss-hud-wire-stage { flex: 1 1 auto; min-height: 300px; aspect-ratio: auto; }
+.moss-hud-wire-canvas { display: block; width: 100%; height: 100%; cursor: grab; --we2-ink: var(--fui-text-hi); --we2-dim: var(--fui-text-dim); --we2-wire-accent: var(--fui-act); --we2-wire-section: var(--fui-data); --we2-wire-crossing: var(--fui-warn); }
+.moss-hud-wire-canvas:active { cursor: grabbing; }
+.moss-hud-wire-status { position: absolute; inset: 8px auto auto 8px; padding: 2px 6px; border: 1px solid var(--fui-line-2); background: var(--fui-hud-plate); font-size: var(--fui-text-micro); color: var(--fui-data); pointer-events: none; }
+.moss-hud-wire-status[hidden], .moss-hud-wire-fallback[hidden] { display: none; }
+.moss-hud-wire-fallback { position: absolute; inset: 0; padding: var(--fui-space-3); display: grid; gap: 6px; align-content: start; overflow-y: auto; background: var(--fui-void); }
+.moss-hud-wire-readout { margin: 0; padding: 4px var(--fui-space-2); border: 1px solid var(--fui-line-1); border-left: 2px solid var(--fui-data); background: var(--fui-void); font-size: var(--fui-text-micro); color: var(--fui-text); line-height: 1.45; }
+.moss-hud-wire-parts { max-height: 62px; overflow-y: auto; }

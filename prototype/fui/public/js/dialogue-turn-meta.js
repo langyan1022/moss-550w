@@ -65,6 +65,7 @@ export function turnTagMeta(turn) {
   if (job?.kind === 'web_search') return { code: 'SEARCH', state: 'data' };
   if (job?.kind === 'news') return { code: 'NEWS', state: 'intel' };
   if (turn.local_overview?.length || turn.local_overview_partial?.length) return { code: 'HOST', state: 'warn' };
+  if (Array.isArray(turn.wireframes) && turn.wireframes.length) return { code: 'WIRE', state: 'data' };
   if (matchIntelDossier(turn)) return { code: 'INTEL', state: 'intel' };
   if (turn.status === 'error') return { code: 'ERR', state: 'crit' };
   return null;
@@ -219,6 +220,7 @@ export function turnSignature(turn, index, isLatestTurn = false, { showCloudCoun
     ts,
     turn.trace ? JSON.stringify(turn.trace) : '',
     turn.reply_ms ?? '', turn.token_usage?.total ?? '',
+    Array.isArray(turn.wireframes) ? turn.wireframes.map((w) => w?.id || '').join(',') : '',
     widgetSignature(turn.fui_widget),
     showCloudCounts ? (turn.cloud_requests?.total ?? '') : '',
     Boolean(jevHandoff), authRole,
@@ -285,6 +287,7 @@ export function renderTurnActions(turn, ctx) {
     [turn.weather, 'turn.hud_weather', 'weather', 'data'],
     [turn.media?.items?.length || turn.media?.selected, 'turn.hud_media', 'media', 'ok'],
     [turn.context_action, 'turn.hud_context', 'context', 'data'],
+    [Array.isArray(turn.wireframes) && turn.wireframes.length, 'turn.hud_wireframe', 'wireframe', 'data'],
     [matchIntelDossier(turn), 'turn.hud_intel', 'intel', 'intel'],
   ];
   for (const [cond, key, type, kind] of hudSpecs) {

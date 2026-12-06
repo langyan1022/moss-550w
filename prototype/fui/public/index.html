@@ -1683,6 +1683,15 @@
               </select>
             </label>
             <p class="moss-card__meta" id="set-stage-reveal-hint" data-i18n="set.stage_reveal_hint">启用三维机身时，切换样式后关闭设置即可重播。</p>
+            <div class="moss-field">
+              <span class="fui-label" id="set-theme-label" data-i18n="set.theme">控制台皮肤主题</span>
+              <div class="moss-seg-group moss-seg-group--3" id="set-theme-group" role="radiogroup" aria-labelledby="set-theme-label">
+                <button class="moss-seg-btn" type="button" role="radio" data-theme-switch="we1" aria-checked="true" data-i18n="set.theme_we1">WE1 经典驾驶舱</button>
+                <button class="moss-seg-btn" type="button" role="radio" data-theme-switch="we2-a" aria-checked="false" data-i18n="set.theme_we2a">WE2·A 飞控三翼</button>
+                <button class="moss-seg-btn" type="button" role="radio" data-theme-switch="we2-b" aria-checked="false" data-i18n="set.theme_we2b">WE2·B 全景剧场</button>
+              </div>
+              <p class="moss-card__meta" id="set-theme-hint" data-i18n="set.theme_hint">切换皮肤将持久化至本机并直达对应控制台视图。</p>
+            </div>
             <label class="moss-check"><input id="set-gesture" type="checkbox"><span data-i18n="set.gesture_cam">开启手势切换机位（本机摄像头）</span></label>
             <output id="set-gesture-status" class="moss-card__meta" role="status" data-i18n="gesture.idle">开启后用本机摄像头识别手势。</output>
             <p class="moss-card__meta" data-i18n="gesture.legend">☝下机位 · ✌上机位 · 🤟滑轨 · 🖐姿态 · 🤏缩放 · ✊复位 (Alt+G)</p>

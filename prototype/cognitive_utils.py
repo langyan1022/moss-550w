@@ -26,7 +26,7 @@ REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 # Public cross-tenant SAG sources visible to non-host C-operators.
 # Host local files ("file"), private ingested knowledge ("doc"), and background reports ("research_job") stay host-private.
-SAG_PUBLIC_SOURCES: frozenset[str] = frozenset({"web"})
+SAG_PUBLIC_SOURCES: frozenset[str] = frozenset({"web", "wireframe"})
 
 # Single source of truth for human-readable tool labels (re-exported by brain.registry for compatibility).
 TOOL_DISPLAY_NAMES: dict[str, str] = {

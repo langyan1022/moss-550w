@@ -460,6 +460,10 @@ def run_stage_unit():
     suite = "v120_voiceprint_gate"
     results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
     print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
+
+    suite = "v127_tri_theme_and_wireframes"
+    results[suite] = run_cmd([sys.executable, f"verify_{suite}.py"], label=suite)
+    print(f"  [PASS] {suite} ({results[suite]['seconds']}s, {results[suite]['tail']})")
     return results
 
 
