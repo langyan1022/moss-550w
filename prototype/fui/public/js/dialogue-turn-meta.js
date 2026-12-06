@@ -213,7 +213,7 @@ export function turnSignature(turn, index, isLatestTurn = false, { showCloudCoun
     `${turn.local_overview?.length || 0}:${turn.local_overview_partial?.length || 0}`,
     `${turn.document?.title || turn.document?.filename || turn.document?.name || ''}:${turn.file?.filename || ''}:${turn.images?.length || 0}`,
     turn.context_action?.kind || '', turn.jev?.candidate_count || 0,
-    turn.reply_context?.request_id || '', toolTraceSig, suggestionsSig,
+    turn.reply_context?.request_id || '', turn.window_read_status || '', toolTraceSig, suggestionsSig,
     turn.failover_provider ? JSON.stringify(turn.failover_provider) : '',
     emo ? `${emo.id || ''}:${emo.intensity ?? ''}:${(emo.secondary || []).join(',')}` : '',
     ts,

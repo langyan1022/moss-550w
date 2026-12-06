@@ -377,26 +377,26 @@ async def answer(
         if content == published_preview:
             return
         stamp = monotonic()
-        stripped = content.strip()
-        paragraph_end = not sent_paragraph_end and bool(stripped) and PARAGRAPH_END.search(content) is not None
+        clean, emotion = strip_emotion_markup(content, streaming=True)
+        stripped = clean.strip()
+        paragraph_end = not sent_paragraph_end and bool(stripped) and PARAGRAPH_END.search(clean) is not None
         sentence_end = not sent_first_sentence and bool(stripped) and FIRST_SENTENCE_END.match(stripped) is not None
         comma_boundary = (local_matcha_schedule and not sent_first_sentence and content.startswith(published_preview)
                           and (published_preview.endswith((",", "，"))
                                or any(mark in content[len(published_preview):] for mark in (",", "，"))))
         if content and not (paragraph_end or sentence_end or comma_boundary or stamp - last_write >= 0.15):
             return
-        if content and (filter_unverified_media_reply(content) != content or not literal_repeat and
-            detect_unverified_action_claim(user_text=text, reply_text=content, available_tools=ctx.available_tools, executed_tools=used, media=moss._get(turn["id"]).get("media"), receipts=receipts)):
-            content, paragraph_end, sentence_end = "", False, False
+        if content and (filter_unverified_media_reply(clean) != clean or not literal_repeat and
+            detect_unverified_action_claim(user_text=text, reply_text=clean, available_tools=ctx.available_tools, executed_tools=used, media=moss._get(turn["id"]).get("media"), receipts=receipts)):
+            content, clean, emotion, paragraph_end, sentence_end = "", "", None, False, False
         if content == published_preview:
             return
         if local_matcha_schedule:
-            clean, emotion = strip_emotion_markup(content, streaming=True)
             tone = analyze_turn_emotion(text, clean, personality_id=personality_id,
                                         source="holo", existing_tag=emotion) if clean else None
             moss._update(current(), partial_reply=clean, local_matcha_schedule=tone)
         else:
-            moss._update(current(), partial_reply=content)
+            moss._update(current(), partial_reply=clean, partial_emotion=emotion)
         published_preview = content
         last_write = stamp
         sent_paragraph_end |= paragraph_end

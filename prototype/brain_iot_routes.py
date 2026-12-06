@@ -13,6 +13,7 @@ import aiohttp
 from aiohttp import web
 
 from brain_cognition_routes import install_brain_cognition_routes
+from request_security import is_trusted_loopback
 
 
 def install_brain_iot_routes(
@@ -299,6 +300,17 @@ def install_brain_iot_routes(
     async def mcp_progress_handler(request):
         return web.json_response({"tasks": moss.mcp_progress.snapshot()}, headers={"Cache-Control": "no-store"})
 
+    async def desktop_window_read_handler(request):
+        headers = {"Cache-Control": "no-store"}
+        ident = request.get("moss_identity")
+        if (not is_trusted_loopback(request) or not isinstance(ident, dict) or ident.get("authorized") is not True
+                or ident.get("role") != "CS" or ident.get("code") != moss.DEFAULT_OWNER):
+            return web.json_response({"error": "只能在本机管理员对话中查看窗口正文。"}, status=403, headers=headers)
+        text = moss.window_read_text_for(ident["code"], request.match_info["turn_id"])
+        if text is None:
+            return web.json_response({"error": "这段窗口正文已不可用。"}, status=404, headers=headers)
+        return web.json_response({"text": text}, headers=headers)
+
     async def desktop_uia_handler(request):
         from desktop_uia import inspect_foreground_uia
 
@@ -485,6 +497,7 @@ def install_brain_iot_routes(
         web.post("/api/hardware/moss/telemetry", hardware_moss_telemetry),
         web.post("/api/hardware/moss/audio", hardware_moss_audio_handler),
         web.post("/api/iot/ha-mcp-discover", ha_mcp_discover_handler),
+        web.get(r"/api/desktop/window-read/{turn_id:[0-9a-f]{32}}", desktop_window_read_handler, allow_head=False),
         web.get("/api/desktop/uia", desktop_uia_handler),
         web.get("/api/desktop/som", desktop_som_handler),
         web.post("/api/desktop/ui/confirm", desktop_uia_confirm_handler),

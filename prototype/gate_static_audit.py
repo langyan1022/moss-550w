@@ -61,6 +61,7 @@ LEAF_NO_BRAIN_MODULES = (
     "voice_probe_utils.py",
     "voiceprint_gate.py",
     "voice_cache_utils.py",
+    "window_read_results.py",
     "core_history_utils.py",
     "emotion_tags.py",
     "emotion_timeline.py",
@@ -771,7 +772,8 @@ def audit_js_contracts(root: Path = ROOT, fui_public: Path = FUI_PUBLIC):
                 sample = re.sub(r"\$\{[^}]+\}", "123", raw_tpl)
             else:
                 sample = re.sub(r"\$\{[^}]+\}", "sample", raw_tpl)
-            if any(rx.match(sample) for rx in route_regexes):
+            hex_sample = re.sub(r"\$\{[^}]+\}", "0123456789abcdef" * 2, raw_tpl)
+            if any(rx.match(sample) or rx.match(hex_sample) for rx in route_regexes):
                 continue
             line_no = src[: m.start()].count("\n") + 1
             missing_routes.append(f"{src_name}:{line_no} calls unknown template API route {m.group(1)}")

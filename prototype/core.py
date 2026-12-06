@@ -27,7 +27,7 @@ from assistant_brain import answer as holo_answer, weather_retry_intent
 from local_overview import LOCAL_CLOCK
 from assistant_notes import NoteStore
 from assistant_timers import TimerStore, parse_timer
-from context_tools import continue_calendar, parse_context, run_context
+from context_tools import continue_calendar, parse_owner_context, run_context
 from directory_tools import DIRECTORY_READ_ACTIONS
 from desktop_actions import CONFIRMED_ACTIONS, confirmation, parse_desktop, run_desktop
 from file_organization_apply import apply_file, recover_file
@@ -54,6 +54,7 @@ from online_bilibili import BilibiliVideoClient
 from online_music import OnlineMusicHub, parse_online_music_request, resolve_song_with_chinese_fallback
 from window_question import answer_window, window_excerpt
 from window_image import WindowImageError, answer_image
+from window_read_results import WindowReadResults
 from jev_contacts import handoff_alias
 from jev_handoff import CONTACT_HANDOFF_ACTION, JevHandoffs
 from jev_reply import MISSING as MISSING_REPLY_CONTEXT, parse_reply_request, parse_reply_revision, pasted_reply_request
@@ -157,6 +158,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
             raise ValueError("写入等待时间不能小于零")
         self.drafts = Path(data_dir).resolve() / "drafts"
         self.drafts.mkdir(parents=True, exist_ok=True)
+        self._window_read_results = WindowReadResults()
         self.db = sqlite3.connect(self.drafts.parent / "session.sqlite3", timeout=5.0, check_same_thread=False)
         self._db_lock = RLock()
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -235,7 +237,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
     def _update(self, turn, pending=None, **changes):
         updated = {**turn, **changes}
         if updated["status"] not in ACTIVE:
-            for _k in ("_memory_context", "partial_reply", "local_overview_partial", "local_overview_speech_lead", "_local_overview_request", "conversation_replaceable"):
+            for _k in ("_memory_context", "partial_reply", "partial_emotion", "local_overview_partial", "local_overview_speech_lead", "_local_overview_request", "conversation_replaceable"):
                 updated.pop(_k, None)
             self._clear_thinking_stage(updated.get("id"))
         elif updated["status"] in ("thinking", "saving"):
@@ -451,7 +453,10 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         context = None
         if is_host_owner and not (_selection or command or jev or drop_reply or note or timer or calendar):
             context_turn = next((item for item in reversed(previous) if not is_thanks_turn(item)), None)
-            context = parse_context(text, context_turn, nearby_location=configured_location or browser_location)
+            context = await parse_owner_context(
+                text, context_turn, nearby_location=configured_location or browser_location,
+                trusted_loopback=trusted_loopback,
+            )
             if not (context or transport) and last and last.get("_calendar_list_windows") and self._memory_current(last, owner_code=owner):
                 calendar, context = continue_calendar(text, last, configured_location=configured_location)
         if context and context["action"] == "local_overview" and reminder_listing is not None:
@@ -919,6 +924,22 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
             return False
         return result["choice"] if set(result) == {"choice"} else False
 
+    def window_read_text_for(self, owner: str, turn_id: str) -> str | None:
+        if owner != self.DEFAULT_OWNER or self.closing:
+            return None
+        chat_id = self.active_chat_for(owner)
+        text = self._window_read_results.get(owner, chat_id, turn_id)
+        if text is None:
+            return None
+        try:
+            self.require_chat_owner(chat_id, owner)
+            turn = self._get(turn_id)
+        except (ValueError, PermissionError):
+            return None
+        if turn["chat_id"] == chat_id and turn["status"] == "replied" and turn.get("window_read_status") == "executed":
+            return text
+        return None
+
     async def _run(self, turn_id, token, kwargs):
         memory_changed = False
 
@@ -995,6 +1016,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
                 act_name = str(action.get("action") or "local_action")
                 self._set_thinking_stage(turn_id, "tools", detail=f"执行 {act_name}", route="direct_rule", active_tools=[act_name])
                 details = {"context_action": None}
+                window_text = []
                 if turn["source"] == "context":
                     queries = action.get("queries", ()) if action["action"] == "local_overview" else ()
                     lead_kind = queries[0]["kind"] if len(queries) > 1 and queries[1]["kind"] == "weather" else None
@@ -1022,6 +1044,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
                                                             chat_id=turn["chat_id"], calendar_read=self._read_calendar,
                                                             on_progress=publish_readings,
                                                             profile=self.drafts.parent,
+                                                            on_window_text=window_text.append,
                                                             mcp_selector=lambda payload: self._select_mcp_operation(turn, payload))
                     finally:
                         ACTIVE_MCP_PROGRESS.reset(p_tok)
@@ -1035,6 +1058,9 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
                     if desktop_action == "set_mute":
                         details["desktop_audio_muted"] = action["muted"]
                 if not token.cancelled and not self.closing:
+                    if window_text:
+                        # The normal turn and all of its serialized projections receive only the receipt.
+                        self._window_read_results.put(self.DEFAULT_OWNER, turn["chat_id"], turn_id, window_text[0])
                     if action["action"] == "file_plan_apply" and details.get("desktop_confirmation"):
                         self._update(self._get(turn_id), status="pending", **details)
                     else:
@@ -1228,6 +1254,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
 
     async def close(self):
         self.closing = True
+        self._window_read_results.clear()
         if self.sag_folder_watcher.status()["running"]:
             await asyncio.to_thread(self.sag_folder_watcher.stop)
         self._thinking_stages.clear()

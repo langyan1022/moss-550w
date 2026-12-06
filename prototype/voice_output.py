@@ -12,7 +12,7 @@ from uuid import uuid4
 import aiohttp
 
 from device_status import GIB, memory_sample
-from emotion_tags import resolve_voice_prosody
+from emotion_tags import resolve_voice_prosody, strip_emotion_markup
 from voice import pronunciation as _pronunciation
 from voice.pronunciation import apply_pronunciations, inspect_pronunciations
 from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
@@ -607,6 +607,12 @@ class MossSpeech(OmniVoiceWorkerMixin):
     async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100,
                      emotion: str | None = None, require_two_step_matcha=False):
         started = perf_counter()
+        if isinstance(text, str):
+            stripped_text, inline_tag = strip_emotion_markup(text)
+            if inline_tag is not None:
+                text = stripped_text
+                if emotion is None:
+                    emotion = inline_tag
         cleaned, _ = self._prepare_spoken_input(text, category)
         prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
@@ -630,13 +636,25 @@ class MossSpeech(OmniVoiceWorkerMixin):
     async def render_batch(self, texts, disconnected, category="reply", *, room_amount=100, emotion: str | None = None):
         if category not in ("reply", "warm", "verse", "verse-warm"):
             raise SpeechInputError("成组播报支持 reply、warm、verse 和 verse-warm")
-        if (not isinstance(texts, list) or len(texts) != 2
-                or any(not isinstance(t, str) or not t.strip() or len(t) > 160 for t in texts)
-                or sum(map(len, texts)) > 240):
+        cleaned_texts = []
+        if isinstance(texts, list):
+            for item in texts:
+                if isinstance(item, str):
+                    clean_item, inline_tag = strip_emotion_markup(item)
+                    if inline_tag is not None:
+                        item = clean_item
+                        if emotion is None:
+                            emotion = inline_tag
+                cleaned_texts.append(item)
+        else:
+            cleaned_texts = texts
+        if (not isinstance(cleaned_texts, list) or len(cleaned_texts) != 2
+                or any(not isinstance(t, str) or not t.strip() or len(t) > 160 for t in cleaned_texts)
+                or sum(map(len, cleaned_texts)) > 240):
             raise SpeechInputError("需要两个非空文本段，每段最多 160 个字符，合计最多 240 个字符")
         prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
         return await self._render_routed_segments(
-            texts, [text.strip() for text in texts], category, disconnected, False, None, room_amount, prosody,
+            cleaned_texts, [text.strip() for text in cleaned_texts], category, disconnected, False, None, room_amount, prosody,
         )
 
     async def _render_many(self, texts, category, disconnected, cached_only, timings=None, *, room_amount=100,

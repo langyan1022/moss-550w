@@ -9,6 +9,8 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -33,7 +35,7 @@ GUEST = "OP19"
 
 
 def verify_leaf_boundary() -> None:
-    for module in ("screen_companion.py", "heartbeat_rules.py"):
+    for module in ("screen_companion.py", "heartbeat_rules.py", "window_read_results.py"):
         assert module in LEAF_NO_BRAIN_MODULES, module
         imports = []
         for node in ast.walk(ast.parse((ROOT / module).read_text(encoding="utf-8"))):
@@ -475,7 +477,246 @@ async def verify_http(moss, data_dir: Path) -> None:
         assert (await check("GET", HEARTBEAT_PATH))["rules"][0]["last_run_at"]
         await check("DELETE", path)
         assert not (await check("GET", HEARTBEAT_PATH))["rules"]
-    print("  [OK] real HTTP returns CS 200 and C 403 on all six endpoints")
+
+        # Authorized window-read HTTP endpoint (loopback CS owner active chat only, Cache-Control: no-store)
+        chat_id = moss.active_chat_for(OWNER)
+        tid_ok = uuid4().hex
+        real_tid = uuid4().hex
+        moss._insert_turn({
+            "id": real_tid, "chat_id": chat_id, "user": "看一下我选的窗口",
+            "source": "context", "model_id": "local", "status": "replied",
+            "reply": "读完了。", "window_read_status": "executed",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "replied_at": datetime.now(timezone.utc).isoformat(),
+        })
+        moss._window_read_results.put(OWNER, chat_id, real_tid, "机密备忘正文 123")
+        async with client.get(
+            f"/api/desktop/window-read/{real_tid}",
+            headers={"Host": "127.0.0.1:0", "Origin": "http://127.0.0.1:0", "Cookie": f"moss_auth={owner}"},
+        ) as wr_resp:
+            wr_body = await wr_resp.json()
+            assert wr_resp.status == 200 and wr_body == {"text": "机密备忘正文 123"}, (wr_resp.status, wr_body)
+            assert wr_resp.headers.get("Cache-Control") == "no-store"
+        await request("GET", f"/api/desktop/window-read/{real_tid}", expected=403, cookie=guest)
+        async with client.get(
+            f"/api/desktop/window-read/{real_tid}",
+            headers={
+                "Host": "127.0.0.1:0", "Origin": "http://127.0.0.1:0",
+                "Cookie": f"moss_auth={owner}", "X-Forwarded-For": "203.0.113.9",
+            },
+        ) as remote_resp:
+            assert remote_resp.status in {401, 403}, remote_resp.status
+            assert "机密备忘正文 123" not in await remote_resp.text()
+        await request("GET", f"/api/desktop/window-read/{tid_ok}", expected=404, cookie=owner)
+        # Body must never leak into serialized turn or SQLite storage
+        raw_doc = json.dumps(moss._get(real_tid), ensure_ascii=False)
+        pub = moss._public_turn(raw_doc, None, owner_code=OWNER)
+        assert "机密备忘正文 123" not in json.dumps(pub, ensure_ascii=False)
+        assert all("机密备忘正文 123" not in row[0] for row in moss.db.execute("SELECT doc FROM turns").fetchall())
+        # Switching chats immediately hides the previous chat's window text
+        await moss.new_chat(owner_code=OWNER)
+        await request("GET", f"/api/desktop/window-read/{real_tid}", expected=404, cookie=owner)
+    print("  [OK] real HTTP returns CS 200 and C 403 on all six endpoints + window-read loopback/RBAC")
+
+
+def verify_authorized_window_read() -> None:
+    from contextlib import asynccontextmanager
+    from brain.handler_iot_media import _h_inspect_desktop_ui
+    from brain.trace_builder import collect_screen_context
+    import mcp_configured
+    from semantic_intent import SemanticSimilarity, authorized_window_read_intent
+    from window_read_results import WINDOW_READ_LIMIT, WindowReadResults
+
+    # 1. Held-out blind neural utterances for authorized_window_read_intent (zero literal overlap with prototypes)
+    probe_sem = SemanticSimilarity("探针")
+    if probe_sem.neural:
+        read_held_out = (
+            "帮我看看我指定的那个程序窗口里显示了啥",
+            "瞧一眼刚才点中的那个软件界面上有什么字",
+        )
+        decline_held_out = (
+            "算了别看那个窗口了，取消掉吧",
+        )
+        other_held_out = (
+            "明早八点提醒我去机场接人",
+            "帮我给当前画面拍张截图存起来",
+            "查一下桌面上那份周报文件里写了什么",
+        )
+        for sample in read_held_out:
+            assert authorized_window_read_intent(sample) == "read", (sample, authorized_window_read_intent(sample))
+        for sample in decline_held_out:
+            assert authorized_window_read_intent(sample) == "declined", (sample, authorized_window_read_intent(sample))
+        for sample in other_held_out:
+            assert authorized_window_read_intent(sample) is None, (sample, authorized_window_read_intent(sample))
+
+    async def _async_checks():
+        # 2. WindowReadResults LRU cap, isolation & clear
+        store = WindowReadResults()
+        for i in range(WINDOW_READ_LIMIT + 2):
+            store.put("MOSS", "chat-a", f"{i:032x}", f"body-{i}")
+        assert store.get("MOSS", "chat-a", f"{0:032x}") is None
+        assert store.get("MOSS", "chat-a", f"{WINDOW_READ_LIMIT + 1:032x}") == f"body-{WINDOW_READ_LIMIT + 1}"
+        assert store.get("MOSS", "chat-b", f"{WINDOW_READ_LIMIT + 1:032x}") is None
+        assert store.get("OP19", "chat-a", f"{WINDOW_READ_LIMIT + 1:032x}") is None
+        store.clear()
+        assert store.get("MOSS", "chat-a", f"{WINDOW_READ_LIMIT + 1:032x}") is None
+
+        # 3. run_authorized_window_read structured results & isolation
+        res_dec = await mcp_configured.run_authorized_window_read("declined", local=True)
+        assert res_dec.status == "noop" and not res_dec.ok
+        res_rem = await mcp_configured.run_authorized_window_read("read", local=False)
+        assert res_rem.status == "denied"
+
+        with TemporaryDirectory(prefix="moss-winread-") as td:
+            tok = mcp_configured.MCP_DATA.set(Path(td))
+            try:
+                assert not mcp_configured.authorized_window_read_configured()
+                res_missing = await mcp_configured.run_authorized_window_read("read", local=True)
+                assert res_missing.status == "soft_error"
+
+                cfg = {
+                    "servers": {
+                        mcp_configured.AUTHORIZED_WINDOW_SERVER: {
+                            "transport": "stdio",
+                            "command": "project-python",
+                            "args": ["-c", "pass"],
+                            "tools": {mcp_configured.AUTHORIZED_WINDOW_TOOL: "授权读窗"},
+                        }
+                    }
+                }
+                (Path(td) / "mcp-servers.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+                assert mcp_configured.authorized_window_read_configured()
+
+                # Suppresses foreground inspect_desktop_ui and passive collect_screen_context
+                fake_ctx = SimpleNamespace(is_host_owner=True)
+                denied_uia = await _h_inspect_desktop_ui(fake_ctx, {})
+                assert denied_uia.status == "denied"
+                assert await collect_screen_context(SimpleNamespace(), is_host_owner=True, ignore_memory=False, trusted_loopback=True) == ""
+
+                # Mock stdio MCP session returning structured window body
+                payloads = [
+                    SimpleNamespace(isError=False, structuredContent={"ok": True, "status": "executed", "target": "selected_window", "document_text": "窗口机密段落"}),
+                    SimpleNamespace(isError=False, structuredContent={"ok": True, "status": "executed", "target": "selected_window", "document_text": "   "}),
+                    SimpleNamespace(isError=False, structuredContent={"ok": True, "status": "executed", "target": "selected_window", "document_text": "x" * 1025}),
+                    SimpleNamespace(isError=True, structuredContent={"ok": False, "reason": "selection_cancelled", "target": "selected_window"}),
+                    SimpleNamespace(isError=True, structuredContent={"ok": False, "reason": "desktop_unavailable", "target": "selected_window"}),
+                ]
+                idx = {"n": 0}
+
+                class _FakeSess:
+                    async def call_tool(self, name, args):
+                        assert name == mcp_configured.AUTHORIZED_WINDOW_TOOL and args == {}
+                        out = payloads[idx["n"]]
+                        idx["n"] += 1
+                        return out
+
+                @asynccontextmanager
+                async def _fake_open(_name, _settings):
+                    assert _settings.elicitation_mode == "deny"
+                    yield _FakeSess()
+
+                with patch.object(mcp_configured, "open_server_session", _fake_open), \
+                     patch.object(mcp_configured, "readonly_tools", AsyncMock(return_value={mcp_configured.AUTHORIZED_WINDOW_TOOL})):
+                    captured = []
+                    r1 = await mcp_configured.run_authorized_window_read("read", local=True, on_text=captured.append)
+                    assert r1.ok and r1.status == "executed" and str(r1) == "读完了。" and "窗口机密段落" not in str(r1)
+                    assert captured == ["窗口机密段落"]
+
+                    captured.clear()
+                    r2 = await mcp_configured.run_authorized_window_read("read", local=True, on_text=captured.append)
+                    assert r2.ok and r2.status == "executed" and "没有读到可见正文" in str(r2) and captured == [""]
+
+                    r3 = await mcp_configured.run_authorized_window_read("read", local=True)
+                    assert r3.status == "failed"
+                    r4 = await mcp_configured.run_authorized_window_read("read", local=True)
+                    assert r4.status == "noop"
+                    r5 = await mcp_configured.run_authorized_window_read("read", local=True)
+                    assert r5.status == "denied"
+            finally:
+                mcp_configured.MCP_DATA.reset(tok)
+
+    asyncio.run(_async_checks())
+
+    # 4. Frontend dialogue-window-read.js contract check in Node
+    node = shutil.which("node")
+    assert node is not None
+    js_probe = r"""
+import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+
+const root = process.env.MOSS_V113_ROOT;
+const { createDialogueWindowRead } = await import(pathToFileURL(join(root, 'fui/public/js/dialogue-window-read.js')).href);
+
+function makeNode() {
+  return {
+    hidden: true, className: 'moss-pre', textContent: '', isConnected: true, tabIndex: -1,
+    attrs: {},
+    replaceChildren() { this.textContent = ''; },
+    removeAttribute(k) { delete this.attrs[k]; },
+    replaceWith() {},
+  };
+}
+const listeners = {};
+let fetchCount = 0;
+let fetchStatus = 200;
+let fetchText = '记事本可见内容';
+const timers = new Map();
+let nextTimer = 1;
+const view = {
+  location: { hostname: '127.0.0.1', protocol: 'http:', origin: 'http://127.0.0.1:18221' },
+  fetch: async (url, opts) => {
+    fetchCount++;
+    if (opts.cache !== 'no-store' || opts.credentials !== 'same-origin') throw new Error('Bad fetch opts');
+    return fetchStatus === 200
+      ? { ok: true, json: async () => ({ text: fetchText }) }
+      : { ok: false, status: fetchStatus };
+  },
+  setTimeout(fn) { const id = nextTimer++; timers.set(id, fn); return id; },
+  clearTimeout(id) { timers.delete(id); },
+  addEventListener(ev, fn) { listeners[ev] = fn; },
+};
+const doc = { defaultView: view };
+let scrolled = 0;
+const ctrl = createDialogueWindowRead({ doc, atBottom: () => true, scrollLogToBottom: () => { scrolled++; } });
+const slot = makeNode();
+const tid = '0123456789abcdef0123456789abcdef';
+const rendered = new Map([[tid, { aiLi: { querySelector: () => slot } }]]);
+const turns = [{ id: tid, chat_id: 'c1', window_read_status: 'executed', replied_at: new Date().toISOString() }];
+ctrl.sync('c1', 'MOSS', turns, rendered);
+await new Promise((r) => setTimeout(r, 20));
+if (fetchCount !== 1 || slot.hidden !== false || slot.textContent !== '记事本可见内容' || scrolled !== 1) {
+  throw new Error(`Expected loaded text, got ${JSON.stringify({ fetchCount, slot, scrolled })}`);
+}
+// Chat switch clears text & hides slot
+ctrl.sync('c2', 'MOSS', [], new Map());
+if (slot.hidden !== true || slot.textContent !== '') throw new Error('Chat switch did not clear slot');
+
+// 404 shows unavailable fallback message
+fetchStatus = 404;
+const slot2 = makeNode();
+const rendered2 = new Map([[tid, { aiLi: { querySelector: () => slot2 } }]]);
+ctrl.sync('c1', 'MOSS', turns, rendered2);
+await new Promise((r) => setTimeout(r, 20));
+if (slot2.hidden !== false || !slot2.textContent) throw new Error('404 fallback did not display');
+
+// Auth switch clears active slot
+listeners['moss-auth-switched']();
+if (slot2.hidden !== true || slot2.textContent !== '') throw new Error('Auth switch did not clear slot');
+
+// Non-loopback host never fetches
+view.location.hostname = '192.168.1.10';
+const beforeFetch = fetchCount;
+ctrl.sync('c3', 'MOSS', [{ ...turns[0], chat_id: 'c3' }], new Map([[tid, { aiLi: { querySelector: () => makeNode() } }]]));
+if (fetchCount !== beforeFetch) throw new Error('Non-loopback host attempted fetch');
+console.log('NODE_WINDOW_READ_OK');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-"],
+        input=js_probe, text=True, encoding="utf-8", capture_output=True, timeout=30,
+        env={**os.environ, "MOSS_V113_ROOT": str(ROOT)},
+    )
+    assert proc.returncode == 0 and "NODE_WINDOW_READ_OK" in proc.stdout, (proc.stdout, proc.stderr)
+    print("  [OK] authorized window-read leaf, held-out neural intent, structured MCP receipt & JS TTL/isolation")
 
 
 async def main(root: Path) -> None:
@@ -498,6 +739,7 @@ if __name__ == "__main__":
     verify_screen_capture()
     verify_screen_config_migration()
     verify_heartbeat_migration()
+    verify_authorized_window_read()
     with TemporaryDirectory(prefix="moss-v113-") as work:
         root = Path(work)
         with patch.dict(os.environ, {

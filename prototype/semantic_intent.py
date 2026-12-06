@@ -236,6 +236,49 @@ class SemanticSimilarity:
         return best
 
 
+_WINDOW_READ = (
+    "请求查看自己选定的桌面窗口里的界面内容和结构。",
+    "了解一个经过用户授权的应用窗口显示了什么。",
+    "读取本机选中的应用界面，了解其中的文本、按钮、菜单和输入框。",
+    "请读出我点选的软件窗口所显示的信息，例如文本编辑器或表格。",
+    "说明你获准访问的应用窗口里有哪些控件和呈现出来的信息。",
+    "浏览手动选中的程序窗口，并描述它显示的内容。",
+    "能否读一读我选中的软件窗口，告诉我界面里呈现的文字和内容？",
+)
+_WINDOW_READ_DECLINED = (
+    "用户拒绝授权查看自己选定的桌面应用窗口。",
+    "不要读取窗口里面的东西，保持选中应用的内容私密。",
+    "撤销对电脑窗口的查看许可，取消这次读取。",
+)
+_WINDOW_READ_OTHER = (
+    "打开或切换应用窗口、调整窗口布局或向控件输入内容。",
+    "调整电脑软件的权限，检查 Windows 应用的许可状态或知道是否已经授权。",
+    "咨询助手有没有访问窗口的功能，可以查看哪几种程序界面。",
+    "拍摄当前活动窗口的画面、录屏或分析一张上传的窗口截图。",
+    "查看所选目录中有哪些文件、子文件夹和附件。",
+    "阅读已有网页、文件和聊天内容。",
+    "闲聊、事实问答、日程安排或分享生活信息。",
+)
+
+
+def authorized_window_read_intent(text: str) -> str | None:
+    """Compare desktop read and decline intents using the local neural encoder."""
+    semantic = SemanticSimilarity(text)
+    if not semantic.neural:
+        return None
+
+    def score(prototypes):
+        best, next_best, *_ = sorted((semantic.best((text,)) for text in prototypes), reverse=True)
+        return 0.75 * best + 0.25 * next_best
+
+    read, decline, unrelated = map(score, (_WINDOW_READ, _WINDOW_READ_DECLINED, _WINDOW_READ_OTHER))
+    if decline >= 0.63 and decline >= read - 0.015 and decline - unrelated >= 0.04:
+        return "declined"
+    if read >= 0.59 and read - max(decline, unrelated) >= 0.035:
+        return "read"
+    return None
+
+
 def _clauses(text: str) -> Iterable[str]:
     for sentence in _SENTENCES.finditer(text):
         for clause in _CLAUSES.finditer(sentence.group()):

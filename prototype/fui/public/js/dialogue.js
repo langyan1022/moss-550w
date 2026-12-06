@@ -12,6 +12,7 @@ import { t } from './i18n.js';
 import { renderSafeMarkdown } from './dialogue-markdown.js';
 import { turnSignature, widgetSignature } from './dialogue-turn-meta.js';
 import { renderDialogueTurnItems } from './dialogue-turn-items.js';
+import { createDialogueWindowRead } from './dialogue-window-read.js';
 import {
   CALENDAR_DECISIONS, calendarDecision, decisionWords, isExplicitPlaybackControl,
   readDecision, replacementQuestion,
@@ -79,6 +80,7 @@ export function createDialogueController({
   let composing = false;
   const drafts = new Map();
   const renderedTurns = new Map();
+  const windowRead = createDialogueWindowRead({ doc: document, atBottom, scrollLogToBottom });
   const expandedTraceTurns = new Set();
   let renderedChatId = null;
   let renderEpoch = 0;
@@ -417,6 +419,7 @@ export function createDialogueController({
         }
         renderedTurns.set(turn.id, { sig, widgetSig: wSig, userLi, aiLi });
       });
+      windowRead.sync(renderedChatId, latestState.owner_code, turns, renderedTurns);
       const newest = turns.at(-1) || null;
       const newestId = newest?.id || null;
       const newestStatus = String(newest?.status || '');

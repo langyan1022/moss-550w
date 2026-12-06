@@ -68,6 +68,13 @@ export function renderDialogueTurnItems(turn, index, {
   for (const cardNode of renderPendingAndReceiptCards(turn)) body.append(cardNode);
   const answerText = turn.reply || (turn.status === 'thinking' ? turn.partial_reply : '');
   if (answerText) body.append(renderSafeMarkdown(answerText));
+  if (turn.window_read_status === 'executed') {
+    const windowRead = doc.createElement('pre');
+    windowRead.className = 'moss-pre';
+    windowRead.hidden = true;
+    windowRead.dataset.windowRead = '';
+    body.append(windowRead);
+  }
   if (turn.fui_widget) {
     const widgetNode = renderGenerativeWidget(turn.fui_widget);
     if (widgetNode) body.append(widgetNode);

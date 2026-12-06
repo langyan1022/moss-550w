@@ -12,6 +12,7 @@ import sqlite3
 
 from brain.prompts import ONE_ACTION_GUIDANCE, build_system_prompt
 from cognitive_utils import redact_secrets
+from mcp_configured import authorized_window_read_configured
 from rsi_engine import BRIEF_OVERRIDE_RE, DETAIL_OVERRIDE_RE, _rule_verbosity_polarity
 from screen_companion import capture_screen_context, get_screen_companion_config
 
@@ -350,7 +351,7 @@ def build_rsi_trace(
 async def collect_screen_context(
     moss, *, is_host_owner: bool, ignore_memory: bool, trusted_loopback: bool = False,
 ) -> str:
-    if not is_host_owner or ignore_memory:
+    if not is_host_owner or ignore_memory or authorized_window_read_configured():
         return ""
     db, db_lock = getattr(moss, "db", None), getattr(moss, "_db_lock", None)
     if db is None or db_lock is None:

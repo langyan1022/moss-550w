@@ -175,6 +175,10 @@ async def _h_mcp_call_tool(ctx: BrainTurnContext, args: dict) -> ToolResult:
 async def _h_inspect_desktop_ui(ctx: BrainTurnContext, args: dict) -> ToolResult:
     if not ctx.is_host_owner:
         return ToolResult.denied("当前为非管理员授权身份，不能读取主机桌面窗口 UIA 结构。")
+    from mcp_configured import authorized_window_read_configured
+
+    if authorized_window_read_configured():
+        return ToolResult.denied("请在本机对话中请求查看你选择的窗口，再由你在窗口选择器里授权。")
     from desktop_uia import build_visual_som_overlay, inspect_foreground_uia
 
     limit = max(5, min(50, _safe_int(args.get("max_elements"), 24)))

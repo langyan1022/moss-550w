@@ -474,7 +474,8 @@ HW_MOSS_TOOL = schema(
 )
 DESKTOP_UIA_TOOL = schema(
     "inspect_desktop_ui",
-    "只读采集当前 Windows 活动前景窗口的无障碍 UI Automation（UIA）控件树与坐标（按钮、输入框、标签页），并在识别稀疏时自动补充视觉 SoM 标注线索。",
+    "仅在未配置本机授权窗口读取时，只读采集 Windows 前景窗口的 UIA 控件树、坐标和必要的 SoM 线索。"
+    "启用本机授权窗口读取后，由用户在本机选择窗口并授权，结果在本机显示。",
     {"max_elements": {"type": "integer", "description": "最多返回控件数（5-50，默认 24）。"}},
 )
 UI_ACTION_TOOL = schema(

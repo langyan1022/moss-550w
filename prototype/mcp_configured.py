@@ -37,6 +37,19 @@ PRESENT_QUESTION = re.compile(r"(?:几点(?:钟)?|几号|几月几日|多少|什
 NOT_A_QUERY = re.compile(r"[“”‘’「」『』\"`；;\r\n]|(?:别|不要|不必|不用|无需|取消|停止|先不|解释|假设|举例|例如|"
                          r"顺便|同时|然后|接着|再查|还是|或是|以及)")
 RESULT_LIMIT = 4000
+AUTHORIZED_WINDOW_SERVER = "本机窗口"
+AUTHORIZED_WINDOW_TOOL = "desktop_authorized_window_tree"
+_WINDOW_DOCUMENT_LIMIT = 1024
+_WINDOW_READ_ERRORS = {
+    "selection_cancelled": ("noop", "已取消选择，这次没有读取窗口。"),
+    "no_windows": ("soft_error", "当前没有可供选择的窗口。打开要查看的应用后再试。"),
+    "desktop_unavailable": ("denied", "当前桌面不可用。请解锁本机桌面后再试。"),
+    "window_changed": ("soft_error", "选中的窗口已经变化。请重新选择。"),
+    "uia_timeout": ("soft_error", "读取这个窗口超时了，可以重新选择后再试。"),
+    "uia_read_failed": ("failed", "这个窗口的界面结构暂时无法读取。"),
+    "picker_busy": ("soft_error", "已有窗口选择器打开了。请先完成选择或取消。"),
+    "picker_unavailable": ("failed", "本机窗口选择器暂时无法打开。"),
+}
 CLOCK_REQUESTS = (
     {"tool":"read_clock", "phrases":["UTC现在几点", "现在UTC几点", "UTC几点", "UTC时间", "当前UTC时间",
                                   "现在UTC时间", "UTC时间是多少", "协调世界时", "协调世界时是多少",
@@ -487,6 +500,57 @@ def result_text(response, natural=False):
     return make_result(text)
 
 
+async def run_authorized_window_read(mode: str, *, local: bool, on_text=None) -> ToolResult:
+    """Read one locally authorized window, keeping its body out of the chat receipt."""
+    target = "selected_window"
+    if mode == "declined":
+        return ToolResult.noop("这次不会读取窗口。", target)
+    if mode != "read" or not local:
+        return ToolResult.denied("请在这台电脑上的 MOSS 对话里提出窗口读取请求。", target)
+    try:
+        raw = read_servers().get(AUTHORIZED_WINDOW_SERVER)
+        if raw is None:
+            return ToolResult.soft_error("本机窗口读取暂未启用。", target)
+        settings = ServerSettings.model_validate(raw)
+        if settings.transport != "stdio" or AUTHORIZED_WINDOW_TOOL not in settings.tools:
+            return ToolResult.soft_error("本机窗口读取暂未启用。", target)
+        settings = settings.model_copy(update={"elicitation_mode": "deny"})
+        async with open_server_session(AUTHORIZED_WINDOW_SERVER, settings) as session:
+            if AUTHORIZED_WINDOW_TOOL not in await readonly_tools(session, settings.tools):
+                return ToolResult.denied("本机窗口读取服务没有开放只读窗口工具。", target)
+            response = await session.call_tool(AUTHORIZED_WINDOW_TOOL, {})
+    except TimeoutError:
+        return ToolResult.soft_error("这次窗口选择已超时。需要的话可以再让我查看。", target)
+    except (ValueError, OSError, RuntimeError, ExceptionGroup):
+        return ToolResult.failed("这次未能完成本机窗口读取。", target)
+
+    payload = response.structuredContent
+    if isinstance(payload, dict) and payload.get("target") == target:
+        if not response.isError and payload.get("ok") is True and payload.get("status") == "executed":
+            text = payload.get("document_text")
+            if not isinstance(text, str) or len(text) > _WINDOW_DOCUMENT_LIMIT:
+                return ToolResult.failed("本机窗口读取服务没有返回有效的正文。", target)
+            visible = bool(text.strip())
+            if on_text is not None:
+                on_text(text if visible else "")
+            return ToolResult.success("读完了。" if visible else "这次没有读到可见正文。", target)
+        reason = payload.get("reason")
+        if payload.get("ok") is False and isinstance(reason, str) and reason in _WINDOW_READ_ERRORS:
+            status, message = _WINDOW_READ_ERRORS[reason]
+            return ToolResult(message, status, target)
+    return ToolResult.failed("这次未能完成本机窗口读取。", target)
+
+
+def authorized_window_read_configured() -> bool:
+    """Keep foreground capture disabled when selected-window read is configured."""
+    try:
+        entry = read_servers().get(AUTHORIZED_WINDOW_SERVER)
+    except (OSError, ValueError):
+        return True
+    tools = entry.get("tools") if isinstance(entry, dict) else None
+    return isinstance(tools, dict) and AUTHORIZED_WINDOW_TOOL in tools
+
+
 async def run_configured_mcp(intent, metadata=None, *, select=None):
     mode = intent["mode"]
     if mode == "call_status":
@@ -581,6 +645,8 @@ async def run_server(name, raw, intent, metadata=None):
         if len(matching) != 1:
             return ToolResult.soft_error(f"「{name}」中没有唯一可调用的该只读工具。可以查看它的工具列表。", target=name)
         tool, = matching
+        if tool == AUTHORIZED_WINDOW_TOOL:
+            return ToolResult.denied("请在本机对话中直接告诉我你想查看选定的窗口。", target=f"{name}/{tool}")
         try:
             args = json.loads(intent["args"]) if intent["args"] else {}
             if not isinstance(args, dict):

@@ -289,7 +289,7 @@ export function voiceBody(fields, space) {
 export function requestVoice(text, category, preferCached, signal, space, emotion = undefined, localMatchaTurn = undefined) {
   const body = preferCached === undefined ? { text, category } : { text, category, prefer_cached: preferCached };
   if (emotion) body.emotion = emotion;
-    if (localMatchaTurn) body.local_matcha_turn = localMatchaTurn;
+  if (localMatchaTurn) body.local_matcha_turn = localMatchaTurn;
   return fetch('/api/speak', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -376,20 +376,95 @@ export function canBatchSentencePair(parts, playingSeconds) {
     parts[0].spoken.length + parts[1].spoken.length <= 160;
 }
 
+const _EMO_IDS = new Set([
+  'calm', 'focused', 'analytical', 'whisper',
+  'warm', 'empathetic', 'encouraging', 'proud',
+  'happy', 'amused', 'playful', 'sarcastic',
+  'curious', 'surprised', 'awe',
+  'somber', 'alert', 'urgent',
+]);
+const _EMO_ALIASES = {
+  neutral: 'calm', idle: 'calm', thinking: 'analytical', gentle: 'warm',
+  comfort: 'empathetic', empathy: 'empathetic', encourage: 'encouraging',
+  cheerful: 'happy', joy: 'happy', deadpan: 'sarcastic', ironic: 'sarcastic',
+  grieved: 'somber', solemn: 'somber', serious: 'alert', critical: 'urgent',
+};
+const _EMO_CODE_TO_ID = Object.fromEntries(
+  [..._EMO_IDS].map((id, idx) => [`emo-${String(idx + 1).padStart(2, '0')}`, id]),
+);
+const _EMO_CODE_SPLIT = /(```[\s\S]*?```|`[^`\n]+`)/g;
+const _EMO_PREFIXED_RE = /\[(?:emo|emotion)\s*[:=]\s*([A-Za-z0-9_-]{2,24})\s*\](?!\s*[\(\[])/gi;
+const _EMO_BARE_RE = new RegExp(`\\[(${[..._EMO_IDS].join('|')})\\](?!\\s*[\\(\\[])`, 'gi');
+
+function _normalizeEmotionTag(raw) {
+  const token = String(raw || '').trim().toLowerCase().replace(/\s+/g, '_');
+  if (!token) return null;
+  if (_EMO_IDS.has(token)) return token;
+  return _EMO_CODE_TO_ID[token] || _EMO_ALIASES[token] || null;
+}
+
+export function stripInlineEmotionMarkup(text, { streaming = false } = {}) {
+  if (typeof text !== 'string' || !text.includes('[')) {
+    return { text: typeof text === 'string' ? text : '', emotion: null };
+  }
+  const parts = text.split(_EMO_CODE_SPLIT);
+  let tag = null;
+  let changed = false;
+  const out = parts.map((rawPart, idx) => {
+    if (idx % 2 === 1) return rawPart;
+    let part = rawPart;
+    if (streaming && idx === parts.length - 1) {
+      const opening = part.lastIndexOf('[');
+      if (opening > part.lastIndexOf(']')) part = part.slice(0, opening);
+    }
+    const stripRe = (seg, rx) => seg.split('\n').map((line) => {
+      let hit = false;
+      const next = line.replace(rx, (full, token) => {
+        const nid = _normalizeEmotionTag(token);
+        if (!nid) return full;
+        if (!tag) tag = nid;
+        changed = true;
+        hit = true;
+        return '';
+      });
+      if (!hit) return next;
+      const leadWs = line.length - line.replace(/^[ \t]+/, '').length;
+      let cleaned = next.replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+([，。！？；：、,.!?;:])/g, '$1');
+      if (leadWs === 0) cleaned = cleaned.replace(/^[ \t]+/, '');
+      return cleaned.replace(/[ \t]+$/, '');
+    }).join('\n');
+    return stripRe(stripRe(part, _EMO_PREFIXED_RE), _EMO_BARE_RE);
+  });
+  if (!changed) return { text: streaming ? out.join('') : text, emotion: null };
+  return { text: out.join('').trim(), emotion: tag };
+}
+
 export function selectLeadingSpeechCandidate(turn, reading) {
-  const { category, text, expression, emotion } = conversationSpeech(reading ? {
+  let cleanPartial = turn.partial_reply || '';
+  let explicitEmotion = turn.emotion?.id || turn.partial_emotion || null;
+  if (!reading) {
+    const parsed = stripInlineEmotionMarkup(cleanPartial, { streaming: true });
+    cleanPartial = parsed.text;
+    if (!explicitEmotion && parsed.emotion) explicitEmotion = parsed.emotion;
+    if (!cleanPartial) return null;
+  }
+  const speechTurn = reading ? {
     ...turn, status: 'replied', local_overview: [reading],
-  } : { ...turn, reply: turn.partial_reply }, []);
+  } : {
+    ...turn, reply: cleanPartial,
+    ...(explicitEmotion && !turn.emotion?.id ? { emotion: { id: explicitEmotion } } : {}),
+  };
+  const { category, text, expression, emotion } = conversationSpeech(speechTurn, []);
   if (category !== 'reply' && category !== 'warm') return null;
   if (reading && text === reading.reply) return null;
-  const segments = speechSegments(reading ? text : turn.partial_reply, category);
-  const closedParagraph = Boolean(reading) || /\r?\n[ \t]*\r?\n[ \t]*$/u.test(turn.partial_reply);
+  const segments = speechSegments(reading ? text : cleanPartial, category);
+  const closedParagraph = Boolean(reading) || /\r?\n[ \t]*\r?\n[ \t]*$/u.test(cleanPartial);
   let leading = segments[0];
   let sentenceLead = false;
   if (!closedParagraph && segments.length < 2 && !reading) {
     // Early sentence pre-synthesis: start OmniVoice as soon as sentence 1 closes (>= 8 chars)
     // while the LLM is still streaming, cutting spoken first-audio wait by ~1.0-2.0s.
-    const raw = (turn.partial_reply || '').trim();
+    const raw = cleanPartial.trim();
     if (raw.length >= 8 && !/^\s*\d+[.、]/u.test(raw)) {
       const m = raw.match(/^([^。！？!?\n]{6,72}[。！？!?]["”’」』）】》]*)/u);
       if (m) {

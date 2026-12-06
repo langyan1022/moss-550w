@@ -15,8 +15,9 @@ from local_calendar import calendar_followup, calendar_list_window
 from local_overview import (
     parse_local_overview, parse_mcp_overview, read_weather_from_provider, run_local_overview,
 )
-from mcp_configured import parse_configured_mcp, parse_natural_mcp, run_configured_mcp
+from mcp_configured import parse_configured_mcp, parse_natural_mcp, run_authorized_window_read, run_configured_mcp
 from mcp_media import parse_media_mcp, run_media_mcp
+from semantic_intent import authorized_window_read_intent
 from system_media import run_system_media, system_media_intent
 from weather_forecast import WEATHER_DAYS
 
@@ -41,6 +42,16 @@ PLAN_SUFFIX = re.compile(
     r"(?:\s*[,，、]\s*|\s*)(?:先(?:给我)?(?:看(?:看|一下)?(?:整理|分类)?(?:计划|方案|预览)"
     r"|预览(?:一下)?|(?:来|给)?(?:一份|一个)(?:计划|方案))|只(?:做|看)(?:计划|预览))(?:吧)?$"
 )
+
+
+async def parse_owner_context(text, previous=None, *, nearby_location=None, trusted_loopback=False):
+    context = parse_context(text, previous, nearby_location=nearby_location)
+    if context and context["action"] not in {"screen_text", "screen_image"}:
+        return context
+    mode = await asyncio.to_thread(authorized_window_read_intent, text)
+    if mode is None:
+        return context
+    return {"action": "authorized_window_read", "mode": mode, "local": trusted_loopback}
 
 
 def parse_context(text, previous=None, *, nearby_location=None):
@@ -236,6 +247,7 @@ async def run_context(
     on_progress=None,
     profile=None,
     mcp_selector=None,
+    on_window_text=None,
 ):
     action = intent["action"]
     if action == "mcp_media":
@@ -244,6 +256,9 @@ async def run_context(
         metadata = {}
         reply = await run_configured_mcp(intent, metadata, select=mcp_selector)
         return reply, metadata
+    if action == "authorized_window_read":
+        reply = await run_authorized_window_read(intent["mode"], local=intent["local"], on_text=on_window_text)
+        return reply, {"window_read_status": reply.status}
     if action == "device_status":
         return await device_status(intent), {}
     if action == "system_media":

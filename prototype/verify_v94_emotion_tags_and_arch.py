@@ -17,6 +17,8 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -503,10 +505,91 @@ def test_arch_gates() -> None:
             raise AssertionError("Expected emotion_tags.py line limit failure")
 
 
+def test_early_speech_emotion_stripping() -> None:
+    node = shutil.which("node")
+    _check(node is not None, "node executable is required to test voice-audio-utils.js")
+    probe = r"""
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.env.MOSS_V94_ROOT;
+const assetUrl = (p) => pathToFileURL(join(root, p)).href;
+let src = await readFile(new URL(assetUrl('fui/public/js/voice-audio-utils.js')), 'utf8');
+src = src
+  .replace('/static/speech-delivery.js?v=v5-erhua', assetUrl('static/speech-delivery.js'))
+  .replace('./safe-web.js', assetUrl('fui/public/js/safe-web.js'));
+const mod = await import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
+const { stripInlineEmotionMarkup, selectLeadingSpeechCandidate } = mod;
+
+const cases = [
+  ['[EMO:warm] 今晚可以先歇一会儿。', '今晚可以先歇一会儿。', 'warm'],
+  ['[emo:warm] 今晚可以先歇一会儿。', '今晚可以先歇一会儿。', 'warm'],
+  ['[whisper] 夜深了，轻声点说。', '夜深了，轻声点说。', 'whisper'],
+  ['[EMO:EMO-11] 没问题，马上安排！', '没问题，马上安排！', 'playful'],
+  ['今晚可以先歇一会儿。', '今晚可以先歇一会儿。', undefined],
+];
+for (const [raw, expectedText, expectedEmo] of cases) {
+  const cand = selectLeadingSpeechCandidate({
+    status: 'thinking', source: 'holo', user: '给我一句简短的话。', partial_reply: raw,
+  });
+  if (!cand || !cand.sentenceLead) throw new Error(`Missing candidate for ${raw}`);
+  if (cand.first !== expectedText) throw new Error(`Leak in candidate.first for ${raw}: ${cand.first}`);
+  if (expectedEmo && cand.emotion !== expectedEmo) throw new Error(`Emotion mismatch for ${raw}: ${cand.emotion}`);
+}
+const partialOnlyTag = selectLeadingSpeechCandidate({
+  status: 'thinking', source: 'holo', user: '给我一句简短的话。', partial_reply: '[EMO:wa',
+});
+if (partialOnlyTag !== null) throw new Error('Incomplete streaming tag produced candidate');
+const partialTail = stripInlineEmotionMarkup('今晚可以先歇一会儿。[EMO:wa', { streaming: true });
+if (partialTail.text !== '今晚可以先歇一会儿。') throw new Error(`Trailing bracket leaked: ${partialTail.text}`);
+const withPartialEmo = selectLeadingSpeechCandidate({
+  status: 'thinking', source: 'holo', user: '给我一句简短的话。',
+  partial_reply: '今晚可以先歇一会儿。', partial_emotion: 'encouraging',
+});
+if (!withPartialEmo || withPartialEmo.emotion !== 'encouraging') throw new Error('partial_emotion not forwarded');
+const preserveCode = stripInlineEmotionMarkup('[emo:analytical] 保留 `[whisper]` 与 [calm](https://example.com) 及 [laughter]');
+if (preserveCode.emotion !== 'analytical' || !preserveCode.text.includes('`[whisper]`') ||
+    !preserveCode.text.includes('[calm](https://example.com)') || !preserveCode.text.includes('[laughter]')) {
+  throw new Error(`Markup safety broken: ${JSON.stringify(preserveCode)}`);
+}
+console.log('NODE_EARLY_EMO_OK');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-"],
+        input=probe, text=True, encoding="utf-8", capture_output=True, timeout=30,
+        env={**os.environ, "MOSS_V94_ROOT": str(ROOT)},
+    )
+    _check(proc.returncode == 0 and "NODE_EARLY_EMO_OK" in proc.stdout,
+           f"Node early emotion strip check failed: {proc.stdout}\n{proc.stderr}")
+
+    class _CaptureSpeech(MossSpeech):
+        def __init__(self):
+            self.captured = None
+
+        async def _render_routed_segments(
+            self, texts, segments, category, disconnected, cached_only, timings, room_amount, prosody,
+        ):
+            self.captured = {"texts": list(texts), "segments": list(segments), "prosody": dict(prosody)}
+            return [b"wav"] * len(segments), "capture"
+
+    async def _check_defense():
+        sp = _CaptureSpeech()
+        await sp.render("[EMO:warm] 今晚可以先歇一会儿。", lambda: False, category="reply")
+        _check(sp.captured["segments"] == ["今晚可以先歇一会儿。"], f"render leaked tag: {sp.captured}")
+        _check(sp.captured["prosody"]["emotion_id"] == "warm", f"render missed inline emotion: {sp.captured}")
+        await sp.render_batch(["[emo:playful] 第一句。", "第二句。"], lambda: False, category="reply")
+        _check(sp.captured["segments"] == ["第一句。", "第二句。"], f"render_batch leaked tag: {sp.captured}")
+        _check(sp.captured["prosody"]["emotion_id"] == "playful", f"render_batch missed emotion: {sp.captured}")
+
+    asyncio.run(_check_defense())
+
+
 def main() -> None:
     test_catalog_and_markup()
     test_analyze_turn_emotion()
     test_resolve_voice_prosody()
+    test_early_speech_emotion_stripping()
     asyncio.run(test_core_turn_tagging_and_voice_http())
     test_arch_gates()
     print("V94_EMOTION_TAGS_AND_ARCH_OK")

@@ -673,27 +673,44 @@ class SpeechBackendRegistry:
             "resident_gpu_backend": self._resident_gpu_backend,
         }
 
-    async def synthesize_streaming_local(
-        self,
-        text: str,
+    @staticmethod
+    async def _post_wav(
+        url: str,
+        payload: dict[str, Any],
         *,
-        category: str = "reply",
-        speed: float = 1.0,
-        emotion: str | None = None,
-        style: str | None = None,
-        timeout: float = 20.0,
-        dns_timeout: float = DNS_VALIDATE_TIMEOUT_SECONDS,
+        label: str,
+        timeout: float,
+        headers: dict[str, str] | None = None,
         http_client: aiohttp.ClientSession | None = None,
+    ) -> bytes:
+        async def _post(session: aiohttp.ClientSession) -> bytes:
+            async with session.post(
+                url, json=payload, headers=headers, allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as resp:
+                if resp.status >= 400:
+                    err_txt = redact_secrets((await resp.text(errors="replace"))[:200])
+                    raise RuntimeError(f"{label} 返回 HTTP {resp.status}: {err_txt}")
+                data = await resp.read()
+                if not _is_valid_wav(data):
+                    raise RuntimeError(f"{label} 未返回有效 WAV 音频。")
+                return data
+
+        if http_client is not None:
+            return await _post(http_client)
+        async with aiohttp.ClientSession(trust_env=False) as session:
+            return await _post(session)
+
+    async def synthesize_streaming_local(
+        self, text: str, *, category: str = "reply", speed: float = 1.0,
+        emotion: str | None = None, style: str | None = None, timeout: float = 20.0,
+        dns_timeout: float = DNS_VALIDATE_TIMEOUT_SECONDS, http_client: aiohttp.ClientSession | None = None,
     ) -> bytes:
         """POST adapted text to the configured streaming_local HTTP TTS server (SSRF-safe, no redirects)."""
         eff_dns_timeout = min(DNS_VALIDATE_TIMEOUT_SECONDS, max(0.05, float(dns_timeout)), max(0.05, float(timeout)))
         try:
             target_url = await asyncio.wait_for(
-                asyncio.to_thread(
-                    validate_streaming_tts_url,
-                    self._streaming_url,
-                    resolver=self._url_resolver,
-                ),
+                asyncio.to_thread(validate_streaming_tts_url, self._streaming_url, resolver=self._url_resolver),
                 timeout=eff_dns_timeout,
             )
         except asyncio.TimeoutError as exc:
@@ -706,36 +723,11 @@ class SpeechBackendRegistry:
             payload["emotion"] = emotion.strip()
         if isinstance(style, str) and style.strip():
             payload["style"] = style.strip()
-
-        async def _post(session: aiohttp.ClientSession) -> bytes:
-            async with session.post(
-                target_url,
-                json=payload,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=timeout),
-            ) as resp:
-                if resp.status >= 400:
-                    err_txt = redact_secrets((await resp.text(errors="replace"))[:200])
-                    raise RuntimeError(f"流式本地 TTS 返回 HTTP {resp.status}: {err_txt}")
-                data = await resp.read()
-                if not _is_valid_wav(data):
-                    raise RuntimeError("流式本地 TTS 未返回有效 WAV 音频。")
-                return data
-
-        if http_client is not None:
-            return await _post(http_client)
-        async with aiohttp.ClientSession(trust_env=False) as session:
-            return await _post(session)
+        return await self._post_wav(target_url, payload, label="流式本地 TTS", timeout=timeout, http_client=http_client)
 
     async def synthesize_cloud_tts(
-        self,
-        text: str,
-        *,
-        category: str = "reply",
-        voice: str = "Cherry",
-        emotion: str | None = None,
-        style: str | None = None,
-        timeout: float = 20.0,
+        self, text: str, *, category: str = "reply", voice: str = "Cherry",
+        emotion: str | None = None, style: str | None = None, timeout: float = 20.0,
         http_client: aiohttp.ClientSession | None = None,
     ) -> bytes:
         """Synthesize via Aliyun Token Plan qwen-audio-3.0-tts-plus (zero hardcoded secrets)."""
@@ -746,33 +738,12 @@ class SpeechBackendRegistry:
         endpoint = base_url.rstrip("/") + "/audio/speech"
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         payload: dict[str, Any] = {
-            "model": DEFAULT_CLOUD_TTS_MODEL,
-            "voice": voice,
-            "input": spoken,
-            "response_format": "wav",
+            "model": DEFAULT_CLOUD_TTS_MODEL, "voice": voice, "input": spoken, "response_format": "wav",
         }
         if isinstance(emotion, str) and emotion.strip():
             payload["emotion"] = emotion.strip()
         if isinstance(style, str) and style.strip():
             payload["style"] = style.strip()
-
-        async def _post(session: aiohttp.ClientSession) -> bytes:
-            async with session.post(
-                endpoint,
-                json=payload,
-                headers=headers,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=timeout),
-            ) as resp:
-                if resp.status >= 400:
-                    err_txt = redact_secrets((await resp.text(errors="replace"))[:200])
-                    raise RuntimeError(f"云端 TTS 返回 HTTP {resp.status}: {err_txt}")
-                data = await resp.read()
-                if not _is_valid_wav(data):
-                    raise RuntimeError("云端 TTS 未返回有效 WAV 音频。")
-                return data
-
-        if http_client is not None:
-            return await _post(http_client)
-        async with aiohttp.ClientSession(trust_env=False) as session:
-            return await _post(session)
+        return await self._post_wav(
+            endpoint, payload, label="云端 TTS", timeout=timeout, headers=headers, http_client=http_client,
+        )
