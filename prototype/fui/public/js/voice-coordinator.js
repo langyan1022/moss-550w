@@ -577,10 +577,11 @@ export function createVoiceCoordinator({
       preMuteTts = voice.getTtsEnabled();
       if (realtimeClient.isActive()) realtimeClient.stop({ reason: 'meeting_mute' });
       voice.interrupt();
-      voice.setTtsEnabled(false);
+      voice.setTtsEnabled(false, { persist: false });
       hudPopups.pauseActiveMedia();
     } else {
-      voice.setTtsEnabled(preMuteTts);
+      const restore = persist ? true : preMuteTts;
+      voice.setTtsEnabled(restore, { persist: Boolean(persist && !preMuteTts) });
       maybeFlushDeferred();
     }
     syncMuteBtn();
@@ -672,6 +673,7 @@ export function createVoiceCoordinator({
   function speakTurn(turn) {
     if (!turn?.reply) return;
     if (meetingMuted) setMeetingMute(false);
+    if (!voice.getTtsEnabled()) voice.setTtsEnabled(true);
     if (turn.emotion?.id) {
       activeEmotion = normalizeEmotionMeta(turn.emotion);
       emitVoiceTelemetry();

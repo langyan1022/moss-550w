@@ -326,8 +326,8 @@ export function createDuplexVoice(output, {
     },
     isMicActive: () => getMode() === 'live' ? recordState : output.isMicActive(),
     interrupt: () => output.interrupt(),
-    setTtsEnabled(on) {
-      output.setTtsEnabled(on);
+    setTtsEnabled(on, opts) {
+      output.setTtsEnabled(on, opts);
       if (on) output.prepareOutput();
       else releasePreparation();
     },

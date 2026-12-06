@@ -822,6 +822,7 @@ export function createModalsController({
       selectSettingsTab(blockedForC ? 'model' : reqTab);
       syncOledPresetButtons();
       audioDevices.refresh();
+      if (ttsCheck) ttsCheck.checked = voice.getTtsEnabled();
       syncResidentStatus();
       if (scene3dCheck) scene3dCheck.checked = Boolean(stage.getStatus?.()?.sceneActive);
       if (simModeCheck) simModeCheck.checked = api.getMode() === 'simulated';

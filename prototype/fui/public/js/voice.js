@@ -791,12 +791,14 @@ export function createVoiceEngine({
     isPaused: () => tts.paused,
     isSpeakingStatement: () => tts.active && isStatementSpeech(tts.spokenText),
     getRemainingMs,
-    setTtsEnabled(on) {
+    setTtsEnabled(on, { persist = true } = {}) {
       ttsEnabled = Boolean(on);
-      try {
-        localStorage.setItem('moss-fui.tts', ttsEnabled ? 'on' : 'off');
-        localStorage.setItem('moss.voice.enabled', ttsEnabled ? 'on' : 'off');
-      } catch { /* ignore */ }
+      if (persist) {
+        try {
+          localStorage.setItem('moss-fui.tts', ttsEnabled ? 'on' : 'off');
+          localStorage.setItem('moss.voice.enabled', ttsEnabled ? 'on' : 'off');
+        } catch { /* ignore */ }
+      }
       clearDraftPreparation();
       draftPrepared = false;
       if (!ttsEnabled) interruptSpeech();
