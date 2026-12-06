@@ -14,6 +14,7 @@ PROTOTYPE = Path(__file__).resolve().parent
 VOICE_TRIALS = PROTOTYPE.parent.parent / "tts" / "voice-trials"
 CPU_TTS_DEFAULT_CONFIG = PROTOTYPE / "cpu-onnx-tts.default.json"
 DEFAULT_ROOTS = (
+    PROTOTYPE / "data" / "models" / "moss-m5-r331-onnx",
     PROTOTYPE / "data" / "models" / "moss-solo-onnx",
     VOICE_TRIALS / "zipvoice-model" / "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia",
     VOICE_TRIALS / "nano-model" / "models" / "MOSS-TTS-Nano-100M-ONNX",
@@ -21,7 +22,7 @@ DEFAULT_ROOTS = (
     PROTOTYPE / "data" / "models" / "zipvoice-onnx",
 )
 # ZipVoice is non-streaming. The host cold benchmark includes model initialization.
-ESTIMATED_TTFA_MS = {"zipvoice": 8814, "nano": 650, "kokoro": 350}
+ESTIMATED_TTFA_MS = {"m5": 210, "zipvoice": 8814, "nano": 650, "kokoro": 350}
 OMNIVOICE_MIN_VRAM_MIB = 2400
 AUTO_MIN_FREE_VRAM_MIB = 2800
 AUTO_SHORT_REPLY_MAX_CHARS = 90

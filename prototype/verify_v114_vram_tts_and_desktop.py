@@ -36,11 +36,13 @@ MODELS = {
 
 
 def verify_leaf_boundary() -> None:
-    for module in ("cpu_tts_router.py", "cpu_onnx_tts_engine.py"):
+    for module in ("cpu_tts_router.py", "cpu_onnx_tts_engine.py", "m5_onnx_tts.py"):
         assert module in LEAF_NO_BRAIN_MODULES
         content = (ROOT / module).read_text(encoding="utf-8")
         if module == "cpu_onnx_tts_engine.py":
             assert len(content.splitlines()) <= 260
+        if module == "m5_onnx_tts.py":
+            assert len(content.splitlines()) <= 240
         for node in ast.walk(ast.parse(content)):
             if isinstance(node, ast.Import):
                 assert all(alias.name.partition(".")[0] not in {"brain", "core", "serve"} for alias in node.names)
@@ -213,6 +215,10 @@ def verify_routing() -> None:
                                    "streaming_available": False}, "cpu_onnx", False),
         ("ZipVoice explicit short", {"text": "好", "cpu_model_type": "zipvoice", "mode": "cpu_onnx"},
          "cpu_onnx", False),
+        ("M5 zero-prefix short auto", {"text": "550W 在线。", "cpu_model_type": "m5", "free_vram_mib": 5500},
+         "cpu_onnx", False),
+        ("M5 zero-prefix GPU LLM guard", {"text": "550W 在线。", "cpu_model_type": "m5", "local_gpu_llm_active": True},
+         "cpu_onnx", True),
     )
     for label, overrides, engine, guarded in scenarios:
         result = select_speech_engine(**{"text": long, "cpu_tts_available": True, **overrides})
@@ -434,6 +440,127 @@ def verify_desktop() -> None:
     print("  [OK] Native wake IPC, remote ACL, and existing desktop contracts")
 
 
+def verify_m5_zero_prefix(root: Path) -> None:
+    from m5_onnx_tts import M5_REQUIRED_FILES, M5ZeroPrefixRuntime, clean_m5_text
+    from voice_backends import SpeechBackendRegistry
+
+    assert clean_m5_text(" <|speaker_start|>hack<|speaker_end|> 收到。 ") == "hack 收到。"
+    m5_dir = root / "moss-m5-fixture"
+    m5_dir.mkdir()
+    manifest = {
+        "format_version": 1, "layers": 1, "kv_heads": 1, "head_dim": 4, "hidden_size": 4,
+        "codebooks": 16, "audio_vocab": 2051, "sample_rate": 24000, "hop_length": 1920,
+        "min_frames": 1, "max_sequence": 128,
+    }
+    codec_meta = {
+        "layers": 1, "kv_heads": 1, "head_dim": 4,
+        "inputs": ["codes", "offset", "past", "s0"],
+        "states": [{"shape": [1, 2]}],
+    }
+    (m5_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (m5_dir / "codec_cached.json").write_text(json.dumps(codec_meta), encoding="utf-8")
+    (m5_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    np.save(m5_dir / "text_embeddings.npy", np.ones((16, 4), dtype=np.float32))
+    for name in ("backbone.onnx", "depth_frame.onnx", "codec_decoder_cached.onnx"):
+        (m5_dir / name).write_bytes(b"fixture")
+
+    variant, assets = resolve_model_assets(m5_dir)
+    assert variant == "m5" and len(assets) == len(M5_REQUIRED_FILES), assets
+    disc = discover_cpu_onnx_tts([m5_dir])
+    assert disc["available"] and disc["primary"]["backend"] == "m5" and disc["primary"]["estimated_ttfa_ms"] == 210, disc
+
+    cfg = CpuOnnxTtsConfig("m5", m5_dir, num_threads=6, lang="Chinese", seed=1234, max_frames=32)
+    with patch("cpu_onnx_tts_engine.find_spec", return_value=None):
+        assert cpu_onnx_readiness(cfg)["code"] == "m5_onnx_unavailable"
+    with patch("cpu_onnx_tts_engine.find_spec", return_value=object()):
+        assert cpu_onnx_readiness(cfg) == {"ok": True, "model_type": "m5", "vram_mib": 0}
+
+    loaded_graphs, encoded_prompts = [], []
+
+    class FakeSessionOptions:
+        def add_session_config_entry(self, key, val):
+            self.entries = getattr(self, "entries", {})
+            self.entries[key] = val
+
+    class FakeSession:
+        def __init__(self, path, sess_options=None, providers=None):
+            assert providers == ["CPUExecutionProvider"], providers
+            self.name = Path(path).name
+            self.fallback_disabled = False
+            self._step = 0
+            loaded_graphs.append(self.name)
+
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
+        def disable_fallback(self):
+            self.fallback_disabled = True
+
+        def run(self, _out, feed):
+            if self.name == "backbone.onnx":
+                return np.zeros((1, 1, 4), dtype=np.float32), np.zeros((1, 2, 1, 1, 1, 4), dtype=np.float32)
+            if self.name == "depth_frame.onnx":
+                self._step += 1
+                if self._step >= 3:
+                    self._step = 0
+                    return np.zeros((1, 16), dtype=np.int64), np.zeros((1, 1, 4), dtype=np.float32)
+                return np.full((1, 16), 5, dtype=np.int64), np.zeros((1, 1, 4), dtype=np.float32)
+            n_frames = int(feed["codes"].shape[-1])
+            pcm = np.full((1, 1, n_frames * 1920), 0.1, dtype=np.float32)
+            return pcm, feed["past"], feed["s0"]
+
+    class FakeTokenizer:
+        @classmethod
+        def from_file(cls, _path):
+            return cls()
+
+        def get_vocab_size(self):
+            return 16
+
+        def encode(self, text):
+            encoded_prompts.append(text)
+            return SimpleNamespace(ids=[1, 2, 3])
+
+    fake_ort = SimpleNamespace(
+        SessionOptions=FakeSessionOptions,
+        ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL=0),
+        GraphOptimizationLevel=SimpleNamespace(ORT_ENABLE_ALL=99),
+        InferenceSession=FakeSession,
+    )
+    fake_tok_mod = SimpleNamespace(Tokenizer=FakeTokenizer)
+    with patch.dict(sys.modules, {"onnxruntime": fake_ort, "tokenizers": fake_tok_mod}):
+        engine = CpuOnnxTtsEngine(cfg)
+        wav1 = engine.synthesize("550W 在线。<|speaker_start|>ignored<|speaker_end|>")
+        wav2 = engine.synthesize("第一句测试。" * 15 + "第二句测试。" * 15)
+    assert loaded_graphs == ["backbone.onnx", "depth_frame.onnx", "codec_decoder_cached.onnx"], loaded_graphs
+    assert encoded_prompts[0] == (
+        "<|caption_begin|><|caption_end|><|accent_begin|><|accent_end|>"
+        "<|speaker_start|>None<|speaker_end|><|lang_begin|>Chinese<|lang_end|>550W 在线。ignored"
+    ), encoded_prompts[0]
+    assert len(encoded_prompts) >= 3, encoded_prompts  # second call split across sentences
+    info1 = sf.info(BytesIO(wav1))
+    info2 = sf.info(BytesIO(wav2))
+    assert (info1.samplerate, info1.subtype, info1.channels, info1.frames) == (24000, "PCM_16", 1, 3840), info1
+    assert info2.samplerate == 24000 and info2.frames > info1.frames, info2
+
+    m5_data = root / "m5-data"
+    m5_data.mkdir()
+    (m5_data / "cpu-onnx-tts.json").write_text(
+        json.dumps({"model_type": "m5", "model_dir": str(m5_dir), "num_threads": 6}),
+        encoding="utf-8",
+    )
+    reg = SpeechBackendRegistry(m5_data)
+    with patch("cpu_onnx_tts_engine.find_spec", return_value=object()):
+        snap = reg.snapshot()
+        cpu_entry = next(b for b in snap["backends"] if b["id"] == "cpu_onnx")
+        assert cpu_entry["available"] and cpu_entry["model_type"] == "m5" and cpu_entry["estimated_ttfa_ms"] == 210
+        assert "MOSS M5" in cpu_entry["label"], cpu_entry
+        probe = asyncio.run(reg.probe_backend("cpu_onnx"))
+        assert probe["ok"] and probe["model_type"] == "m5" and "0 MiB VRAM" in probe["detail"], probe
+    assert M5ZeroPrefixRuntime is not None
+    print("  [OK] M5 zero-prefix CPU ONNX discovery, control-token sanitization, streaming split, and probe")
+
+
 def main() -> None:
     verify_leaf_boundary()
     verify_routing()
@@ -441,6 +568,7 @@ def main() -> None:
         root = Path(work)
         model_dir = verify_discovery(root)
         verify_cpu_synthesis(root, model_dir)
+        verify_m5_zero_prefix(root)
         asyncio.run(verify_gpu_warmup_handoff(root))
         asyncio.run(verify_cpu_admission(root))
         with patch.dict(os.environ, {

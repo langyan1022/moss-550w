@@ -12,6 +12,9 @@ from cognitive_utils import redact_secrets
 
 CPU_PROVIDER = "CPUExecutionProvider"
 PREFERRED_GRAPHS = frozenset({
+    "backbone.onnx",
+    "depth_frame.onnx",
+    "codec_decoder_cached.onnx",
     "encoder.int8.onnx",
     "decoder.int8.onnx",
     "moss_tts_prefill.onnx",

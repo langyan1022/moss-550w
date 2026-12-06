@@ -1,4 +1,4 @@
-"""Local CPU synthesis for VITS, Matcha, and ZipVoice Sherpa-ONNX exports."""
+"""Local CPU synthesis for native M5, VITS, Matcha, and ZipVoice ONNX exports."""
 
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ from threading import Lock
 import numpy as np
 import soundfile as sf
 
+from m5_onnx_tts import M5ZeroPrefixRuntime, resolve_m5_assets
 
-_MODEL_TYPES = ("zipvoice", "matcha", "vits")
+
+_MODEL_TYPES = ("m5", "zipvoice", "matcha", "vits")
 _MODEL_FILES = {
     "zipvoice": {"encoder": ("encoder.int8.onnx", "encoder.onnx"), "decoder": ("decoder.int8.onnx", "decoder.onnx"), "lexicon": ("lexicon.txt",), "vocoder": ("vocos_24khz.onnx",)},
     "matcha": {"acoustic_model": ("acoustic_model.int8.onnx", "acoustic_model.onnx", "model-steps-3.onnx", "model-steps-4.onnx"), "vocoder": ("vocoder.onnx", "vocos_24khz.onnx", "vocos-22khz-univ.onnx", "hifigan_v1.onnx", "hifigan_v2.onnx", "hifigan_v3.onnx")},
@@ -42,6 +44,9 @@ class CpuOnnxTtsConfig:
     num_threads: int = 4
     speaker_id: int = 0
     rule_fsts: str = ""
+    lang: str = "Chinese"
+    seed: int = 1234
+    max_frames: int = 360
 
 
 def _first_file(root: Path, names: tuple[str, ...]) -> Path | None:
@@ -49,6 +54,8 @@ def _first_file(root: Path, names: tuple[str, ...]) -> Path | None:
 
 
 def _assets(root: Path, model_type: str) -> dict[str, Path] | None:
+    if model_type == "m5":
+        return resolve_m5_assets(root)
     tokens = root / "tokens.txt"
     if not tokens.is_file():
         return None
@@ -96,17 +103,18 @@ def resolve_model_assets(model_dir: Path | str, model_type: str | None = None) -
 
 def _validated_assets(config: CpuOnnxTtsConfig) -> dict[str, Path]:
     if config.model_type not in _MODEL_TYPES:
-        raise CpuOnnxTtsError("invalid_model_type", "CPU ONNX TTS requires vits, matcha or zipvoice.")
-    if type(config.num_threads) is not int or config.num_threads < 1 or type(config.speaker_id) is not int or config.speaker_id < 0:
-        raise CpuOnnxTtsError("invalid_model_config", "num_threads must be positive and speaker_id non-negative.")
-    if not isinstance(config.rule_fsts, str):
-        raise CpuOnnxTtsError("invalid_model_config", "rule_fsts must be a comma-separated path string.")
+        raise CpuOnnxTtsError("invalid_model_type", "CPU ONNX TTS requires m5, vits, matcha or zipvoice.")
+    if (type(config.num_threads) is not int or config.num_threads < 1 or type(config.speaker_id) is not int
+            or config.speaker_id < 0 or not isinstance(config.rule_fsts, str) or not isinstance(config.lang, str)
+            or type(config.seed) is not int or config.seed < 0 or type(config.max_frames) is not int or config.max_frames <= 6):
+        raise CpuOnnxTtsError("invalid_model_config", "Invalid CPU ONNX model configuration parameters.")
     resolved = resolve_model_assets(config.model_dir, config.model_type)
     if resolved is None:
         raise CpuOnnxTtsError("missing_model_assets", "The selected CPU ONNX model files are incomplete.")
     files = resolved[1]
+    base_dir = files["tokens"].parent if "tokens" in files else Path(config.model_dir).expanduser().resolve()
     for fst in filter(None, map(str.strip, config.rule_fsts.split(","))):
-        if not (files["tokens"].parent / fst).is_file():
+        if not (base_dir / fst).is_file():
             raise CpuOnnxTtsError("missing_model_assets", "A configured TTS rule file is missing.")
     return files
 
@@ -146,8 +154,10 @@ def cpu_onnx_readiness(config: CpuOnnxTtsConfig) -> dict:
         if config.model_type == "zipvoice":
             _zipvoice_reference(config)
         _validated_assets(config)
-        if find_spec("sherpa_onnx") is None:
-            raise CpuOnnxTtsError("sherpa_onnx_unavailable", "The local Sherpa-ONNX runtime is unavailable.")
+        required_mods = ("onnxruntime", "tokenizers") if config.model_type == "m5" else ("sherpa_onnx",)
+        if any(find_spec(mod) is None for mod in required_mods):
+            code = "m5_onnx_unavailable" if config.model_type == "m5" else "sherpa_onnx_unavailable"
+            raise CpuOnnxTtsError(code, f"The local {config.model_type} ONNX runtime is unavailable.")
     except CpuOnnxTtsError as exc:
         return {**status, **exc.as_dict()}
     return {**status, "ok": True}
@@ -199,6 +209,32 @@ class CpuOnnxTtsEngine:
             raise CpuOnnxTtsError("invalid_model_config", "Sherpa-ONNX rejected the model configuration.")
         return sherpa.OfflineTts(native_config)
 
+    def _run_m5(self, text: str, assets: dict[str, Path]):
+        try:
+            with self._lock:
+                if self._tts is None:
+                    self._tts = M5ZeroPrefixRuntime(assets, num_threads=self.config.num_threads, lang=self.config.lang, seed=self.config.seed, max_frames=self.config.max_frames)
+                return self._tts.synthesize_pcm(text)
+        except (ImportError, OSError) as exc:
+            raise CpuOnnxTtsError("m5_onnx_unavailable", "The local M5 ONNX runtime is unavailable.") from exc
+
+    def _run_sherpa(self, text: str, assets: dict[str, Path], speed: float, reference):
+        try:
+            import sherpa_onnx as sherpa
+        except (ImportError, OSError) as exc:
+            raise CpuOnnxTtsError("sherpa_onnx_unavailable", "The local Sherpa-ONNX runtime is unavailable.") from exc
+        generation = sherpa.GenerationConfig()
+        generation.sid, generation.speed = self.config.speaker_id, float(speed)
+        if reference is not None:
+            generation.reference_audio, generation.reference_sample_rate = reference
+            generation.reference_text, generation.num_steps = self.config.reference_text.strip(), 4
+            generation.extra = {"min_char_in_sentence": "30"}
+        with self._lock:
+            if self._tts is None:
+                self._tts = self._load(sherpa, assets)
+            audio = self._tts.generate(text, generation)
+        return np.asarray(audio.samples, dtype=np.float32), audio.sample_rate
+
     def synthesize(self, text: str, *, speed: float = 1.0) -> bytes:
         """Return a PCM-16 WAV at the native model sample rate."""
         if not isinstance(text, str) or not text.strip():
@@ -208,30 +244,13 @@ class CpuOnnxTtsEngine:
         reference = _zipvoice_reference(self.config, load=True) if self.config.model_type == "zipvoice" else None
         assets = _validated_assets(self.config)
         try:
-            import sherpa_onnx as sherpa
-        except (ImportError, OSError) as exc:
-            raise CpuOnnxTtsError("sherpa_onnx_unavailable", "The local Sherpa-ONNX runtime is unavailable.") from exc
-
-        generation = sherpa.GenerationConfig()
-        generation.sid = self.config.speaker_id
-        generation.speed = float(speed)
-        if reference is not None:
-            generation.reference_audio, generation.reference_sample_rate = reference
-            generation.reference_text = self.config.reference_text.strip()
-            generation.num_steps = 4
-            generation.extra = {"min_char_in_sentence": "30"}
-        try:
-            with self._lock:
-                if self._tts is None:
-                    self._tts = self._load(sherpa, assets)
-                audio = self._tts.generate(text.strip(), generation)
+            samples, sample_rate = self._run_m5(text.strip(), assets) if self.config.model_type == "m5" else self._run_sherpa(text.strip(), assets, speed, reference)
         except CpuOnnxTtsError:
             raise
-        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
-            raise CpuOnnxTtsError("synthesis_failed", "Sherpa-ONNX could not synthesize the requested text.") from exc
-        samples = np.asarray(audio.samples, dtype=np.float32)
-        if samples.ndim != 1 or not samples.size or not np.isfinite(samples).all() or audio.sample_rate <= 0:
-            raise CpuOnnxTtsError("invalid_synthesis_audio", "Sherpa-ONNX returned no valid WAV samples.")
+        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError) as exc:
+            raise CpuOnnxTtsError("synthesis_failed", "CPU ONNX could not synthesize the requested text.") from exc
+        if samples.ndim != 1 or not samples.size or not np.isfinite(samples).all() or sample_rate <= 0:
+            raise CpuOnnxTtsError("invalid_synthesis_audio", "CPU ONNX returned no valid WAV samples.")
         stream = BytesIO()
-        sf.write(stream, samples, audio.sample_rate, format="WAV", subtype="PCM_16")
+        sf.write(stream, samples, sample_rate, format="WAV", subtype="PCM_16")
         return stream.getvalue()

@@ -439,7 +439,7 @@ class SpeechBackendRegistry:
             },
             {
                 "id": "cpu_onnx",
-                "label": "离线 CPU ONNX TTS",
+                "label": "离线 CPU ONNX TTS (MOSS M5 零前缀)" if cpu.get("model_type") == "m5" else "离线 CPU ONNX TTS",
                 "mode": "local_cpu",
                 "streaming": False,
                 "available": cpu["ok"],
@@ -516,9 +516,14 @@ class SpeechBackendRegistry:
 
         if bid == "cpu_onnx":
             cpu = self._cpu_onnx_status()
+            ready_detail = (
+                "MOSS M5 零前缀纯 CPU 模型已就绪（0 MiB VRAM，~210 ms 首音）。"
+                if cpu.get("model_type") == "m5"
+                else "离线 CPU ONNX 模型已就绪。"
+            )
             return {
                 **cpu, "backend": bid, "resident_gpu_backend": self._resident_gpu_backend,
-                "detail": cpu.get("detail") or cpu.get("error") or "离线 CPU ONNX 模型已就绪。",
+                "detail": cpu.get("detail") or cpu.get("error") or ready_detail,
                 "latency_ms": int(round((perf_counter() - t0) * 1000)),
                 "estimated_ttfa_ms": ESTIMATED_TTFA_MS.get(cpu.get("model_type")),
             }
