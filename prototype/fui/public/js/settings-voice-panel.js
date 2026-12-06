@@ -4,6 +4,7 @@
  */
 import { escapeHtml } from './hud/utils.js';
 import { getLocale, t } from './i18n.js';
+import { applySinkIdToTarget } from './mic-selector.js';
 
 export function createSettingsVoicePanel({
   dom, requestApi, feedback, canAccess, isLiveBackend, isDialogOpen, onPreviewEmotion,
@@ -410,6 +411,9 @@ export function createSettingsVoicePanel({
       auditionAudioUrl = url;
       const audio = new Audio(url);
       auditionAudio = audio;
+      let sinkId = '';
+      try { sinkId = localStorage.getItem('moss-fui.speaker') || ''; } catch { /* ignore */ }
+      if (sinkId) await applySinkIdToTarget(audio, sinkId);
       const markPlaying = () => { if (seq === auditionSeq && auditionAudio === audio && auditionState === 'fetching') { auditionState = 'playing'; syncAuditionButton(); } };
       audio.addEventListener('playing', markPlaying, { once: true });
       audio.addEventListener('ended', () => { if (seq === auditionSeq && auditionAudio === audio) stopAudition(); }, { once: true });

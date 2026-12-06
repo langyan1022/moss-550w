@@ -4,6 +4,7 @@
  */
 import { escapeHtml } from './hud/utils.js';
 import { t } from './i18n.js';
+import { applySinkIdToTarget } from './mic-selector.js';
 
 const SOURCE_ORDER = { user: 3, context: 2, dictionary: 1 };
 const DEFAULT_OVERRIDE_MODEL = 'omnivoice';
@@ -401,6 +402,9 @@ export function createVoiceLexiconController({ dom, requestJson, isLive, isAdmin
       activeAudioUrl = url;
       const audio = new Audio(url);
       activeAudio = audio;
+      let sinkId = '';
+      try { sinkId = localStorage.getItem('moss-fui.speaker') || ''; } catch { /* ignore */ }
+      if (sinkId) await applySinkIdToTarget(audio, sinkId);
       updateControlsState();
       audio.addEventListener('ended', () => {
         if (activeAudio === audio) {

@@ -1,7 +1,9 @@
 import { createOrbit, drawOrbit, drawSpectrum, toBands } from '../vendor/fui-audio.js';
+import { applySinkIdToTarget } from './mic-selector.js';
 
 const STYLES = ['orbit', 'spectrum', 'bars'];
 const STORAGE_KEY = 'moss-fui.stage-wave';
+const SPEAKER_KEY = 'moss-fui.speaker';
 const PHASE_LABELS = new Map([
   ['listening', 'stage.orbit_listening'], ['thinking', 'stage.orbit_thinking'],
   ['speaking', 'stage.orbit_speaking'],
@@ -22,15 +24,11 @@ export function createStageAudioViz({
     const saved = (win.localStorage ?? globalThis.localStorage).getItem(STORAGE_KEY);
     if (STYLES.includes(saved)) style = saved;
   } catch { /* storage unavailable */ }
-  let destroyed = false;
-  let orbitRaf = 0;
-  let lastOrbitTick = 0;
-  let lastOrbitDrawAt = 0;
-  let lastLabel = '';
-  let activeMediaEl = null;
-  let mediaAudioCtx = null;
-  let mediaAnalyser = null;
-  let mediaFrameRaf = 0;
+  let destroyed = false, orbitRaf = 0, lastOrbitTick = 0, lastOrbitDrawAt = 0, lastLabel = '';
+  let activeMediaEl = null, mediaAudioCtx = null, mediaAnalyser = null, mediaFrameRaf = 0;
+  const readSpeakerId = () => { try { return String((win.localStorage ?? globalThis.localStorage).getItem(SPEAKER_KEY) || '').trim(); } catch { return ''; } };
+  const setMediaSink = (sinkId = readSpeakerId()) => (mediaAudioCtx && mediaAudioCtx.state !== 'closed'
+    ? applySinkIdToTarget(mediaAudioCtx, sinkId) : Promise.resolve({ ok: false, supported: false, applied: false, sinkId: '' }));
 
   const hasAudioSignal = () => activeBands !== silentBands;
   const isCoveredByFs = () => { const fs = doc?.fullscreenElement; return Boolean(fs && (canvas && typeof fs.contains === 'function' ? !fs.contains(canvas) : fs !== doc?.documentElement && fs !== doc?.body)); };
@@ -130,9 +128,7 @@ export function createStageAudioViz({
     sync();
   }
 
-  function unlockMediaAudio() {
-    if (mediaAudioCtx?.state === 'suspended') void mediaAudioCtx.resume().catch(() => {});
-  }
+  const unlockMediaAudio = () => { if (mediaAudioCtx?.state === 'suspended') void mediaAudioCtx.resume().catch(() => {}); };
 
   function stopMediaTap() {
     cancelAnimationFrame(mediaFrameRaf);
@@ -162,6 +158,7 @@ export function createStageAudioViz({
         mediaAnalyser = mediaAudioCtx.createAnalyser();
         mediaAnalyser.fftSize = 512;
         mediaAnalyser.connect(mediaAudioCtx.destination);
+        const sinkId = readSpeakerId(); if (sinkId) void setMediaSink(sinkId);
       }
       if (!el._fuiSource) {
         const src = el.currentSrc || el.getAttribute('src') || '';
@@ -209,7 +206,9 @@ export function createStageAudioViz({
     [doc, 'visibilitychange'], [doc, 'fullscreenchange'], [win, 'focus'],
     [win, 'pageshow'], [win, 'moss-window-restored'], [reduced, 'change'],
   ];
+  const onSpeakerChanged = (ev) => { void setMediaSink(String(ev?.detail?.deviceId ?? readSpeakerId() ?? '').trim()); };
   for (const [target, event] of listeners) target.addEventListener(event, sync);
+  win.addEventListener('moss-speaker-changed', onSpeakerChanged);
   drawFrame();
   sync();
 
@@ -219,10 +218,11 @@ export function createStageAudioViz({
     stopMediaTap();
     observer?.disconnect();
     for (const [target, event] of listeners) target.removeEventListener(event, sync);
+    win.removeEventListener('moss-speaker-changed', onSpeakerChanged);
     mediaAudioCtx?.close?.().catch(() => {});
     mediaAudioCtx = mediaAnalyser = null;
   }
 
-  return { pushAudioFrame, attachMediaElement, stopMediaTap, setAudioStyle, getAudioStyle: () => style,
+  return { pushAudioFrame, attachMediaElement, stopMediaTap, setMediaSink, setAudioStyle, getAudioStyle: () => style,
     drawFrame, sync, refreshLabel, hasAudioSignal, destroy };
 }

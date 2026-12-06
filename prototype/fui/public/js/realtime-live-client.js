@@ -7,7 +7,7 @@
  * Pure factory — zero bare DOM queries, zero dynamic code execution.
  */
 import { computeRealtimeUplinkGain, createOutputEpoch } from './duplex-policy.js';
-import { openBestMicStream } from './mic-selector.js';
+import { applySinkIdToTarget, openBestMicStream } from './mic-selector.js';
 
 const DEFAULT_OUTPUT_RATE = 24000;
 const UPLINK_SAMPLE_RATE = 16000;
@@ -73,6 +73,7 @@ function serverErrorMessage(message) {
 export function createRealtimeLiveClient({
   wsPath = '/ws/realtime-duplex',
   getMicDeviceId = () => '',
+  getSpeakerDeviceId = () => '',
   onActiveMicInfo,
   onCaption,
   onTranscript,
@@ -197,6 +198,8 @@ export function createRealtimeLiveClient({
       playAnalyser.fftSize = 512;
       playAnalyser.smoothingTimeConstant = 0.72;
       playAnalyser.connect(playCtx.destination);
+      const sinkId = String(getSpeakerDeviceId() || '').trim();
+      if (sinkId) void applySinkIdToTarget(playCtx, sinkId);
     }
     if (playCtx.state === 'suspended') {
       void playCtx.resume().catch(() => {});
@@ -571,7 +574,14 @@ export function createRealtimeLiveClient({
   }
 
   const onPageHide = () => stop({ reason: 'pagehide' });
+  const onSpeakerChanged = (ev) => {
+    if (playCtx && playCtx.state !== 'closed') {
+      const nextSink = String(ev?.detail?.deviceId ?? getSpeakerDeviceId() ?? '').trim();
+      void applySinkIdToTarget(playCtx, nextSink);
+    }
+  };
   window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('moss-speaker-changed', onSpeakerChanged);
 
   return {
     start,
@@ -583,6 +593,7 @@ export function createRealtimeLiveClient({
     getModel: () => modelName,
     dispose() {
       window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('moss-speaker-changed', onSpeakerChanged);
       stop({ reason: 'disposed' });
     },
   };

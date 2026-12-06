@@ -248,6 +248,7 @@ export function createVoiceCoordinator({
   /* ── Cloud Realtime LIVE Full-Duplex Channel (/ws/realtime-duplex) ── */
   const realtimeClient = createRealtimeLiveClient({
     getMicDeviceId: () => voice.getMicDevice(),
+    getSpeakerDeviceId: () => voice.getSpeakerDevice?.() || '',
     onActiveMicInfo: (track, meta) => voice.setActiveMicInfo?.(track, meta),
     onMicFrame,
     onAudioFrame(frame) {

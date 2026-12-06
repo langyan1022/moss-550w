@@ -3,6 +3,7 @@
  */
 import { createOrbit, pushEnvelope, toBands } from '../../vendor/fui-audio.js';
 import { t } from '../i18n.js';
+import { applySinkIdToTarget } from '../mic-selector.js';
 import { safeUuid } from '../safe-web.js';
 import { bindScrubRail, drawMediaPlayerViz, findLrcLine, formatMmSs, parseLrc } from './media-lrc-and-viz.js';
 import { isTrustedBilibiliEmbed, mountBilibiliEmbedDeck } from './media-embed-deck.js';
@@ -387,6 +388,11 @@ export function createMediaPlayerView({
       clearSleepFade(); delete el.dataset.mossStopped; pausedByUser = false; activeMediaEl = el;
       if (hasClip && (el.currentTime < clipStart || el.currentTime >= clipEnd)) el.currentTime = clipStart;
       if (new URL(mediaSrc, location.href).origin === location.origin) stage?.attachMediaElement?.(el, paintLiveViz);
+      else {
+        let sinkId = '';
+        try { sinkId = localStorage.getItem('moss-fui.speaker') || ''; } catch { /* ignore */ }
+        if (sinkId) void applySinkIdToTarget(el, sinkId);
+      }
     });
     el.addEventListener('playing', (event) => {
       if (playing || el.paused || !el.isConnected) return;

@@ -1,6 +1,13 @@
 import { conversationSpeech, explicitRecitation } from '/static/speech-delivery.js?v=v5-erhua';
 import { createGreetingAudioCache } from './prepared-greeting.js';
-import { openBestMicStream, rankMicDevices, watchBestMicChange } from './mic-selector.js';
+import {
+  applySinkIdToTarget,
+  isSpeakerSinkSupported,
+  openBestMicStream,
+  rankMicDevices,
+  rankSpeakerDevices,
+  watchBestMicChange,
+} from './mic-selector.js';
 import { createOutputEpoch, isStatementSpeech } from './duplex-policy.js';
 import {
   SPEECH_ROOM_KEY,
@@ -55,6 +62,8 @@ export function createVoiceEngine({
   } catch { /* ignore */ }
   let micDeviceId = '';
   try { micDeviceId = localStorage.getItem('moss-fui.mic') || ''; } catch { /* ignore */ }
+  let speakerDeviceId = '';
+  try { speakerDeviceId = localStorage.getItem('moss-fui.speaker') || ''; } catch { /* ignore */ }
   let activeMicInfo = null;
   let wakeEnabled = false;
   let bargeInEnabled = false;
@@ -108,6 +117,20 @@ export function createVoiceEngine({
     } catch {
       return [];
     }
+  }
+
+  async function listSpeakerDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      return rankSpeakerDevices(devices);
+    } catch {
+      return [];
+    }
+  }
+
+  function applySpeakerSink(target) {
+    return applySinkIdToTarget(target, speakerDeviceId);
   }
 
   function stopMicCapture({ transcribe = false } = {}) {
@@ -471,6 +494,7 @@ export function createVoiceEngine({
       tts.analyser.fftSize = 512;
       tts.analyser.smoothingTimeConstant = 0.75;
       tts.analyser.connect(tts.ctx.destination);
+      if (speakerDeviceId) void applySpeakerSink(tts.ctx);
     }
     return tts.ctx;
   }
@@ -744,6 +768,16 @@ export function createVoiceEngine({
     isBusy: () => tts.active,
     observeState,
     listMicDevices,
+    listSpeakerDevices,
+    isSpeakerSinkSupported,
+    setSpeakerDevice(id) {
+      speakerDeviceId = String(id || '').trim();
+      try { localStorage.setItem('moss-fui.speaker', speakerDeviceId); } catch { /* ignore */ }
+      if (tts.ctx && tts.ctx.state !== 'closed') void applySpeakerSink(tts.ctx);
+      for (const node of activeMediaNodes()) void applySpeakerSink(node);
+      window.dispatchEvent(new CustomEvent('moss-speaker-changed', { detail: { deviceId: speakerDeviceId } }));
+    },
+    getSpeakerDevice: () => speakerDeviceId,
     setActiveMicInfo,
     getActiveMicInfo: () => activeMicInfo,
     isMicActive: () => micActive,

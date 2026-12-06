@@ -6,7 +6,7 @@
  */
 import { escapeHtml } from './hud/utils.js';
 import { fixed, formatClock, getLocale, t, weatherCondition } from './i18n.js';
-import { rankMicDevices } from './mic-selector.js';
+import { rankMicDevices, rankSpeakerDevices } from './mic-selector.js';
 import { createHistoryModalController } from './modals-history.js';
 import { safeCopyText, safeUuid } from './safe-web.js';
 
@@ -422,6 +422,8 @@ export function createModalsController({
   const residentStatus = document.getElementById('set-voice-resident-status');
   const micList = document.getElementById('set-mic-list');
   const micStatus = document.getElementById('set-mic-status');
+  const speakerList = document.getElementById('set-speaker-list');
+  const speakerStatus = document.getElementById('set-speaker-status');
   const wakeCheck = document.getElementById('set-wake');
   const bargeCheck = document.getElementById('set-barge');
   const stageAudioGroup = document.getElementById('set-stage-audio-group');
@@ -752,6 +754,40 @@ export function createModalsController({
   }
 
   /* ── Audio Devices, Voice Toggles & Stage Preferences ── */
+  function buildDeviceBadges(d, activeDeviceId = '') {
+    const badges = [];
+    if (d.recommended) badges.push(t('set.mic_badge_best'));
+    if (d.tier === 'dedicated') badges.push(t('set.mic_badge_ext'));
+    else if (d.virtual) badges.push(t('set.mic_badge_virtual'));
+    if (activeDeviceId && activeDeviceId === d.deviceId) badges.push(t('set.mic_badge_active'));
+    return badges;
+  }
+
+  function renderDeviceChoiceList(listEl, items, activeId, onSelect) {
+    if (!listEl) return;
+    listEl.replaceChildren();
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'moss-choice-row';
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(Boolean(item.checked ?? (item.id === activeId))));
+      if (item.disabled) btn.disabled = true;
+      const tagHtml = (item.badges || [])
+        .map((b) => `<span class="fui-badge" data-state="${b === t('set.mic_badge_virtual') ? 'warn' : 'ok'}">${escapeHtml(b)}</span>`)
+        .join(' ');
+      btn.innerHTML = `<span class="moss-choice-row__code fui-num">${escapeHtml(item.code)}</span>`
+        + `<span class="moss-choice-row__label">${escapeHtml(item.label)}${tagHtml ? ` ${tagHtml}` : ''}</span>`;
+      if (!item.disabled && onSelect) {
+        btn.addEventListener('click', () => {
+          onSelect(item.id);
+          for (const sib of listEl.querySelectorAll('[role="radio"]')) sib.setAttribute('aria-checked', String(sib === btn));
+        });
+      }
+      listEl.append(btn);
+    }
+  }
+
   let micPopulateSeq = 0;
   async function populateMics() {
     if (!micList) return;
@@ -764,32 +800,17 @@ export function createModalsController({
     const bestDevice = devices[0] || null;
     const items = [
       { id: '', label: t('set.mic_default'), code: 'AUTO', badges: [] },
-      ...devices.map((d, idx) => {
-        const badges = [];
-        if (d.recommended) badges.push(t('set.mic_badge_best'));
-        if (d.tier === 'dedicated') badges.push(t('set.mic_badge_ext'));
-        else if (d.virtual) badges.push(t('set.mic_badge_virtual'));
-        if (liveInfo?.deviceId && liveInfo.deviceId === d.deviceId) badges.push(t('set.mic_badge_active'));
-        return { id: d.deviceId, label: d.label || `Mic ${d.deviceId.slice(0, 6)}`, code: `IN-${String(idx + 1).padStart(2, '0')}`, badges };
-      }),
+      ...devices.map((d, idx) => ({
+        id: d.deviceId,
+        label: d.label || `Mic ${d.deviceId.slice(0, 6)}`,
+        code: `IN-${String(idx + 1).padStart(2, '0')}`,
+        badges: buildDeviceBadges(d, liveInfo?.deviceId || ''),
+      })),
     ];
-    micList.replaceChildren();
-    for (const item of items) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'moss-choice-row';
-      btn.setAttribute('role', 'radio');
-      btn.setAttribute('aria-checked', String(item.id === activeId));
-      const tagHtml = item.badges.map((b) => `<span class="fui-badge" data-state="${b === t('set.mic_badge_virtual') ? 'warn' : 'ok'}">${escapeHtml(b)}</span>`).join(' ');
-      btn.innerHTML = `<span class="moss-choice-row__code fui-num">${escapeHtml(item.code)}</span>`
-        + `<span class="moss-choice-row__label">${escapeHtml(item.label)} ${tagHtml}</span>`;
-      btn.addEventListener('click', () => {
-        voice.setMicDevice(item.id);
-        for (const sib of micList.querySelectorAll('[role="radio"]')) sib.setAttribute('aria-checked', String(sib === btn));
-        void populateMics();
-      });
-      micList.append(btn);
-    }
+    renderDeviceChoiceList(micList, items, activeId, (id) => {
+      voice.setMicDevice(id);
+      void populateMics();
+    });
     if (micStatus) {
       if (!activeId) {
         const pickedLabel = liveInfo?.label || bestDevice?.label || localized('系统默认', 'System default');
@@ -801,8 +822,54 @@ export function createModalsController({
       }
     }
   }
-  navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (settingsDlg?.open) void populateMics(); });
+
+  let speakerPopulateSeq = 0;
+  async function populateSpeakers() {
+    if (!speakerList) return;
+    const seq = ++speakerPopulateSeq;
+    const supported = Boolean(voice.isSpeakerSinkSupported?.());
+    if (!supported) {
+      renderDeviceChoiceList(speakerList, [
+        { id: '', label: t('set.speaker_default'), code: 'AUTO', badges: [], disabled: true, checked: true },
+      ], '', null);
+      if (speakerStatus) speakerStatus.textContent = t('set.speaker_unsupported');
+      return;
+    }
+    const rawDevices = await voice.listSpeakerDevices();
+    if (seq !== speakerPopulateSeq) return;
+    const devices = rawDevices.some((d) => typeof d.score === 'number') ? rawDevices : rankSpeakerDevices(rawDevices);
+    const activeId = voice.getSpeakerDevice?.() || '';
+    const bestDevice = devices[0] || null;
+    const items = [
+      { id: '', label: t('set.speaker_default'), code: 'AUTO', badges: [] },
+      ...devices.map((d, idx) => ({
+        id: d.deviceId,
+        label: d.label || `Speaker ${d.deviceId.slice(0, 6)}`,
+        code: `OUT-${String(idx + 1).padStart(2, '0')}`,
+        badges: buildDeviceBadges(d),
+      })),
+    ];
+    renderDeviceChoiceList(speakerList, items, activeId, (id) => {
+      voice.setSpeakerDevice?.(id);
+      void populateSpeakers();
+    });
+    if (speakerStatus) {
+      if (!activeId) {
+        speakerStatus.textContent = bestDevice
+          ? t('set.speaker_status_auto', { label: bestDevice.label || localized('系统默认', 'System default') })
+          : t('set.speaker_status_empty');
+      } else {
+        const chosen = devices.find((d) => d.deviceId === activeId);
+        speakerStatus.textContent = t('set.speaker_status_pinned', { label: chosen?.label || activeId.slice(0, 8) });
+      }
+    }
+  }
+
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+    if (settingsDlg?.open) { void populateMics(); void populateSpeakers(); }
+  });
   window.addEventListener('moss-mic-changed', () => { if (settingsDlg?.open) void populateMics(); });
+  window.addEventListener('moss-speaker-changed', () => { if (settingsDlg?.open) void populateSpeakers(); });
 
   if (cloudCountCheck) {
     cloudCountCheck.checked = dialogue.getShowCloudCounts();
@@ -857,6 +924,7 @@ export function createModalsController({
       selectSettingsTab(blockedForC ? 'model' : reqTab);
       syncOledPresetButtons();
       void populateMics();
+      void populateSpeakers();
       syncResidentStatus();
       if (scene3dCheck) scene3dCheck.checked = Boolean(stage.getStatus?.()?.sceneActive);
       if (simModeCheck) simModeCheck.checked = api.getMode() === 'simulated';
@@ -896,6 +964,7 @@ export function createModalsController({
       renderToolsGrid();
       syncResidentStatus();
       void populateMics();
+      void populateSpeakers();
     },
   };
 }

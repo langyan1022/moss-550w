@@ -659,6 +659,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     pushAudioFrame: audioViz.pushAudioFrame,
     attachMediaElement: audioViz.attachMediaElement,
     stopMediaTap: audioViz.stopMediaTap,
+    setMediaSink: audioViz.setMediaSink,
     setCaption,
     setMusicLyric,
     setMediaCardVisible,

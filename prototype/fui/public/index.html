@@ -1502,10 +1502,13 @@
           </div>
 
           <div class="moss-set-card">
-            <span class="fui-label" data-i18n="set.audio_mic_card">麦克风输入与本地唤醒</span>
-            <span class="fui-sr-only" id="set-mic-label" data-i18n="set.mic_device">麦克风输入设备</span>
+            <span class="fui-label" data-i18n="set.audio_mic_card">音频设备与本地唤醒</span>
+            <span class="moss-card__meta" id="set-mic-label" data-i18n="set.mic_device">麦克风输入设备</span>
             <div class="moss-choice-list" id="set-mic-list" role="radiogroup" aria-labelledby="set-mic-label"></div>
             <p class="moss-card__meta" id="set-mic-status" role="status"></p>
+            <span class="moss-card__meta" id="set-speaker-label" data-i18n="set.speaker_device">扬声器输出设备</span>
+            <div class="moss-choice-list" id="set-speaker-list" role="radiogroup" aria-labelledby="set-speaker-label"></div>
+            <p class="moss-card__meta" id="set-speaker-status" role="status"></p>
             <div class="moss-set-grid-2">
               <label class="moss-check"><input id="set-wake" type="checkbox"><span data-i18n="set.wake_listen">开启本地语音唤醒（“你好，莫斯”）</span></label>
               <label class="moss-check"><input id="set-barge" type="checkbox"><span data-i18n="set.wake_interrupt">播报期间允许语音打断</span></label>

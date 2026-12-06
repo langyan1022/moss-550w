@@ -274,6 +274,127 @@ console.log('MIC_SELECTOR_OK');
             mic_run = subprocess.run(["node", "--input-type=module", "-e", mic_js_script], cwd=str(ROOT), capture_output=True, text=True, check=False)
             check(mic_run.returncode == 0 and "MIC_SELECTOR_OK" in mic_run.stdout, f"mic-selector check failed: {mic_run.stdout} {mic_run.stderr}")
 
+            # (f2) Speaker output ranking, Windows 11 Chinese default suffix & setSinkId fallback (Node ES module)
+            speaker_js_script = """
+import {
+  extractDefaultSuffix,
+  isSpeakerSinkSupported,
+  rankSpeakerDevices,
+  applySinkIdToTarget,
+} from './fui/public/js/mic-selector.js';
+import { createStageAudioViz } from './fui/public/js/stage-audio-viz.js';
+
+const spkDevs = [
+  { kind: 'audiooutput', deviceId: 'default', label: '默认值 - 扬声器 (Realtek(R) Audio)' },
+  { kind: 'audiooutput', deviceId: 'communications', label: '通信 - 扬声器 (Realtek(R) Audio)' },
+  { kind: 'audiooutput', deviceId: 'virt-netease', label: '网易虚拟音频设备 (NetEase Virtual Audio)' },
+  { kind: 'audiooutput', deviceId: 'virt-vb', label: 'CABLE Input (VB-Audio Virtual Cable)' },
+  { kind: 'audiooutput', deviceId: 'builtin-rtk', label: '扬声器 (Realtek(R) Audio)' },
+  { kind: 'audiooutput', deviceId: 'dac-usb', label: 'FiiO K7 USB DAC Headphone' },
+];
+
+const defSuffix = extractDefaultSuffix(spkDevs, 'audiooutput');
+if (defSuffix !== '扬声器 (realtek(r) audio)') {
+  throw new Error('Unexpected Windows 11 Chinese default suffix: ' + defSuffix);
+}
+
+const rankedSpk = rankSpeakerDevices(spkDevs);
+if (
+  rankedSpk.length !== 4
+  || rankedSpk[0].id !== 'dac-usb'
+  || !rankedSpk[0].recommended
+  || rankedSpk[0].tier !== 'dedicated'
+  || rankedSpk[1].id !== 'builtin-rtk'
+  || !rankedSpk[1].isSystemDefault
+  || rankedSpk[2].score > -80
+  || !rankedSpk[2].virtual
+  || rankedSpk[3].score > -80
+  || !rankedSpk[3].virtual
+) {
+  throw new Error('Unexpected speaker ranking: ' + JSON.stringify(rankedSpk));
+}
+
+class MockCtxSink { setSinkId() {} }
+class MockElSink { setSinkId() {} }
+class MockNoSink {}
+if (!isSpeakerSinkSupported(MockCtxSink, MockNoSink)) throw new Error('AudioContext setSinkId should be supported');
+if (!isSpeakerSinkSupported(MockNoSink, MockElSink)) throw new Error('HTMLMediaElement setSinkId should be supported');
+if (isSpeakerSinkSupported(MockNoSink, MockNoSink)) throw new Error('Missing setSinkId should return false');
+
+const unsup = await applySinkIdToTarget({}, 'dac-usb');
+if (unsup.ok || unsup.supported || unsup.applied) {
+  throw new Error('Unsupported target should return supported=false: ' + JSON.stringify(unsup));
+}
+
+const okCalls = [];
+const okTarget = { async setSinkId(id) { okCalls.push(id); } };
+const okRes = await applySinkIdToTarget(okTarget, 'dac-usb');
+if (!okRes.ok || !okRes.supported || !okRes.applied || okRes.sinkId !== 'dac-usb' || okCalls[0] !== 'dac-usb') {
+  throw new Error('applySinkIdToTarget success failed: ' + JSON.stringify(okRes));
+}
+
+const fbCalls = [];
+const fbTarget = {
+  async setSinkId(id) {
+    fbCalls.push(id);
+    if (id === 'missing-dac') {
+      const err = new Error('Requested device not found');
+      err.name = 'NotFoundError';
+      throw err;
+    }
+  },
+};
+const fbRes = await applySinkIdToTarget(fbTarget, 'missing-dac');
+if (
+  fbRes.ok
+  || !fbRes.supported
+  || fbRes.applied
+  || !fbRes.fallback
+  || fbRes.sinkId !== ''
+  || fbRes.reason !== 'NotFoundError'
+  || fbCalls.length !== 2
+  || fbCalls[0] !== 'missing-dac'
+  || fbCalls[1] !== ''
+) {
+  throw new Error('applySinkIdToTarget NotFoundError fallback failed: ' + JSON.stringify({ fbRes, fbCalls }));
+}
+
+// Verify stage-audio-viz routes mediaAudioCtx sink on creation, on moss-speaker-changed, and via setMediaSink
+const stageSinkCalls = [];
+const winEvs = {};
+const mockWin = {
+  location: { href: 'http://127.0.0.1:18221/', origin: 'http://127.0.0.1:18221' },
+  localStorage: { getItem: (k) => (k === 'moss-fui.speaker' ? 'dac-usb' : null) },
+  requestAnimationFrame: () => 1,
+  cancelAnimationFrame: () => {},
+  addEventListener: (k, fn) => { (winEvs[k] ||= []).push(fn); },
+  removeEventListener: (k, fn) => { winEvs[k] = (winEvs[k] || []).filter((f) => f !== fn); },
+  AudioContext: class {
+    constructor() { this.state = 'running'; this.sampleRate = 48000; this.destination = {}; }
+    createAnalyser() { return { fftSize: 512, frequencyBinCount: 256, connect() {}, getByteFrequencyData() {}, getFloatTimeDomainData() {} }; }
+    createMediaElementSource() { return { connect() {}, disconnect() {} }; }
+    async setSinkId(id) { stageSinkCalls.push(id); }
+    close() { this.state = 'closed'; return Promise.resolve(); }
+  },
+};
+const mockDoc = { hidden: true, fullscreenElement: null, addEventListener() {}, removeEventListener() {} };
+const mockReduced = { matches: false, addEventListener() {}, removeEventListener() {} };
+const viz = createStageAudioViz({ canvas: null, label: null, reduced: mockReduced, doc: mockDoc, win: mockWin });
+const fakeEl = { currentSrc: 'http://127.0.0.1:18221/api/media/1', paused: true, ended: false, muted: false, volume: 1, getAttribute: () => '' };
+viz.attachMediaElement(fakeEl);
+await new Promise((r) => setTimeout(r, 10));
+for (const fn of winEvs['moss-speaker-changed'] || []) fn({ detail: { deviceId: 'builtin-rtk' } });
+await new Promise((r) => setTimeout(r, 10));
+await viz.setMediaSink('');
+viz.destroy();
+if (stageSinkCalls.join(',') !== 'dac-usb,builtin-rtk,') {
+  throw new Error('stage-audio-viz mediaAudioCtx sink routing failed: ' + JSON.stringify(stageSinkCalls));
+}
+console.log('SPEAKER_SELECTOR_OK');
+"""
+            speaker_run = subprocess.run(["node", "--input-type=module", "-e", speaker_js_script], cwd=str(ROOT), capture_output=True, text=True, check=False)
+            check(speaker_run.returncode == 0 and "SPEAKER_SELECTOR_OK" in speaker_run.stdout, f"speaker-selector check failed: {speaker_run.stdout} {speaker_run.stderr}")
+
             # (g) Markdown fence parser non-hang regression check (non-alnum info strings)
             md_js_script = """
 import { registerHooks } from 'node:module';
@@ -315,7 +436,7 @@ console.log('MD_FENCE_OK');
     return {
         "redaction": "OK", "ssot_orphan_cleanup": "OK", "decay_and_reinforce": "OK",
         "echo_pointer": "OK", "rsi_graduation": "OK", "sassy_preset": "OK",
-        "bm25_and_validation": "OK", "brain_resilience": "OK", "mic_selector": "OK",
+        "bm25_and_validation": "OK", "brain_resilience": "OK", "mic_selector": "OK", "speaker_selector": "OK",
     }
 
 
