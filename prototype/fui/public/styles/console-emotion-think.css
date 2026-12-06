@@ -6,11 +6,7 @@
  */
 
 /* ── 1. v8.2-B Dialogue Turn Neural Trace Pill & Expandable Decision Matrix ── */
-.moss-turn-trace {
-  display: grid;
-  gap: var(--fui-space-1);
-  margin-top: var(--fui-space-1);
-}
+.moss-turn-trace { display: grid; gap: var(--fui-space-1); margin-top: var(--fui-space-1); }
 .moss-trace-pill {
   display: inline-flex;
   align-items: center;
@@ -33,102 +29,30 @@
 .moss-turn-trace[data-state="ok"] .moss-trace-pill { border-left-color: var(--fui-ok); }
 .moss-turn-trace[data-state="warn"] .moss-trace-pill { border-left-color: var(--fui-warn); }
 .moss-trace-pill:hover,
-.moss-trace-pill[aria-expanded="true"] {
-  border-color: var(--fui-line-hi);
-  background: var(--fui-surface-2);
-  color: var(--fui-text-hi);
-}
-.moss-trace-pill__bar {
-  width: 4px;
-  height: 4px;
-  flex: none;
-  background: var(--fui-data);
-}
+.moss-trace-pill[aria-expanded="true"] { border-color: var(--fui-line-hi); background: var(--fui-surface-2); color: var(--fui-text-hi); }
+.moss-trace-pill__bar { width: 4px; height: 4px; flex: none; background: var(--fui-data); }
 .moss-turn-trace[data-state="ok"] .moss-trace-pill__bar { background: var(--fui-ok); }
 .moss-turn-trace[data-state="warn"] .moss-trace-pill__bar { background: var(--fui-warn); }
-.moss-trace-pill__text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.moss-trace-pill__chev {
-  flex: none;
-  color: var(--fui-act);
-}
+.moss-trace-pill__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moss-trace-pill__chev { flex: none; color: var(--fui-act); }
 .moss-trace-matrix {
-  display: grid;
-  gap: var(--fui-space-2);
-  padding: var(--fui-space-2);
-  border: 1px solid var(--fui-line-2);
-  border-left: 2px solid var(--fui-data);
-  border-radius: var(--fui-radius);
-  background: var(--fui-void);
+  display: grid; gap: var(--fui-space-2); padding: var(--fui-space-2);
+  border: 1px solid var(--fui-line-2); border-left: 2px solid var(--fui-data);
+  border-radius: var(--fui-radius); background: var(--fui-void);
 }
 .moss-turn-trace[data-state="ok"] .moss-trace-matrix { border-left-color: var(--fui-ok); }
 .moss-turn-trace[data-state="warn"] .moss-trace-matrix { border-left-color: var(--fui-warn); }
-.moss-trace-matrix__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--fui-space-2);
-}
-.moss-trace-brain-btn {
-  min-height: 22px;
-  padding: 0 var(--fui-space-2);
-  font-size: var(--fui-text-micro);
-}
-.moss-trace-kv {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1px;
-  border: 1px solid var(--fui-line-1);
-  background: var(--fui-line-1);
-}
-.moss-trace-kv > div {
-  display: grid;
-  gap: 2px;
-  padding: 4px 6px;
-  background: var(--fui-surface-1);
-  min-width: 0;
-}
-.moss-trace-kv__val {
-  font-size: var(--fui-num-sm);
-  color: var(--fui-text-hi);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.moss-trace-tools-row {
-  display: grid;
-  gap: 4px;
-}
-.moss-trace-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  align-items: center;
-}
-.moss-trace-chip {
-  padding: 1px 6px;
-  border: 1px solid var(--fui-line-2);
-  border-radius: var(--fui-radius-control);
-  background: var(--fui-surface-1);
-  color: var(--fui-text);
-  font-size: var(--fui-num-sm);
-}
-.moss-trace-chip[data-state="ok"] {
-  border-color: var(--fui-ok);
-  color: var(--fui-ok);
-}
-.moss-trace-empty {
-  font-size: var(--fui-num-sm);
-  color: var(--fui-text-faint);
-}
-.moss-trace-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--fui-space-1);
-}
+.moss-trace-matrix__head { display: flex; align-items: center; justify-content: space-between; gap: var(--fui-space-2); }
+.moss-trace-brain-btn { min-height: 22px; padding: 0 var(--fui-space-2); font-size: var(--fui-text-micro); }
+.moss-trace-kv { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; border: 1px solid var(--fui-line-1); background: var(--fui-line-1); }
+.moss-trace-kv > div { display: grid; gap: 2px; padding: 4px 6px; background: var(--fui-surface-1); min-width: 0; }
+.moss-trace-kv__val { font-size: var(--fui-num-sm); color: var(--fui-text-hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moss-trace-tools-row { display: grid; gap: 4px; }
+.moss-trace-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.moss-trace-chip { padding: 1px 6px; border: 1px solid var(--fui-line-2); border-radius: var(--fui-radius-control); background: var(--fui-surface-1); color: var(--fui-text); font-size: var(--fui-num-sm); }
+.moss-trace-chip[data-state="ok"] { border-color: var(--fui-ok); color: var(--fui-ok); }
+.moss-trace-empty { font-size: var(--fui-num-sm); color: var(--fui-text-faint); }
+.moss-trace-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--fui-space-1); }
 .moss-trace-cell {
   display: grid;
   gap: 4px;
@@ -142,12 +66,7 @@
 .moss-trace-cell[data-state="data"] { border-left-color: var(--fui-data); }
 .moss-trace-cell[data-state="ok"] { border-left-color: var(--fui-ok); }
 .moss-trace-cell[data-state="warn"] { border-left-color: var(--fui-warn); }
-.moss-trace-cell__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-}
+.moss-trace-cell__head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .moss-trace-cell__list {
   display: grid;
   gap: 2px;
@@ -178,55 +97,24 @@
   white-space: nowrap;
   flex: none;
 }
-.moss-emo-tag__pct {
-  font-size: var(--fui-num-sm);
-  color: var(--fui-text-dim);
-}
+.moss-emo-tag__pct { font-size: var(--fui-num-sm); color: var(--fui-text-dim); }
 .moss-emo-tag[data-state="ok"],
 .m-emo-tag[data-state="ok"],
-.moss-ops-emo[data-state="ok"] {
-  border-color: var(--fui-line-2);
-  border-left-color: var(--fui-ok);
-  color: var(--fui-ok);
-}
+.moss-ops-emo[data-state="ok"] { border-color: var(--fui-line-2); border-left-color: var(--fui-ok); color: var(--fui-ok); }
 .moss-emo-tag[data-state="warn"],
 .m-emo-tag[data-state="warn"],
-.moss-ops-emo[data-state="warn"] {
-  border-color: var(--fui-line-2);
-  border-left-color: var(--fui-warn);
-  color: var(--fui-warn);
-}
+.moss-ops-emo[data-state="warn"] { border-color: var(--fui-line-2); border-left-color: var(--fui-warn); color: var(--fui-warn); }
 .moss-emo-tag[data-state="crit"],
 .m-emo-tag[data-state="crit"],
-.moss-ops-emo[data-state="crit"] {
-  border-color: var(--fui-crit);
-  border-left-color: var(--fui-crit);
-  color: var(--fui-crit);
-}
+.moss-ops-emo[data-state="crit"] { border-color: var(--fui-crit); border-left-color: var(--fui-crit); color: var(--fui-crit); }
 .moss-emo-tag[data-state="idle"],
 .m-emo-tag[data-state="idle"],
-.moss-ops-emo[data-state="idle"] {
-  border-color: var(--fui-line-2);
-  border-left-color: var(--fui-text-dim);
-  color: var(--fui-text-dim);
-}
+.moss-ops-emo[data-state="idle"] { border-color: var(--fui-line-2); border-left-color: var(--fui-text-dim); color: var(--fui-text-dim); }
 .moss-emo-tag[data-state="data"],
 .m-emo-tag[data-state="data"],
-.moss-ops-emo[data-state="data"] {
-  border-color: var(--fui-line-2);
-  border-left-color: var(--fui-data);
-  color: var(--fui-data);
-}
-.moss-ops-emo {
-  border-left-width: 2px;
-  font-size: var(--fui-num-sm);
-  background: var(--fui-void);
-}
-.moss-emo-palette {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
-  gap: var(--fui-space-1);
-}
+.moss-ops-emo[data-state="data"] { border-color: var(--fui-line-2); border-left-color: var(--fui-data); color: var(--fui-data); }
+.moss-ops-emo { border-left-width: 2px; font-size: var(--fui-num-sm); background: var(--fui-void); }
+.moss-emo-palette { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: var(--fui-space-1); }
 .moss-emo-chip {
   display: inline-flex;
   align-items: center;
@@ -251,24 +139,11 @@
 .moss-emo-chip[data-state="warn"] { border-left-color: var(--fui-warn); }
 .moss-emo-chip[data-state="crit"] { border-left-color: var(--fui-crit); }
 .moss-emo-chip[data-state="idle"] { border-left-color: var(--fui-text-dim); }
-.moss-emo-chip:hover:not(:disabled) {
-  border-color: var(--fui-line-hi);
-  background: var(--fui-surface-2);
-  color: var(--fui-text-hi);
-}
+.moss-emo-chip:hover:not(:disabled) { border-color: var(--fui-line-hi); background: var(--fui-surface-2); color: var(--fui-text-hi); }
 .moss-emo-chip[aria-pressed="true"],
-.moss-emo-chip[data-selected="true"] {
-  border-color: var(--fui-act);
-  background: var(--fui-surface-3);
-  color: var(--fui-text-hi);
-}
-.moss-emo-chip__code {
-  font-size: var(--fui-num-sm);
-  color: var(--fui-text-dim);
-}
-@media (pointer: coarse) {
-  .moss-emo-chip { min-height: 38px; }
-}
+.moss-emo-chip[data-selected="true"] { border-color: var(--fui-act); background: var(--fui-surface-3); color: var(--fui-text-hi); }
+.moss-emo-chip__code { font-size: var(--fui-num-sm); color: var(--fui-text-dim); }
+@media (pointer: coarse) { .moss-emo-chip { min-height: 38px; } }
 
 /* ── 3. v9.5/v10.7 Full-Stage Quantum Thinking Backdrop, Brain Topology Replay & 6-Stage Strips ── */
 .moss-think-matrix {

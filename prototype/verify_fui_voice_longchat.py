@@ -6,6 +6,7 @@ Covers:
   3. Comms voice controls (#comms-mic) graceful handling on headless Chromium without crash.
   4. /mobile (fui/public/mobile.html) 展开更早 chronological order, internal #m-feed scroll containment, and C-operator zero-403s.
   5. Offline / 503 /api/auth/status fallback cleanly starts demo mode without deadlock.
+  6. Inline setSinkId speaker picker E2E (4 states, persistence, zero blur/shadow/overflow, zero pageerror, C-role 0 403s).
 """
 from __future__ import annotations
 
@@ -231,7 +232,12 @@ async def main() -> dict:
                     await narrow.wait_for_function("!document.querySelector('#comms-drawer').inert")
                     await narrow.click("#comms-collapse")
                     await narrow.wait_for_function("document.querySelector('#comms-drawer').inert && document.activeElement.id === 'comms-drawer-tab'")
-                    assert len(m_err_403) == 0, f"Unexpected 403s on C-role /mobile: {m_err_403}"
+                    await narrow.set_viewport_size({"width": 1440, "height": 900})
+                    await narrow.click("#strip-settings")
+                    await narrow.wait_for_selector("#dlg-settings[open]", timeout=5000)
+                    await narrow.click('#dlg-settings [data-set-tab="audio"]')
+                    await narrow.wait_for_selector("#set-speaker-list [role='radio']", timeout=5000)
+                    assert len(m_err_403) == 0, f"Unexpected 403s on C-role /mobile or settings: {m_err_403}"
                     await m_ctx.close()
 
                     # 3. 503 auth/status resilience -> enters offline mode WITHOUT deadlocking behind #dlg-auth-gate
@@ -253,6 +259,126 @@ async def main() -> dict:
                     off_backend = off_info["backend"]
                     await off_ctx.close()
 
+                    # 4. Inline setSinkId speaker picker E2E (4 states, persistence, zero blur/shadow/overflow)
+                    spk_ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+                    spk_page = await spk_ctx.new_page()
+                    spk_page.on("pageerror", lambda e: page_errors.append(f"speaker:{e}"))
+                    await spk_page.add_init_script("""
+                        sessionStorage.setItem('moss-fui.opened', '1');
+                        window.__mockDevices = [
+                          { kind: 'audioinput', deviceId: 'default', label: '默认值 - 麦克风阵列 (Realtek(R) Audio)' },
+                          { kind: 'audioinput', deviceId: 'mic-rtk', label: '麦克风阵列 (Realtek(R) Audio)' },
+                          { kind: 'audiooutput', deviceId: 'default', label: '默认值 - 扬声器 (Realtek(R) Audio)' },
+                          { kind: 'audiooutput', deviceId: 'spk-rtk', label: '扬声器 (Realtek(R) Audio)' },
+                          { kind: 'audiooutput', deviceId: 'spk-netease', label: '网易虚拟音频设备 (NetEase Virtual Audio)' },
+                        ];
+                        window.__devListeners = [];
+                        window.__fireDeviceChange = () => { for (const fn of window.__devListeners) fn(); };
+                        const md = navigator.mediaDevices || {};
+                        Object.defineProperty(navigator, 'mediaDevices', {
+                          configurable: true,
+                          value: {
+                            ...md,
+                            enumerateDevices: async () => window.__mockDevices,
+                            addEventListener: (ev, fn) => { if (ev === 'devicechange') window.__devListeners.push(fn); },
+                            removeEventListener: (ev, fn) => { window.__devListeners = window.__devListeners.filter((f) => f !== fn); },
+                          },
+                        });
+                        if (window.AudioContext) {
+                          window.AudioContext.prototype.setSinkId = async function (id) {
+                            window.__sinkIds = window.__sinkIds || [];
+                            window.__sinkIds.push(id);
+                          };
+                        }
+                    """)
+                    await spk_page.goto(f"{base}/?skipOpening=1&scene=off", wait_until="domcontentloaded")
+                    await spk_page.wait_for_function("document.body.dataset.backend === 'live'", timeout=15000)
+                    await spk_page.click("#strip-settings")
+                    await spk_page.wait_for_selector("#dlg-settings[open]", timeout=5000)
+                    await spk_page.click('#dlg-settings [data-set-tab="audio"]')
+                    await spk_page.wait_for_function(
+                        "() => document.querySelectorAll('#set-speaker-list [role=\"radio\"]').length === 3",
+                        timeout=5000,
+                    )
+                    spk_check = await spk_page.evaluate("""() => {
+                        const list = document.getElementById('set-speaker-list');
+                        const rows = [...list.querySelectorAll('.moss-choice-row')];
+                        const badStyle = rows.some((r) => {
+                          const cs = getComputedStyle(r);
+                          return (cs.boxShadow && cs.boxShadow !== 'none')
+                            || (cs.backdropFilter && cs.backdropFilter !== 'none')
+                            || (cs.filter && cs.filter !== 'none');
+                        });
+                        return {
+                          codes: rows.map((r) => r.querySelector('.moss-choice-row__code')?.textContent?.trim()),
+                          labels: rows.map((r) => r.textContent?.trim()),
+                          checked: rows.map((r) => r.getAttribute('aria-checked')),
+                          docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+                          listOverflow: list.scrollWidth > list.clientWidth,
+                          badStyle,
+                        };
+                    }""")
+                    assert spk_check["codes"] == ["AUTO", "OUT-01", "OUT-02"], f"Unexpected speaker codes: {spk_check}"
+                    assert "Realtek" in spk_check["labels"][1] and "网易" in spk_check["labels"][2], f"Unexpected speaker labels: {spk_check}"
+                    assert ("VIRT" in spk_check["labels"][2] or "虚拟" in spk_check["labels"][2]), f"Missing VIRT badge: {spk_check}"
+                    assert spk_check["checked"] == ["true", "false", "false"], f"Unexpected initial checked: {spk_check}"
+                    assert not spk_check["docOverflow"] and not spk_check["listOverflow"], f"Speaker list overflow: {spk_check}"
+                    assert not spk_check["badStyle"], f"Speaker rows violated zero blur/shadow rule: {spk_check}"
+
+                    # Click OUT-01 -> pinned + localStorage persistence across reload
+                    await spk_page.locator('#set-speaker-list .moss-choice-row').nth(1).click()
+                    await spk_page.wait_for_function(
+                        "() => localStorage.getItem('moss-fui.speaker') === 'spk-rtk'"
+                        " && document.querySelectorAll('#set-speaker-list [role=\"radio\"]')[1]?.getAttribute('aria-checked') === 'true'",
+                        timeout=5000,
+                    )
+                    await spk_page.reload(wait_until="domcontentloaded")
+                    await spk_page.wait_for_function("document.body.dataset.backend === 'live'", timeout=15000)
+                    await spk_page.click("#strip-settings")
+                    await spk_page.wait_for_selector("#dlg-settings[open]", timeout=5000)
+                    await spk_page.click('#dlg-settings [data-set-tab="audio"]')
+                    await spk_page.wait_for_function(
+                        "() => document.querySelectorAll('#set-speaker-list [role=\"radio\"]')[1]?.getAttribute('aria-checked') === 'true'",
+                        timeout=5000,
+                    )
+                    assert await spk_page.evaluate("localStorage.getItem('moss-fui.speaker')") == "spk-rtk"
+
+                    # State 3: Empty device list via devicechange
+                    await spk_page.evaluate("() => { window.__mockDevices = []; window.__fireDeviceChange(); }")
+                    await spk_page.wait_for_function(
+                        "() => document.querySelectorAll('#set-speaker-list [role=\"radio\"]').length === 1",
+                        timeout=5000,
+                    )
+                    empty_status = (await spk_page.locator("#set-speaker-status").text_content() or "").strip()
+                    assert len(empty_status) > 0, "Empty speaker status missing"
+                    await spk_ctx.close()
+
+                    # State 4: Unsupported browser (no setSinkId)
+                    unsup_ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+                    unsup_page = await unsup_ctx.new_page()
+                    unsup_page.on("pageerror", lambda e: page_errors.append(f"speaker_unsup:{e}"))
+                    await unsup_page.add_init_script("""
+                        sessionStorage.setItem('moss-fui.opened', '1');
+                        if (window.AudioContext?.prototype) delete window.AudioContext.prototype.setSinkId;
+                        if (window.HTMLMediaElement?.prototype) delete window.HTMLMediaElement.prototype.setSinkId;
+                    """)
+                    await unsup_page.goto(f"{base}/?skipOpening=1&scene=off", wait_until="domcontentloaded")
+                    await unsup_page.wait_for_function("document.body.dataset.backend === 'live'", timeout=15000)
+                    await unsup_page.click("#strip-settings")
+                    await unsup_page.wait_for_selector("#dlg-settings[open]", timeout=5000)
+                    await unsup_page.click('#dlg-settings [data-set-tab="audio"]')
+                    await unsup_page.wait_for_function(
+                        "() => document.querySelector('#set-speaker-list [role=\"radio\"]')?.disabled === true",
+                        timeout=5000,
+                    )
+                    unsup_info = await unsup_page.evaluate("""() => ({
+                        disabled: document.querySelector('#set-speaker-list [role="radio"]')?.disabled,
+                        checked: document.querySelector('#set-speaker-list [role="radio"]')?.getAttribute('aria-checked'),
+                        status: document.getElementById('set-speaker-status')?.textContent || '',
+                    })""")
+                    assert unsup_info["disabled"] is True and unsup_info["checked"] == "true" and "setSinkId" in unsup_info["status"], unsup_info
+                    await unsup_ctx.close()
+
                     assert len(page_errors) == 0, f"Uncaught page errors: {page_errors}"
                     summary = {
                         "desktop_order": order_info,
@@ -264,6 +390,7 @@ async def main() -> dict:
                         "viewport_widths": [1440, 375],
                         "pageerror": len(page_errors),
                         "offline_fallback": off_backend,
+                        "speaker_e2e": "OK",
                     }
                     print("FUI_VOICE_LONGCHAT_PASS:", json.dumps(summary, ensure_ascii=False))
                     return summary

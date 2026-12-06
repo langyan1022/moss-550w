@@ -109,6 +109,7 @@ FILE_LINE_LIMITS = {
     "fui/public/js/brain-deck.js": 880,
     "fui/public/js/brain/v11-autonomy-view.js": 300,
     "fui/public/js/console-settings.js": 750,
+    "fui/public/js/settings-audio-devices.js": 200,
     "fui/public/js/settings-voiceprint-panel.js": 260,
     "fui/public/js/dialogue.js": 880,
     "fui/public/js/gestures.js": 920,

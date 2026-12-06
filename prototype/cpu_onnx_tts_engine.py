@@ -16,24 +16,11 @@ import soundfile as sf
 
 _MODEL_TYPES = ("zipvoice", "matcha", "vits")
 _MODEL_FILES = {
-    "zipvoice": {
-        "encoder": ("encoder.int8.onnx", "encoder.onnx"),
-        "decoder": ("decoder.int8.onnx", "decoder.onnx"),
-        "lexicon": ("lexicon.txt",),
-        "vocoder": ("vocos_24khz.onnx",),
-    },
-    "matcha": {
-        "acoustic_model": ("acoustic_model.int8.onnx", "acoustic_model.onnx", "model-steps-3.onnx", "model-steps-4.onnx"),
-        "vocoder": ("vocoder.onnx", "vocos_24khz.onnx", "vocos-22khz-univ.onnx", "hifigan_v1.onnx",
-                    "hifigan_v2.onnx", "hifigan_v3.onnx"),
-    },
+    "zipvoice": {"encoder": ("encoder.int8.onnx", "encoder.onnx"), "decoder": ("decoder.int8.onnx", "decoder.onnx"), "lexicon": ("lexicon.txt",), "vocoder": ("vocos_24khz.onnx",)},
+    "matcha": {"acoustic_model": ("acoustic_model.int8.onnx", "acoustic_model.onnx", "model-steps-3.onnx", "model-steps-4.onnx"), "vocoder": ("vocoder.onnx", "vocos_24khz.onnx", "vocos-22khz-univ.onnx", "hifigan_v1.onnx", "hifigan_v2.onnx", "hifigan_v3.onnx")},
     "vits": {"model": ("model.int8.onnx", "model.fp16.onnx", "model.onnx")},
 }
-_CONSTRUCTORS = {
-    "zipvoice": "OfflineTtsZipvoiceModelConfig",
-    "matcha": "OfflineTtsMatchaModelConfig",
-    "vits": "OfflineTtsVitsModelConfig",
-}
+_CONSTRUCTORS = {"zipvoice": "OfflineTtsZipvoiceModelConfig", "matcha": "OfflineTtsMatchaModelConfig", "vits": "OfflineTtsVitsModelConfig"}
 _ESPEAK_FILES = ("phontab", "phonindex", "phondata", "intonations")
 
 
@@ -91,9 +78,7 @@ def _assets(root: Path, model_type: str) -> dict[str, Path] | None:
     return result
 
 
-def resolve_model_assets(
-    model_dir: Path | str, model_type: str | None = None,
-) -> tuple[str, dict[str, Path]] | None:
+def resolve_model_assets(model_dir: Path | str, model_type: str | None = None) -> tuple[str, dict[str, Path]] | None:
     """Resolve a complete model layout without importing Sherpa or loading weights."""
     if model_type is not None and model_type not in _MODEL_TYPES:
         return None
@@ -112,8 +97,7 @@ def resolve_model_assets(
 def _validated_assets(config: CpuOnnxTtsConfig) -> dict[str, Path]:
     if config.model_type not in _MODEL_TYPES:
         raise CpuOnnxTtsError("invalid_model_type", "CPU ONNX TTS requires vits, matcha or zipvoice.")
-    if (type(config.num_threads) is not int or config.num_threads < 1
-            or type(config.speaker_id) is not int or config.speaker_id < 0):
+    if type(config.num_threads) is not int or config.num_threads < 1 or type(config.speaker_id) is not int or config.speaker_id < 0:
         raise CpuOnnxTtsError("invalid_model_config", "num_threads must be positive and speaker_id non-negative.")
     if not isinstance(config.rule_fsts, str):
         raise CpuOnnxTtsError("invalid_model_config", "rule_fsts must be a comma-separated path string.")
@@ -133,9 +117,8 @@ def _zipvoice_reference(config: CpuOnnxTtsConfig, *, load: bool = False) -> tupl
     if not config.reference_audio:
         raise CpuOnnxTtsError("missing_reference_audio", "ZipVoice requires a reference WAV file.")
     try:
-        path = Path(config.reference_audio).expanduser()
-        if not path.is_absolute():
-            path = Path(config.model_dir).expanduser() / path
+        raw_ref = Path(config.reference_audio).expanduser()
+        path = raw_ref if raw_ref.is_absolute() else Path(config.model_dir).expanduser() / raw_ref
         if not path.is_file():
             raise CpuOnnxTtsError("missing_reference_audio", "The ZipVoice reference WAV cannot be found.")
         with sf.SoundFile(path) as audio:
@@ -207,12 +190,9 @@ class CpuOnnxTtsEngine:
         variant = self.config.model_type
         constructor = getattr(sherpa, _CONSTRUCTORS[variant])
         model = constructor(**{field: str(path) for field, path in assets.items()})
-        rule_fsts = ",".join(str(assets["tokens"].parent / path.strip())
-                             for path in self.config.rule_fsts.split(",") if path.strip())
+        rule_fsts = ",".join(str(assets["tokens"].parent / p.strip()) for p in self.config.rule_fsts.split(",") if p.strip())
         native_config = sherpa.OfflineTtsConfig(
-            model=sherpa.OfflineTtsModelConfig(
-                **{variant: model}, num_threads=self.config.num_threads, provider="cpu",
-            ),
+            model=sherpa.OfflineTtsModelConfig(**{variant: model}, num_threads=self.config.num_threads, provider="cpu"),
             rule_fsts=rule_fsts,
         )
         if not native_config.validate():

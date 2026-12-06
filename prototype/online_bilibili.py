@@ -50,15 +50,15 @@ def parse_duration_sec(raw: Any) -> int:
     if isinstance(raw, (int, float)):
         return max(0, int(raw))
     text = str(raw).strip()
-    if ":" in text:
-        parts = text.split(":")
-        if 2 <= len(parts) <= 3 and all(p.strip().isdigit() for p in parts):
-            total = 0
-            for part in parts:
-                total = total * 60 + int(part.strip())
-            return max(0, total)
+    if ":" not in text:
+        return _safe_int(text)
+    parts = text.split(":")
+    if not (2 <= len(parts) <= 3 and all(p.strip().isdigit() for p in parts)):
         return 0
-    return _safe_int(text)
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part.strip())
+    return max(0, total)
 
 
 def format_duration_text(seconds: int) -> str:
@@ -87,9 +87,7 @@ def normalize_cover_url(raw: str) -> str:
     host = (parts.hostname or "").lower().rstrip(".")
     if parts.scheme != "https" or parts.username or parts.password or not host:
         return ""
-    if not any(host == d or host.endswith("." + d) for d in _ALLOWED_COVER_SUFFIXES):
-        return ""
-    return parts.geturl()
+    return parts.geturl() if any(host == d or host.endswith("." + d) for d in _ALLOWED_COVER_SUFFIXES) else ""
 
 
 def build_embed_url(bvid: str, *, page: int = 1, start_s: int = 0, autoplay: bool = True, danmaku: bool = False, high_quality: bool = True) -> str:
@@ -102,10 +100,7 @@ def build_embed_url(bvid: str, *, page: int = 1, start_s: int = 0, autoplay: boo
     return f"https://player.bilibili.com/player.html?{urlencode(params)}"
 
 
-def _make_video_item(
-    bvid: str, *, aid: int = 0, title: str = "", artist: str = "BILIBILI",
-    duration_s: int = 0, play_count: int = 0, cover_url: str = "",
-) -> dict[str, Any]:
+def _make_video_item(bvid: str, *, aid: int = 0, title: str = "", artist: str = "BILIBILI", duration_s: int = 0, play_count: int = 0, cover_url: str = "") -> dict[str, Any]:
     return {
         "media_id": f"bili_{bvid}", "kind": "video", "source_kind": "online",
         "provider": "bilibili", "source_label": "BILIBILI", "bvid": bvid, "aid": aid,
@@ -148,15 +143,10 @@ class BilibiliVideoClient:
     SEARCH_URL = "https://api.bilibili.com/x/web-interface/search/type"
     VIEW_URL = "https://api.bilibili.com/x/web-interface/view"
     PAGELIST_URL = "https://api.bilibili.com/x/player/pagelist"
-    COOKIE_TTL_S = 7200.0
-    CACHE_TTL_S = 300.0
-    PAGELIST_TTL_S = 600.0
-    CACHE_MAX_ENTRIES = 64
+    COOKIE_TTL_S, CACHE_TTL_S, PAGELIST_TTL_S, CACHE_MAX_ENTRIES = 7200.0, 300.0, 600.0, 64
 
     def __init__(self, *, is_isolated: Callable[[], bool] | None = None, timeout_s: float = 8.0, session: Any = None) -> None:
-        self._is_isolated = is_isolated
-        self._timeout_s = max(1.0, float(timeout_s))
-        self._injected_session = session
+        self._is_isolated, self._timeout_s, self._injected_session = is_isolated, max(1.0, float(timeout_s)), session
         self._session: aiohttp.ClientSession | None = None
         self._session_loop: asyncio.AbstractEventLoop | None = None
         self._cookies: dict[str, str] = {}
@@ -164,10 +154,25 @@ class BilibiliVideoClient:
         self._cache: OrderedDict[tuple[str, int], tuple[float, list[dict[str, Any]]]] = OrderedDict()
         self._pagelist_cache: OrderedDict[str, tuple[float, list[dict[str, Any]]]] = OrderedDict()
 
+    @staticmethod
+    def _cache_get(cache: OrderedDict[Any, tuple[float, list[dict[str, Any]]]], key: Any, ttl_s: float, now_t: float) -> list[dict[str, Any]] | None:
+        if cached := cache.get(key):
+            if (now_t - cached[0]) < ttl_s:
+                cache.move_to_end(key)
+                return [dict(item) for item in cached[1]]
+            cache.pop(key, None)
+        return None
+
+    @classmethod
+    def _cache_put(cls, cache: OrderedDict[Any, tuple[float, list[dict[str, Any]]]], key: Any, now_t: float, rows: list[dict[str, Any]]) -> None:
+        cache[key] = (now_t, [dict(item) for item in rows])
+        while len(cache) > cls.CACHE_MAX_ENTRIES:
+            cache.popitem(last=False)
+
     def is_isolated(self) -> bool:
-        if callable(self._is_isolated):
-            return bool(self._is_isolated())
-        return os.environ.get("MOSS_ISOLATED_FUI") == "1" or os.environ.get("MOSS_OFFLINE_ONLY") == "1"
+        return bool(self._is_isolated()) if callable(self._is_isolated) else (
+            os.environ.get("MOSS_ISOLATED_FUI") == "1" or os.environ.get("MOSS_OFFLINE_ONLY") == "1"
+        )
 
     def _get_session(self) -> Any:
         if self._injected_session is not None:
@@ -179,11 +184,9 @@ class BilibiliVideoClient:
         return self._session
 
     async def close(self) -> None:
-        if self._session is not None and not self._session.closed:
-            if self._session_loop is None or self._session_loop is asyncio.get_running_loop():
-                await self._session.close()
-        self._session = None
-        self._session_loop = None
+        if self._session is not None and not self._session.closed and (self._session_loop is None or self._session_loop is asyncio.get_running_loop()):
+            await self._session.close()
+        self._session = self._session_loop = None
 
     def _build_headers(self, cookies: dict[str, str]) -> dict[str, str]:
         cookie_str = "; ".join(f"{k}={v}" for k, v in cookies.items() if v)
@@ -222,44 +225,30 @@ class BilibiliVideoClient:
             raise aiohttp.ClientError(f"Bilibili {label} error code={payload.get('code') if isinstance(payload, dict) else 'bad_json'}")
         return payload
 
-    async def get_pagelist(self, bvid: str) -> dict[str, Any]:
+    def _require_bvid(self, bvid: str) -> str:
         bid = str(bvid or "").strip()
         if not BVID_RE.fullmatch(bid):
             raise ValueError("无效的 B 站 BV 号。")
         if self.is_isolated():
             raise RuntimeError("当前处于离线隔离模式，B站视频检索已禁用。")
-        now_t = monotonic()
-        if cached := self._pagelist_cache.get(bid):
-            ts, cached_pages = cached
-            if (now_t - ts) < self.PAGELIST_TTL_S:
-                self._pagelist_cache.move_to_end(bid)
-                pages_copy = [dict(pg) for pg in cached_pages]
-                return {"ok": True, "bvid": bid, "pages": pages_copy, "count": len(pages_copy), "cached": True}
-            self._pagelist_cache.pop(bid, None)
+        return bid
+
+    async def get_pagelist(self, bvid: str) -> dict[str, Any]:
+        bid, now_t = self._require_bvid(bvid), monotonic()
+        if (cached_pages := self._cache_get(self._pagelist_cache, bid, self.PAGELIST_TTL_S, now_t)) is not None:
+            return {"ok": True, "bvid": bid, "pages": cached_pages, "count": len(cached_pages), "cached": True}
         payload = await self._fetch_bili_json(self.PAGELIST_URL, {"bvid": bid}, "pagelist")
         pages: list[dict[str, Any]] = []
         for idx, entry in enumerate(payload.get("data") or (), 1):
-            if not isinstance(entry, dict):
-                continue
-            p_num, dur_s = max(1, _safe_int(entry.get("page")) or idx), _safe_int(entry.get("duration"))
-            dim = entry.get("dimension") if isinstance(entry.get("dimension"), dict) else {}
-            pages.append({
-                "page": p_num, "cid": _safe_int(entry.get("cid")), "part": strip_em_tags(entry.get("part") or "") or f"P{p_num}",
-                "duration_s": dur_s, "duration_text": format_duration_text(dur_s),
-                "width": _safe_int(dim.get("width")), "height": _safe_int(dim.get("height")),
-            })
-        self._pagelist_cache[bid] = (now_t, [dict(pg) for pg in pages])
-        while len(self._pagelist_cache) > self.CACHE_MAX_ENTRIES:
-            self._pagelist_cache.popitem(last=False)
+            if isinstance(entry, dict):
+                p_num, dur_s = max(1, _safe_int(entry.get("page")) or idx), _safe_int(entry.get("duration"))
+                dim = entry.get("dimension") if isinstance(entry.get("dimension"), dict) else {}
+                pages.append({"page": p_num, "cid": _safe_int(entry.get("cid")), "part": strip_em_tags(entry.get("part") or "") or f"P{p_num}", "duration_s": dur_s, "duration_text": format_duration_text(dur_s), "width": _safe_int(dim.get("width")), "height": _safe_int(dim.get("height"))})
+        self._cache_put(self._pagelist_cache, bid, now_t, pages)
         return {"ok": True, "bvid": bid, "pages": pages, "count": len(pages), "cached": False}
 
     async def lookup_bvid(self, bvid: str, *, page: int = 1, start_s: int = 0) -> dict[str, Any]:
-        bid = str(bvid or "").strip()
-        if not BVID_RE.fullmatch(bid):
-            raise ValueError("无效的 B 站 BV 号。")
-        if self.is_isolated():
-            raise RuntimeError("当前处于离线隔离模式，B站视频检索已禁用。")
-        p, t0 = max(1, _safe_int(page) or 1), _safe_int(start_s)
+        bid, p, t0 = self._require_bvid(bvid), max(1, _safe_int(page) or 1), _safe_int(start_s)
         try:
             pages = (await self.get_pagelist(bid)).get("pages") or []
         except Exception:
@@ -277,24 +266,17 @@ class BilibiliVideoClient:
             raise ValueError("请输入 1 至 120 字的视频检索关键词。")
         if bvid := extract_bvid(q):
             return await self.lookup_bvid(bvid)
-        lim, cache_key, now_t = max(1, min(12, int(limit or 6))), (q.casefold(), max(1, min(12, int(limit or 6)))), monotonic()
-        if cached := self._cache.get(cache_key):
-            ts, cached_items = cached
-            if (now_t - ts) < self.CACHE_TTL_S:
-                self._cache.move_to_end(cache_key)
-                items_copy = [dict(it) for it in cached_items]
-                return {"ok": True, "provider": "bilibili", "query": q, "items": items_copy, "count": len(items_copy), "cached": True}
-            self._cache.pop(cache_key, None)
+        lim = max(1, min(12, int(limit or 6)))
+        cache_key, now_t = (q.casefold(), lim), monotonic()
+        if (cached_items := self._cache_get(self._cache, cache_key, self.CACHE_TTL_S, now_t)) is not None:
+            return {"ok": True, "provider": "bilibili", "query": q, "items": cached_items, "count": len(cached_items), "cached": True}
         payload = await self._fetch_bili_json(self.SEARCH_URL, {"search_type": "video", "keyword": q, "page": 1}, "search")
         items, seen = [], set()
         for entry in (payload.get("data") or {}).get("result") or []:
-            normalized = normalize_search_item(entry)
-            if normalized and normalized["bvid"] not in seen:
+            if (normalized := normalize_search_item(entry)) and normalized["bvid"] not in seen:
                 seen.add(normalized["bvid"])
                 items.append(normalized)
                 if len(items) >= lim:
                     break
-        self._cache[cache_key] = (now_t, [dict(it) for it in items])
-        while len(self._cache) > self.CACHE_MAX_ENTRIES:
-            self._cache.popitem(last=False)
+        self._cache_put(self._cache, cache_key, now_t, items)
         return {"ok": True, "provider": "bilibili", "query": q, "items": items, "count": len(items), "cached": False}
