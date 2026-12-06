@@ -1,5 +1,5 @@
 const MOSS_CACHE_PREFIX = 'moss-fui-';
-const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.2-shell-v2`;
+const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.7-shell-v1`;
 const PUSH_SESSION_CACHE = 'moss-push-session-v1';
 const PUSH_OWNER_KEY = '/moss-push-owner';
 const PRECACHE_URLS = [

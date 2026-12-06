@@ -542,20 +542,7 @@ export function createSettingsTabsController({
       <div class="we2-moss-set-stack">
         <div class="we2-moss-set-grid">
           <section class="we2-moss-set-block">
-            <div class="we2-section"><span class="we2-section__idx">01</span><span class="we2-section__title"><b>${localized('WE2 官方场景预设', 'WE2 SCENE PRESETS')}</b><span>DATA-SCENE</span></span><span class="we2-section__rule"></span></div>
-            <div class="we2-set-scene-grid" role="group" aria-label="WE2 场景预设">
-              ${scenes.map((s) => `
-                <button type="button" class="we2-set-scene-card" data-tab-scene="${escapeHtml(s.id)}" data-accent="${escapeHtml(s.id)}" aria-pressed="${String(s.id === curScene)}">
-                  <span class="we2-set-scene-card__top">
-                    <i class="we2-set-scene-card__pip" aria-hidden="true"></i>
-                    <strong>${escapeHtml(s.code)}</strong>
-                    <span>${escapeHtml(locale === 'en' ? s.labelEn : s.label)}</span>
-                  </span>
-                  <small>${escapeHtml(locale === 'en' ? s.descEn : s.desc)}</small>
-                </button>`).join('')}
-            </div>
-
-            <div class="we2-section" data-tone="ueg"><span class="we2-section__idx">02</span><span class="we2-section__title"><b>${localized('三套主题皮肤与布局', 'THEME SKINS & LAYOUT')}</b><span>WE1 / A / B</span></span><span class="we2-section__rule"></span></div>
+            <div class="we2-section" data-tone="ueg"><span class="we2-section__idx">01</span><span class="we2-section__title"><b>${localized('三套主题皮肤与布局', 'THEME SKINS & LAYOUT')}</b><span>WE1 / A / B</span></span><span class="we2-section__rule"></span></div>
             <div class="we2-set-layout-grid we2-set-layout-grid--tri" role="group" aria-label="三套主题皮肤与布局">
               <button type="button" class="we2-set-layout-card" data-tab-theme-we1 aria-pressed="false">
                 <span class="we2-set-layout-wire" data-wire="we1" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -571,6 +558,19 @@ export function createSettingsTabsController({
                     <strong>${escapeHtml(locale === 'en' ? l.labelEn : l.label)}</strong>
                     <small>${escapeHtml(locale === 'en' ? l.descEn : l.desc)}</small>
                   </span>
+                </button>`).join('')}
+            </div>
+
+            <div class="we2-section"><span class="we2-section__idx">02</span><span class="we2-section__title"><b>${localized('WE2 官方场景预设', 'WE2 SCENE PRESETS')}</b><span>DATA-SCENE</span></span><span class="we2-section__rule"></span></div>
+            <div class="we2-set-scene-grid" role="group" aria-label="WE2 场景预设">
+              ${scenes.map((s) => `
+                <button type="button" class="we2-set-scene-card" data-tab-scene="${escapeHtml(s.id)}" data-accent="${escapeHtml(s.id)}" aria-pressed="${String(s.id === curScene)}">
+                  <span class="we2-set-scene-card__top">
+                    <i class="we2-set-scene-card__pip" aria-hidden="true"></i>
+                    <strong>${escapeHtml(s.code)}</strong>
+                    <span>${escapeHtml(locale === 'en' ? s.labelEn : s.label)}</span>
+                  </span>
+                  <small>${escapeHtml(locale === 'en' ? s.descEn : s.desc)}</small>
                 </button>`).join('')}
             </div>
 
