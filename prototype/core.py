@@ -30,6 +30,7 @@ from assistant_timers import TimerStore, parse_timer
 from context_tools import continue_calendar, parse_owner_context, run_context
 from directory_tools import DIRECTORY_READ_ACTIONS
 from desktop_actions import CONFIRMED_ACTIONS, confirmation, parse_desktop, run_desktop
+from execution_guard import PendingActionGuard
 from file_organization_apply import apply_file, recover_file
 from local_calendar import (
     CALENDAR_CONFIRMATIONS, CALENDAR_MUTATIONS, MUTATION_TITLES, apply_mutation, calendar_event_snapshot,
@@ -159,6 +160,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.drafts = Path(data_dir).resolve() / "drafts"
         self.drafts.mkdir(parents=True, exist_ok=True)
         self._window_read_results = WindowReadResults()
+        self._pending_guard = PendingActionGuard()
         self.db = sqlite3.connect(self.drafts.parent / "session.sqlite3", timeout=5.0, check_same_thread=False)
         self._db_lock = RLock()
         self.db.execute("PRAGMA journal_mode=WAL")

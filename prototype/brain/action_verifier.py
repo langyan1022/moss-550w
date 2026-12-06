@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from brain.registry import IDEMPOTENT_READONLY_TOOLS, tools_with_effect
+from execution_guard import authoritative_failure_reply
 from semantic_intent import detect_semantic_action_claim, is_semantic_action_request
 from tool_result import ToolResult, tool_result_ok
 
@@ -26,6 +27,8 @@ class TurnActionReceipt:
     ok: bool
     summary: str
     target: str = ""
+    status: str = "executed"
+    allow_retry: bool = True
 
 
 _TITLE = re.compile(r"《([^《》\n]{1,40})》")
@@ -112,6 +115,9 @@ async def verify_or_retry_action_claim(
     if violation is None:
         return reply_text, None
     clear_preview()
+    terminal_failure = authoritative_failure_reply(receipts, violation.tool_name)
+    if terminal_failure is not None:
+        return terminal_failure, violation.tool_name
     if violation.tool_name == "ingest_knowledge":
         # Ingestion can read external or local sources and make persistent changes.
         # A completion claim is never permission to synthesize an ingestion call.
@@ -187,4 +193,6 @@ def evaluate_tool_receipt(
     target = res_text.target if isinstance(res_text, ToolResult) else ""
     if not target:
         target = next((str((args or {})[key]) for key in ("entity_id", "target_name", "bvid", "title", "query", "id") if (args or {}).get(key)), "")
-    return ok, TurnActionReceipt(name, ok, redact(str(res_text))[:120], redact(target)[:80])
+    status = res_text.status if isinstance(res_text, ToolResult) else ("executed" if ok else "failed")
+    allow_retry = res_text.allow_retry if isinstance(res_text, ToolResult) else True
+    return ok, TurnActionReceipt(name, ok, redact(str(res_text))[:120], redact(target)[:80], status=status, allow_retry=allow_retry)

@@ -49,7 +49,9 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                    parallel_tools=(), idempotent_tools=None, on_tool_trace=None, failover_clients=(),
                    cascade_clients=(), cascade_context_fn=None, on_failover=None, health_tracker=None,
                    cancellation_token=None, temperature=None, local_wake_fn=None, on_usage=None,
-                   committed_receipts: list[dict] | None = None, executed_signatures: dict[str, str] | None = None):
+                   committed_receipts: list[dict] | None = None, executed_signatures: dict[str, str] | None = None,
+                   is_host_owner: bool = True, host_only_tools=(), allowed_tools=None,
+                   pending_guard=None, pending_scope=None):
     from openai import APIConnectionError, APIStatusError, APITimeoutError
 
     active_provider = [provider_id, model, client]
@@ -242,6 +244,8 @@ async def run_holo(*, client, provider_id, model, system, history, text, tools, 
                         on_tool_trace=on_tool_trace, cancellation_token=cancellation_token,
                         tool_budget_chars=local_budget if compact else 7200,
                         compact_tools=compact, write_arg_normalizers={"create_timer": timer_creation_intent},
+                        is_host_owner=is_host_owner, host_only_tools=host_only_tools,
+                        allowed_tools=allowed_tools, pending_guard=pending_guard, pending_scope=pending_scope,
                         **turn_ledger)
         return runtime
 

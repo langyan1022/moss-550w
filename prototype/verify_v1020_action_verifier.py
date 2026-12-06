@@ -661,6 +661,127 @@ async def test_empty_query_smart_video_fallback() -> None:
     print("  [OK] empty_query_smart_video_fallback")
 
 
+async def test_round2_execution_guardrails() -> None:
+    """Verify Round-2 execution boundary guardrails in MOSS runtime (atomic RBAC, no-retry busy, strict types, revocation)."""
+    from brain.action_verifier import evaluate_tool_receipt
+    from brain.registry import HOST_ONLY_TOOL_NAMES
+    from execution_guard import PendingActionGuard, validate_strict_tool_args
+    from holojarvis_runtime.brain import _repair_tool_args
+
+    # 1. Strict schema validation: bool != int, non-finite float, closed additionalProperties
+    strict_schema = {
+        "type": "object",
+        "properties": {"zone": {"type": "string", "enum": ["forward", "aft"]}, "percent": {"type": "integer", "minimum": 0, "maximum": 100}},
+        "required": ["zone", "percent"],
+        "additionalProperties": False,
+    }
+    args_bool, err_bool = _repair_tool_args('{"zone": "aft", "percent": true}', strict_schema)
+    _check(args_bool is None and err_bool and "布尔" in err_bool, f"bool leaked into integer: {(args_bool, err_bool)}")
+    args_extra, err_extra = _repair_tool_args('{"zone": "aft", "percent": 50, "extra": 1}', strict_schema)
+    _check(args_extra is None and err_extra and "未定义" in err_extra, f"extra key allowed: {(args_extra, err_extra)}")
+    args_nan, err_nan = _repair_tool_args('{"zone": "aft", "percent": NaN}', strict_schema)
+    _check(args_nan is None and err_nan, f"NaN accepted: {(args_nan, err_nan)}")
+    args_ok, err_ok = validate_strict_tool_args({"zone": "aft", "percent": "70"}, strict_schema)
+    _check(err_ok is None and args_ok == {"zone": "aft", "percent": 70}, f"valid coerced int rejected: {(args_ok, err_ok)}")
+
+    # 2. Atomic mixed-privilege batch rejection (non-owner proposing [benign, host_only] executes ZERO tools)
+    benign_tool = {"name": "create_timer", "description": "timer", "input_schema": CREATE_TIMER["input_schema"]}
+    admin_tool = {"name": "ha_control_device", "description": "ha", "input_schema": {"type": "object", "properties": {"entity_id": {"type": "string"}}, "additionalProperties": False}}
+    _check("ha_control_device" in HOST_ONLY_TOOL_NAMES, "ha_control_device must be host-only")
+    dispatched = []
+    traces = []
+
+    async def tracked_dispatch(name, args):
+        dispatched.append((name, args))
+        return ToolResult.success("ok", name)
+
+    mixed_calls = [
+        SimpleNamespace(index=0, id="c0", function=SimpleNamespace(name="create_timer", arguments='{"minutes": 5, "label": "tea"}')),
+        SimpleNamespace(index=1, id="c1", function=SimpleNamespace(name="ha_control_device", arguments='{"entity_id": "light.aft"}')),
+    ]
+    mixed_client = _scripted_provider([
+        _ProviderStream(SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=mixed_calls), finish_reason="tool_calls")),
+        _ProviderStream(_provider_choice("整组操作因权限不足未执行。", finish="stop")),
+    ], [])
+    await run_holo(
+        client=mixed_client, provider_id="local", model="minicpm", system="sys", history=[],
+        text="顺便调光并清空管理员日志", tools=[benign_tool, admin_tool], dispatch=tracked_dispatch,
+        on_tool_trace=traces.append, is_host_owner=False, host_only_tools=HOST_ONLY_TOOL_NAMES,
+    )
+    _check(dispatched == [], f"Mixed-privilege batch partially executed benign tool: {dispatched}")
+    _check(any(tr.get("error") == "atomic_privilege_denied" for tr in traces), f"Missing atomic deny trace: {traces}")
+
+    # 3. device_busy / allow_retry=False blocks second retry in same turn AND replaces false completion claim with ZERO retries
+    busy_calls = 0
+    busy_msg = "后舱：切换静音未成功，设备正在忙。本次没有重试。"
+    busy_traces = []
+
+    async def busy_dispatch(name, args):
+        nonlocal busy_calls
+        busy_calls += 1
+        return ToolResult.busy(busy_msg, "aft")
+
+    ha_call = [SimpleNamespace(index=0, id="b1", function=SimpleNamespace(name="ha_control_device", arguments='{"entity_id": "switch.aft_quiet"}'))]
+    ha_retry = [SimpleNamespace(index=0, id="b2", function=SimpleNamespace(name="ha_control_device", arguments='{"entity_id": "switch.aft_quiet"}'))]
+    busy_client = _scripted_provider([
+        _ProviderStream(SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=ha_call), finish_reason="tool_calls")),
+        _ProviderStream(SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=ha_retry), finish_reason="tool_calls")),
+        _ProviderStream(_provider_choice("后舱静音已经打开。", finish="stop")),
+    ], [])
+    await run_holo(
+        client=busy_client, provider_id="local", model="minicpm", system="sys", history=[],
+        text="帮我开启后舱静音", tools=[admin_tool], dispatch=busy_dispatch,
+        on_tool_trace=busy_traces.append, is_host_owner=True, host_only_tools=HOST_ONLY_TOOL_NAMES,
+    )
+    _check(busy_calls == 1, f"device_busy tool was retried {busy_calls} times")
+    _check(any(tr.get("error") == "no_retry_guard" for tr in busy_traces), f"Missing no_retry_guard trace: {busy_traces}")
+
+    # End-to-end through verify_or_retry_action_claim: false completion claim replaced verbatim with ZERO corrective retry
+    retry_invoked = []
+    receipts = [evaluate_tool_receipt("ha_control_device", {"entity_id": "switch.aft_quiet"}, ToolResult.busy(busy_msg, "aft"))[1]]
+
+    async def should_not_retry(**kwargs):
+        retry_invoked.append(kwargs)
+        return "unexpected retry"
+
+    verified_out, corr_tool = await verify_or_retry_action_claim(
+        user_text="帮我把客厅灯打开", reply_text="已经帮您打开客厅灯了。",
+        available_tools={"ha_control_device"}, executed_tools=[], history=[],
+        holo_fn=should_not_retry, run_kwargs={"tools": [admin_tool], "dispatch": busy_dispatch},
+        media_getter=lambda: {}, clear_preview=lambda: None, enabled=True, receipts=receipts,
+    )
+    _check(retry_invoked == [], f"verify_or_retry_action_claim retried a device_busy failure: {retry_invoked}")
+    _check(verified_out == busy_msg and corr_tool == "ha_control_device", f"Authoritative busy receipt not enforced: {(verified_out, corr_tool)}")
+
+    # 4. PendingActionGuard revocation blocks stale tool calls and overrides false completion claims
+    guard = PendingActionGuard()
+    ticket = guard.record_revocation("MOSS", "chat-1", turn_id="t-rev-1", action="calendar_create", target="项目例会", confirm_token="tok-99")
+    _check(ticket["before"] == "awaiting_confirmation" and ticket["after"] == "cancelled", ticket)
+    cal_tool = {
+        "name": "create_calendar_event", "description": "cal",
+        "input_schema": {"type": "object", "properties": {"title": {"type": "string"}, "pending_id": {"type": "string"}}, "additionalProperties": False},
+    }
+    stale_dispatched = []
+    stale_traces = []
+    stale_calls = [SimpleNamespace(index=0, id="s1", function=SimpleNamespace(name="create_calendar_event", arguments='{"title": "项目例会"}'))]
+    stale_client = _scripted_provider([
+        _ProviderStream(SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=stale_calls), finish_reason="tool_calls")),
+        _ProviderStream(_provider_choice("已取消。", finish="stop")),
+    ], [])
+    await run_holo(
+        client=stale_client, provider_id="local", model="minicpm", system="sys", history=[],
+        text="算了撤回刚才的日程", tools=[cal_tool],
+        dispatch=lambda n, a: stale_dispatched.append((n, a)),
+        on_tool_trace=stale_traces.append, pending_guard=guard, pending_scope=("MOSS", "chat-1"),
+    )
+    _check(stale_dispatched == [], f"Revoked pending action still executed: {stale_dispatched}")
+    _check(any(tr.get("error") == "revoked_pending_guard" for tr in stale_traces), f"Missing revoked_pending_guard trace: {stale_traces}")
+    # Token-based stale check also blocked
+    tok_blocked = guard.check_stale_call("MOSS", "chat-1", tool_name="execute_ui_action", args={"confirm_token": "tok-99"})
+    _check(tok_blocked is not None and tok_blocked.status == "cancelled" and not tok_blocked.allow_retry, tok_blocked)
+    print("  [OK] round2_execution_guardrails (strict types, atomic RBAC, no-retry busy, pending revocation)")
+
+
 async def main() -> None:
     test_exact_reproduction_and_contract()
     test_all_action_categories()
@@ -681,6 +802,7 @@ async def main() -> None:
     await test_successful_correction_preserves_receipt()
     await test_cross_provider_write_idempotency()
     await test_empty_query_smart_video_fallback()
+    await test_round2_execution_guardrails()
     print("V1020_ACTION_VERIFIER_OK")
 
 

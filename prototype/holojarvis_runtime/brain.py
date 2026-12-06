@@ -6,6 +6,11 @@ import re
 from time import perf_counter
 from uuid import uuid4
 
+from execution_guard import (
+    check_batch_privilege_atomicity,
+    is_non_retryable_result,
+    validate_strict_tool_args,
+)
 from tool_result import ToolResult, tool_result_ok
 
 
@@ -118,11 +123,11 @@ def _repair_tool_args(raw: str, schema: dict | None = None) -> tuple[dict | None
         last_err = None
         for cand in candidates:
             try:
-                obj = json.loads(cand)
+                obj = json.loads(cand, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(f"非标准 JSON 常量: {c}")))
                 if isinstance(obj, dict):
                     parsed = obj
                     break
-            except json.JSONDecodeError as exc:
+            except (json.JSONDecodeError, ValueError) as exc:
                 last_err = exc
         if parsed is None:
             py_cand = re.sub(r"\btrue\b", "True", cleaned)
@@ -137,29 +142,7 @@ def _repair_tool_args(raw: str, schema: dict | None = None) -> tuple[dict | None
         if parsed is None:
             return None, str(last_err or "需要合法 JSON 对象")
 
-    if not isinstance(schema, dict):
-        return parsed, None
-    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-    for key, prop in props.items():
-        if key not in parsed or not isinstance(prop, dict):
-            continue
-        val = parsed[key]
-        ptype = prop.get("type")
-        if ptype == "integer" and isinstance(val, str) and re.fullmatch(r"-?\d+", val.strip()):
-            parsed[key] = int(val.strip())
-        elif ptype == "number" and isinstance(val, str) and re.fullmatch(r"-?\d+(?:\.\d+)?", val.strip()):
-            parsed[key] = float(val.strip())
-        elif ptype == "boolean" and isinstance(val, str) and val.strip().lower() in {"true", "false"}:
-            parsed[key] = val.strip().lower() == "true"
-
-    missing = [k for k in (schema.get("required") or ()) if parsed.get(k) in (None, "")]
-    if missing:
-        return None, f"缺少必需参数：{', '.join(missing)}"
-    for key, val in list(parsed.items()):
-        prop = props.get(key)
-        if isinstance(prop, dict) and isinstance(prop.get("enum"), list) and val not in prop["enum"]:
-            return None, f"参数 {key}={val!r} 无效，可选值：{prop['enum']}"
-    return parsed, None
+    return validate_strict_tool_args(parsed, schema)
 
 
 def _to_openai_tool(t, *, compact: bool = False):
@@ -192,7 +175,9 @@ class Brain:
                  parallel_tools=(), idempotent_tools=None, on_tool_trace=None,
                  cancellation_token=None, tool_budget_chars: int = 7200,
                  compact_tools: bool = False, committed_receipts: list[dict] | None = None,
-                 executed_signatures: dict[str, str] | None = None, write_arg_normalizers=None):
+                 executed_signatures: dict[str, str] | None = None, write_arg_normalizers=None,
+                 is_host_owner: bool = True, host_only_tools=(), allowed_tools=None,
+                 pending_guard=None, pending_scope=None):
         self._system = system
         self._messages = list(history)
         self._compact_tools = bool(compact_tools)
@@ -209,10 +194,16 @@ class Brain:
         self._duplicate_hits = 0
         self._signature_counts = {}
         self._signature_failures = {}
+        self._non_retryable: dict[tuple[str, str], ToolResult] = {}
         self._committed_receipts = committed_receipts if committed_receipts is not None else []
         self._executed_signatures = executed_signatures if executed_signatures is not None else {}
         self._write_arg_normalizers = write_arg_normalizers or {}
         self._shared_ledger = committed_receipts is not None or executed_signatures is not None
+        self._is_host_owner = bool(is_host_owner)
+        self._host_only_tools = frozenset(host_only_tools or ())
+        self._allowed_tools = None if allowed_tools is None else frozenset(allowed_tools)
+        self._pending_guard = pending_guard
+        self._pending_scope = pending_scope
 
     def _set_tools(self, tools):
         self._tools[:] = [_to_openai_tool(t, compact=self._compact_tools) for t in tools]
@@ -310,11 +301,33 @@ class Brain:
             return ToolResult.failed(f"工具「{name}」执行失败：{exc}", name)
 
     async def _run_tools(self, tool_calls):
+        batch_names = [tc["function"]["name"] for tc in tool_calls]
+        if len(batch_names) > 1 and (self._host_only_tools or self._allowed_tools is not None):
+            ok_batch, offending, deny_msg = check_batch_privilege_atomicity(
+                batch_names, is_host_owner=self._is_host_owner,
+                host_only_tools=self._host_only_tools, allowed_tools=self._allowed_tools,
+            )
+            if not ok_batch:
+                denied = ToolResult.denied(deny_msg, offending)
+                for tc in tool_calls:
+                    name = tc["function"]["name"]
+                    self._emit_trace({
+                        "id": tc["id"], "name": name, "status": "error", "ms": 0,
+                        "parallel": False, "args": "", "error": "atomic_privilege_denied",
+                    })
+                    self._messages.append({"role": "tool", "tool_call_id": tc["id"], "content": denied})
+                return
+
         prepared = []
         call_signatures = {}
         for tc in tool_calls:
             fn = tc["function"]
             name = fn["name"]
+            if (not self._is_host_owner and name in self._host_only_tools) or (
+                self._allowed_tools is not None and name not in self._allowed_tools
+            ):
+                prepared.append((tc["id"], None, ToolResult.denied(f"工具「{name}」需要管理员权限或超出当前会话授权，操作未执行。", name)))
+                continue
             if name not in self._tool_names:
                 prepared.append((tc["id"], None, undisclosed_tool_result(name, can_discover="discover_tools" in self._tool_names)))
                 continue
@@ -322,9 +335,29 @@ class Brain:
             if repair_err or args is None:
                 prepared.append((tc["id"], None, ToolResult.invalid(f"工具参数错误（{repair_err}），请修正参数后重试。", name)))
                 continue
+            if self._pending_guard is not None and self._pending_scope is not None:
+                stale = self._pending_guard.check_stale_call(
+                    self._pending_scope[0], self._pending_scope[1], tool_name=name, args=args,
+                )
+                if stale is not None:
+                    self._emit_trace({
+                        "id": tc["id"], "name": name, "status": "error", "ms": 0,
+                        "parallel": False, "args": self._sanitize_args_preview(args), "error": "revoked_pending_guard",
+                    })
+                    prepared.append((tc["id"], None, stale))
+                    continue
             normalize = self._write_arg_normalizers.get(name)
             identity_args = (normalize(args) or args) if normalize else args
             signature = (name, json.dumps(_signature_args(identity_args), sort_keys=True, ensure_ascii=False))
+            if signature in self._non_retryable:
+                self._duplicate_hits += 1
+                prior_err = self._non_retryable[signature]
+                self._emit_trace({
+                    "id": tc["id"], "name": name, "status": "error", "ms": 0,
+                    "parallel": False, "args": self._sanitize_args_preview(args), "error": "no_retry_guard",
+                })
+                prepared.append((tc["id"], None, prior_err))
+                continue
             write_key = f"{name}:{signature[1]}" if name not in self._idempotent_tools else None
             if write_key is not None and write_key in self._executed_signatures:
                 self._duplicate_hits += 1
@@ -393,6 +426,8 @@ class Brain:
             is_err = self._tool_result_failed(name, outputs[i])
             signature = call_signatures[i]
             self._signature_failures[signature] = self._signature_failures.get(signature, 0) + 1 if is_err else 0
+            if is_non_retryable_result(outputs[i]):
+                self._non_retryable[signature] = outputs[i]
             if name in self._idempotent_tools and not is_err:
                 self._ro_cache[signature] = outputs[i]
 

@@ -326,7 +326,11 @@ class _MossRoutingMixin:
                 return turn_id
         latest = self._get(turn_id)
         if latest and latest["status"] in ACTIVE:
-            self._update(latest, status="saved" if latest["receipt"] else "cancelled", error=None)
+            was_pending = latest["status"] == "pending"
+            next_status = "saved" if latest["receipt"] else "cancelled"
+            self._update(latest, status=next_status, error=None)
+            if was_pending and next_status == "cancelled" and hasattr(self, "_pending_guard"):
+                self._pending_guard.record_cancelled_turn(owner, chat_id, turn_id, latest)
         return turn_id
 
     async def cancel_delegated(self, turn_id, *, chat_id, owner_code=None):

@@ -24,7 +24,8 @@ from brain.prompts import (
     wants_one_action,
 )
 from brain.registry import (
-    ALL_TOOL_SPECS, CAPABILITIES, CLOCK, IDEMPOTENT_READONLY_TOOLS, JEV, PARALLEL_SAFE_TOOLS, SONG, WEATHER,
+    ALL_TOOL_SPECS, CAPABILITIES, CLOCK, HOST_ONLY_TOOL_NAMES, IDEMPOTENT_READONLY_TOOLS, JEV,
+    PARALLEL_SAFE_TOOLS, SONG, WEATHER,
     ab as _ab, scheduled_tool_action_allowed,
 )
 from brain.router import (
@@ -674,6 +675,12 @@ async def answer(
         run_kwargs["on_usage"] = on_usage
         run_kwargs["committed_receipts"] = []
         run_kwargs["executed_signatures"] = {}
+        run_kwargs["is_host_owner"] = is_host_owner
+        run_kwargs["host_only_tools"] = HOST_ONLY_TOOL_NAMES
+        run_kwargs["allowed_tools"] = allowed_tools
+        if hasattr(moss, "_pending_guard"):
+            run_kwargs["pending_guard"] = moss._pending_guard
+            run_kwargs["pending_scope"] = (turn_owner, turn["chat_id"])
         if hasattr(moss, "cascade_candidates"):
             run_kwargs["cascade_clients"] = moss.cascade_candidates()
     answer_text = await _invoke_model(**run_kwargs)

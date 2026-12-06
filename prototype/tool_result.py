@@ -5,6 +5,13 @@ import json
 from collections.abc import Mapping
 
 
+NON_RETRYABLE_TOOL_STATUSES = frozenset({"device_busy", "cancelled", "awaiting_confirmation"})
+VALID_TOOL_STATUSES = frozenset({
+    "executed", "soft_error", "denied", "invalid_args", "failed", "noop",
+    "device_busy", "cancelled", "awaiting_confirmation",
+})
+
+
 class ToolResult(str):
     """Display text with the execution outcome and the affected target."""
 
@@ -15,13 +22,17 @@ class ToolResult(str):
     target: str
 
     def __new__(cls, text: str, status: str = "executed", target: str = "") -> ToolResult:
-        if status not in {"executed", "soft_error", "denied", "invalid_args", "failed", "noop"}:
+        if status not in VALID_TOOL_STATUSES:
             raise ValueError(f"Unknown tool status: {status}")
         result = super().__new__(cls, text)
         result.ok = status == "executed"
         result.status = status
         result.target = target
         return result
+
+    @property
+    def allow_retry(self) -> bool:
+        return self.status not in NON_RETRYABLE_TOOL_STATUSES
 
     @classmethod
     def success(cls, text: str, target: str = "") -> ToolResult:
@@ -46,6 +57,18 @@ class ToolResult(str):
     @classmethod
     def noop(cls, text: str, target: str = "") -> ToolResult:
         return cls(text, "noop", target)
+
+    @classmethod
+    def busy(cls, text: str, target: str = "") -> ToolResult:
+        return cls(text, "device_busy", target)
+
+    @classmethod
+    def cancelled(cls, text: str, target: str = "") -> ToolResult:
+        return cls(text, "cancelled", target)
+
+    @classmethod
+    def awaiting_confirmation(cls, text: str, target: str = "") -> ToolResult:
+        return cls(text, "awaiting_confirmation", target)
 
 
 def tool_result_ok(value: object) -> bool | None:
