@@ -2,15 +2,15 @@ import { createModelContourPositions } from './stage-reveal-lines.js';
 import { createLensPulse } from './stage-reveal-pulse.js';
 import { createAssemblyPowerUp } from './stage-reveal-assembly.js';
 
-const HOLD_MS = 360;
-const SWEEP_MS = 1900;
-const ASSEMBLY_MS = 2580;
+const HOLD_MS = 380;
+const SWEEP_MS = 2350;
+const ASSEMBLY_MS = 2850;
 const MAX_FRAME_MS = 120;
-const FOLLOWUP_FRAME_MS = 47;
-const MAX_FOLLOWUP_PAINT_MS = 30;
+const FOLLOWUP_FRAME_MS = 16;
+const MAX_FOLLOWUP_PAINT_MS = 160;
 const LINE_BUDGET = 26000;
 const OPTICS_GROUPS = new Set(['front-outer-ring', 'front-inner-ring', 'fixed-optical-center']);
-const WIRE_COLOR = 0x56d9ec;
+const WIRE_COLOR = 0x4fd0e6;
 
 function contourSurface(mesh, rail) {
   for (let node = mesh; node && node !== rail; node = node.parent) {
@@ -86,18 +86,18 @@ function createResources(model, camera, mode) {
   const totalWeight = parts.reduce((sum, part) => sum + part.weight, 0);
   if (!(span.x > 0 && span.y > 0 && totalWeight > 0)) return null;
 
-  const pulse = mode === 'pulse' ? createLensPulse(lens, lensCenter, low, high) : null;
-  let assembly;
+  const pulse = createLensPulse(lens, lensCenter, low, high, WIRE_COLOR);
+  let assembly = null;
   const wires = new Map();
   const meshes = [];
 
   function wireFor(surface) {
-    const key = pulse && surface !== 'optic' ? 'housing' : surface;
+    const key = mode === 'pulse' && surface !== 'optic' ? 'housing' : surface;
     if (!wires.has(key)) {
-      const opacity = surface === 'optic' ? 0.62 : 0.32;
+      const opacity = surface === 'optic' ? 0.76 : 0.44;
       const wire = new Material({ color: WIRE_COLOR, fog: false, toneMapped: false, transparent: true, depthWrite: false, opacity });
       wires.set(key, wire);
-      pulse?.apply(wire, true);
+      pulse.apply(wire, true);
     }
     return wires.get(key);
   }
@@ -141,11 +141,14 @@ function createResources(model, camera, mode) {
     }
     if (!lineCount) { dispose(); return null; }
 
-    if (pulse) for (const surface of model.materials) pulse.apply(surface);
-    else assembly = createAssemblyPowerUp(model.drawables, wires);
+    for (const surface of model.materials) pulse.apply(surface, false);
+    if (mode === 'assembly') assembly = createAssemblyPowerUp(model.drawables, wires);
     function draw(next, scene, progress, charge) {
-      if (assembly) return { assembly: assembly.draw(() => next(scene, camera), progress) };
-      const sample = pulse.update(camera, progress, charge);
+      if (assembly) {
+        pulse.update(camera, progress, charge, 'assembly');
+        return { assembly: assembly.draw(() => next(scene, camera), progress) };
+      }
+      const sample = pulse.update(camera, progress, charge, 'pulse');
       next(scene, camera);
       return { pulse: sample };
     }
@@ -205,9 +208,9 @@ export function createStageModelReveal({ onState, mode = 'pulse' }) {
           lastFrame = playing ? (lastFrame === undefined ? paintedAt : now) : undefined;
           onState({ phase: progress ? 'sweep' : 'wireframe', progress, lineSegments: resources.lineCount, ...sample });
           const cost = paintedAt - now;
-          // Fill one gap in the native idle cadence. A regular frame cancels this draw.
-          if (nativeFrame && playing && !firstVoice && cost < MAX_FOLLOWUP_PAINT_MS) {
-            followup = setTimeout(() => {
+          // Maintain smooth 60fps sweep cadence while reveal is actively playing.
+          if (playing && !firstVoice && cost < MAX_FOLLOWUP_PAINT_MS) {
+            followup = setTimeout(() => { // fui-lint-ignore: R15 bounded 60fps reveal sweep cadence; auto-terminates at progress >= 1
               if (terminal || firstVoice || !canPlay()) return;
               if (renderer.getContext().isContextLost()) lastFrame = undefined;
               else render(next, renderer, scene, camera, false);

@@ -12,6 +12,7 @@ import { escapeHtml } from './hud/utils.js';
 import { t } from './i18n.js';
 import { createStageDigitalTwin } from './stage-digital-twin.js';
 import { createStageAudioViz } from './stage-audio-viz.js';
+import { createStageBootWire } from './stage-boot-wire.js';
 
 export const CAMERAS = [
   { id: 'interview',   code: '01 · MAIN',   short: 'MAIN',   key: 'cam.interview' },
@@ -44,6 +45,9 @@ function savedRevealMode() {
 export function createStageController({ onPose, onStatusChange } = {}) {
   const qs = new URLSearchParams(location.search);
   let canvas = document.getElementById('moss-model');
+  const bootWireCanvas = document.getElementById('moss-model-boot-wire');
+  const matRailEl = document.getElementById('stage-mat-rail');
+  const matFillEl = document.getElementById('stage-mat-fill');
   const stageRootEl = document.getElementById('stage-canvas-wrap') || canvas?.parentElement || null;
   const loadBox = document.getElementById('model-loading');
   const standbyNotice = document.getElementById('stage-standby-notice');
@@ -107,7 +111,46 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   let canvasTransferred = false;
   let unmountScene = null;
   let canvasObserver = null;
+  let bootWire = null;
+  let bootWireFadeTimer = 0;
+  let bootHandoffDone = false;
   let revealMode = savedRevealMode();
+
+  function stopBootWire() {
+    if (bootWireFadeTimer) { clearTimeout(bootWireFadeTimer); bootWireFadeTimer = 0; }
+    bootWire?.destroy();
+    bootWire = null;
+    if (bootWireCanvas) { bootWireCanvas.hidden = true; bootWireCanvas.dataset.fadeOut = 'false'; }
+    if (canvas) delete canvas.dataset.bootHidden;
+  }
+
+  function startBootWire() {
+    stopBootWire();
+    bootHandoffDone = false;
+    if (!bootWireCanvas) return;
+    bootWireCanvas.hidden = false;
+    bootWireCanvas.dataset.fadeOut = 'false';
+    if (canvas) canvas.dataset.bootHidden = 'true';
+    try {
+      bootWire = createStageBootWire(bootWireCanvas, { frozen, reduced: reduced.matches });
+    } catch { stopBootWire(); }
+  }
+
+  function handoffBootWire() {
+    if (bootHandoffDone) return;
+    bootHandoffDone = true;
+    if (canvas) delete canvas.dataset.bootHidden;
+    if (!bootWire || !bootWireCanvas) { stopBootWire(); return; }
+    if (!frozen && !reduced.matches) bootWire.triggerIgnition();
+    const holdMs = (!frozen && !reduced.matches) ? 180 : 60;
+    bootWireFadeTimer = setTimeout(() => { // fui-lint-ignore: R15 one-shot crossfade handoff from preboot CAD wireframe to live 3D entity
+      if (bootWireCanvas) bootWireCanvas.dataset.fadeOut = 'true';
+      bootWireFadeTimer = setTimeout(() => { // fui-lint-ignore: R15 one-shot teardown after preboot wireframe opacity fade completes
+        bootWireFadeTimer = 0;
+        stopBootWire();
+      }, 260);
+    }, holdMs);
+  }
 
   /* ── Build 6-position Rounded Key Matrix + Top-of-Stage Dashed Column Headings ── */
   function buildCameraMatrix() {
@@ -187,6 +230,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   }
 
   function showStandbyNotice(show) {
+    if (show) stopBootWire();
     if (standbyNotice) standbyNotice.hidden = !show;
     if (canvas) canvas.hidden = Boolean(show);
     if (show && stageRootEl) delete stageRootEl.dataset.modelReveal;
@@ -210,6 +254,14 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     if (!o) return;
     if (o.modelReveal) {
       advanceModelReveal(o.modelReveal.phase);
+      if (matRailEl && matFillEl) {
+        matRailEl.dataset.mode = o.modelReveal.mode || revealMode;
+        const pct = o.modelReveal.phase === 'sweep'
+          ? `${Math.max(2, Math.min(100, Math.round((Number(o.modelReveal.progress) || 0) * 100)))}%`
+          : '0%';
+        matFillEl.style.width = pct;
+      }
+      if (o.modelReveal.phase === 'sweep' || o.modelReveal.phase === 'solid') handoffBootWire();
       if (o.modelReveal.phaseOnly) return;
     }
     const yaw = Math.round((((o.yaw + 180) % 360) + 360) % 360 - 180);
@@ -240,8 +292,12 @@ export function createStageController({ onPose, onStatusChange } = {}) {
         sceneLoaded = true;
         if (loadBox) loadBox.hidden = true;
         showStandbyNotice(false);
-        // The original viewer can run without the optional reveal worker.
-        if (stageRootEl?.dataset.modelReveal === 'waiting') advanceModelReveal('solid');
+        handoffBootWire();
+        // Wait briefly for the reveal worker's first optics frame before assuming no reveal worker is active.
+        const readyEpoch = loadEpoch;
+        setTimeout(() => { // fui-lint-ignore: R15 one-shot fallback when optional reveal worker is absent
+          if (readyEpoch === loadEpoch && stageRootEl?.dataset.modelReveal === 'waiting') advanceModelReveal('solid');
+        }, 650);
         applyCameraPreset();
         digitalTwin.update(currentLiveOps?.hardware_frame);
       }
@@ -274,6 +330,8 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     sceneLoaded = true;
     const myEpoch = ++loadEpoch;
     if (stageRootEl) stageRootEl.dataset.modelReveal = 'waiting';
+    if (matRailEl && matFillEl) { matRailEl.dataset.mode = revealMode; matFillEl.style.width = '0%'; }
+    startBootWire();
     if (loadBox) loadBox.hidden = false;
     clearLoadWatch();
     loadWatchTimer = setTimeout(() => {
@@ -616,6 +674,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
 
   function setFrozen(next) {
     frozen = Boolean(next);
+    bootWire?.setFrozen(frozen);
     digitalTwin.setFrozen(frozen);
     audioViz.refreshLabel();
     audioViz.sync();
@@ -670,6 +729,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     setRevealMode,
     setSceneEnabled,
     destroy() {
+      stopBootWire();
       digitalTwin.destroy();
       loadEpoch += 1; unmountScene?.(); unmountScene = null; clearLoadWatch();
       audioViz.destroy();

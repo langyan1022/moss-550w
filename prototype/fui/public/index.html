@@ -419,6 +419,10 @@
 
             <!-- Real 550W 3D WebGL Canvas (Always Primary, position:absolute so it never inflates stage height!) -->
             <canvas class="moss-stage__canvas" id="moss-model" aria-label="可旋转的 550W 三维模型" data-i18n-label="label.moss_canvas"></canvas>
+            <!-- Instant 128KB Real-550W Orthogonal CAD Preboot Wireframe (1:1 pixel-locked handoff to live 3D entity) -->
+            <canvas class="moss-stage__boot-wire" id="moss-model-boot-wire" aria-hidden="true" hidden></canvas>
+            <!-- Razor-thin 2px Materialization Scan Hairline (visible only during wireframe -> solid sweep) -->
+            <div class="moss-stage__mat-rail" id="stage-mat-rail" data-mode="pulse" aria-hidden="true"><div class="moss-stage__mat-fill" id="stage-mat-fill"></div></div>
 
             <!-- Live Orange Callout Figure Beside 550W Subject (AZ / EL from Real Camera Gimbal) -->
             <div class="fui-figure moss-stage-figure" id="stage-figure" aria-hidden="true">

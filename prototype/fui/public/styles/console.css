@@ -974,25 +974,69 @@ body[data-frozen="true"] .moss-strip__live .fui-live__dot {
   height: 100%;
   cursor: grab;
   touch-action: none;
-  transition: transform var(--fui-dur-base) var(--fui-ease);
+  opacity: 1;
+  transition: transform var(--fui-dur-base) var(--fui-ease), opacity var(--fui-dur-base) var(--fui-ease);
+}
+.moss-stage__canvas[data-boot-hidden="true"] {
+  opacity: 0;
+  pointer-events: none;
 }
 .moss-stage__canvas[hidden] { display: none; }
 .moss-stage__canvas:active { cursor: grabbing; }
 
+.moss-stage__boot-wire {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 1;
+  transition: transform var(--fui-dur-base) var(--fui-ease), opacity var(--fui-dur-slow) var(--fui-ease);
+}
+.moss-stage__boot-wire[data-fade-out="true"] { opacity: 0; }
+.moss-stage__boot-wire[hidden] { display: none; }
+
+.moss-stage__mat-rail {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 5;
+  pointer-events: none;
+  background: var(--fui-line-1);
+  opacity: 0;
+  transition: opacity var(--fui-dur-fast) var(--fui-ease);
+}
+.moss-stage__canvas-wrap[data-model-reveal="sweep"] .moss-stage__mat-rail { opacity: 1; }
+.moss-stage__mat-fill {
+  height: 100%;
+  width: 0;
+  background: var(--fui-data);
+  transition: width 40ms linear;
+}
+.moss-stage__mat-rail[data-mode="assembly"] .moss-stage__mat-fill { background: var(--fui-intel); }
+
 /* MOSS-Avoiding Smart Stage Shift: smoothly moves 550W aside when a viewer popup docks or Infinity ∞ thinking activates! */
 @media (min-width: 1101px) {
-  .moss-stage__canvas-wrap[data-hud-dock="left"] .moss-stage__canvas {
+  .moss-stage__canvas-wrap[data-hud-dock="left"] .moss-stage__canvas,
+  .moss-stage__canvas-wrap[data-hud-dock="left"] .moss-stage__boot-wire {
     transform: translateX(148px);
   }
-  .moss-stage__canvas-wrap[data-hud-dock="right"] .moss-stage__canvas {
+  .moss-stage__canvas-wrap[data-hud-dock="right"] .moss-stage__canvas,
+  .moss-stage__canvas-wrap[data-hud-dock="right"] .moss-stage__boot-wire {
     transform: translateX(-148px);
   }
-  .moss-stage__canvas-wrap[data-think-active="true"]:not([data-hud-dock="right"]):not([data-hud-dock="expand"]) .moss-stage__canvas {
+  .moss-stage__canvas-wrap[data-think-active="true"]:not([data-hud-dock="right"]):not([data-hud-dock="expand"]) .moss-stage__canvas,
+  .moss-stage__canvas-wrap[data-think-active="true"]:not([data-hud-dock="right"]):not([data-hud-dock="expand"]) .moss-stage__boot-wire {
     transform: translateX(182px);
   }
 }
 @media (min-width: 1101px) and (prefers-reduced-motion: no-preference) {
-  .moss-stage__canvas-wrap[data-think-active="true"]:not([data-hud-dock]):is([data-model-reveal="waiting"], [data-model-reveal="wireframe"], [data-model-reveal="sweep"]) .moss-stage__canvas {
+  .moss-stage__canvas-wrap[data-think-active="true"]:not([data-hud-dock]):is([data-model-reveal="waiting"], [data-model-reveal="wireframe"], [data-model-reveal="sweep"]) .moss-stage__canvas,
+  .moss-stage__canvas-wrap[data-think-active="true"]:not([data-hud-dock]):is([data-model-reveal="waiting"], [data-model-reveal="wireframe"], [data-model-reveal="sweep"]) .moss-stage__boot-wire {
     transform: none;
   }
   .moss-stage__canvas-wrap[data-think-active="true"][data-model-reveal="solid"]:not([data-hud-dock]) .moss-stage__canvas {

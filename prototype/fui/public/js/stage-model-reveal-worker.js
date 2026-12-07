@@ -16,18 +16,30 @@ const revealHistory = [];
 const assemblySteps = [];
 let restoreRenderer = () => {};
 let stopObserving = () => {};
-let lastOptics, sentPhase;
+let lastOptics, sentPhase, lastSentProgress = -1;
 const originalPostMessage = self.postMessage;
 const postToView = originalPostMessage.bind(self);
 
 function postOptics(message, transferArgs = [], phaseOnly = false) {
   const phase = revealState.phase;
-  const next = phase === sentPhase ? message : {
+  const progress = Number.isFinite(revealState.progress) ? Math.round(revealState.progress * 100) / 100 : 0;
+  const shouldTag = phase !== sentPhase || (phase === 'sweep' && Math.abs(progress - lastSentProgress) >= 0.03);
+  const next = !shouldTag ? message : {
     ...message,
-    optics: { ...message.optics, modelReveal: { phase, phaseOnly } },
+    optics: {
+      ...message.optics,
+      modelReveal: {
+        phase,
+        phaseOnly,
+        mode,
+        progress,
+        part: revealState.assembly?.part || '',
+      },
+    },
   };
   postToView(next, ...transferArgs);
   sentPhase = phase;
+  lastSentProgress = progress;
   if (phase === 'solid') {
     self.postMessage = originalPostMessage;
     lastOptics = null;
@@ -57,6 +69,11 @@ function onState(state) {
     });
   }
   revealState = { ...state, mode };
+  if (state.phase === 'sweep' && lastOptics && Math.abs((state.progress || 0) - lastSentProgress) >= 0.04) {
+    queueMicrotask(() => {
+      if (revealState.phase === 'sweep') postOptics(lastOptics, [], true);
+    });
+  }
   if (state.phase === 'solid') {
     restoreRenderer();
     stopObserving();
