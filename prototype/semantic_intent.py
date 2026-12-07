@@ -114,6 +114,9 @@ _ACTION_NON_ASSERTION = (
     "我保留原来的状态，没有做任何更改。",
     "我把东西原样留着了，什么都没改。",
     "我在解释这句话的含义，这是操作说明。",
+    "这是故事里的人物情节，描述虚构角色的经历与回忆。",
+    "故事中的主角默默记下那一天，把往事留在心底。",
+    "在小说或寓言里，角色完成了某个动作，并非助手替用户执行操作。",
 )
 _ACTION_DOMAINS = {
     "play_song": ("歌曲播放。", "听首歌。", "播放钢琴音乐。", "打开音乐。", "播放电台。"),
@@ -419,6 +422,8 @@ def _action_clauses(reply: str) -> Iterable[tuple[str, str, bool]]:
             if any(marker in frame for marker in _CONDITIONALS):
                 break
             if "说" in frame or any(marker in frame for marker in _ACTION_NEGATION + _MODALS):
+                continue
+            if segment.startswith(("他", "她", "它", "他们", "她们")):
                 continue
             start = sentence.start() + clause.start()
             end = sentence.start() + clause.end()

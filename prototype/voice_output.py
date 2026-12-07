@@ -550,6 +550,9 @@ class MossSpeech(OmniVoiceWorkerMixin):
                     segment, category=category, speed=prosody["speed"], permit_zipvoice=permit_zipvoice,
                     disconnected=lambda: self.closing or disconnected(), **cpu_kw,
                 )
+                if room_amount > 0 and not require_two_step_matcha:
+                    from voice.omni_room import apply_room_wav_bytes
+                    wav_bytes = await asyncio.to_thread(apply_room_wav_bytes, wav_bytes, room_amount / 100.0)
             elif target_backend == "streaming_local":
                 wav_bytes = await self.backends.synthesize_streaming_local(
                     segment, category=category, speed=prosody["speed"], **emo_kw,
@@ -670,10 +673,20 @@ class MossSpeech(OmniVoiceWorkerMixin):
             raise LookupError("stream_unavailable")
         self._last_rendered_backend = "cpu_onnx"
         self._last_stream_speed = resolve_m5_speed(category, user_speed)
+        room = None
+        if room_amount > 0:
+            from voice.omni_room import StreamingRoomConvolver
+            room = StreamingRoomConvolver(24000, amount=room_amount / 100.0)
         async for chunk in self.backends.stream_cpu_onnx(
             cleaned, category=category, user_speed=user_speed, disconnected=lambda: self.closing or disconnected(),
         ):
-            yield chunk
+            out = room.push_pcm16(chunk) if room is not None else chunk
+            if out:
+                yield out
+        if room is not None:
+            tail = room.finish_pcm16()
+            if tail:
+                yield tail
 
     async def render_batch(self, texts, disconnected, category="reply", *, room_amount=100,
                            emotion: str | None = None, speed: float | None = None):
