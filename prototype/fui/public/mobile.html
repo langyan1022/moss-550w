@@ -59,11 +59,17 @@
     }
     .m-controls__btns {
       display: flex;
+      flex-wrap: wrap;
       gap: 6px;
       align-items: center;
-      flex: 0 0 auto;
+      flex: 1 1 auto;
     }
     .m-mode-btn { white-space: nowrap; }
+    .m-mode-btn[aria-expanded="true"] {
+      border-color: var(--fui-act);
+      background: var(--fui-surface-2);
+      color: var(--fui-text-hi);
+    }
     .m-mode-btn[data-state="ok"] { border-color: var(--fui-ok); color: var(--fui-ok); }
     .m-mode-btn[data-state="act"] { border-color: var(--fui-act); color: var(--fui-act); }
     .m-mode-btn[data-state="info"] { border-color: var(--fui-data); color: var(--fui-data); }

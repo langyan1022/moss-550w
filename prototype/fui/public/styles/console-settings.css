@@ -580,3 +580,29 @@ body[data-frozen="true"] .moss-id-photo__img--reveal { clip-path: inset(0 0 0 0)
   font-size: 0.74rem;
   color: var(--fui-text-dim);
 }
+
+/* ── WE1 Laptop & 125%-DPI Viewport Tuning (1101px–1520px: zero clip on strip, stage cols, dock & drawer) ── */
+@media (min-width: 1101px) and (max-width: 1520px) {
+  .moss-strip { gap: 4px; }
+  .moss-strip__sep,
+  .moss-strip .fui-console__title { display: none; }
+  .moss-strip__logo-550w { width: 64px; height: 20px; }
+  .moss-strip__group { gap: 4px; }
+  .moss-strip .fui-key--sm { padding: 2px 6px; }
+  .moss-strip__theme-bar > button { padding: 0 6px; }
+  .moss-comms-drawer[data-mode="drawer"] { width: min(408px, calc(100vw - 16px)); }
+}
+
+@media (min-width: 1101px) and (max-width: 1280px) {
+  .moss-strip__model,
+  .moss-chrono--strip,
+  .moss-strip__live .fui-live__word { display: none; }
+  .moss-strip .fui-key--sm { padding: 2px 5px; font-size: var(--fui-text-micro); }
+  .moss-strip__theme-bar > button { padding: 0 5px; }
+  .moss-comms-drawer[data-mode="drawer"] { width: 352px; }
+  .fui-stage__window > .fui-cols { font-size: var(--fui-text-micro); }
+  .fui-stage__window > .fui-cols > li { padding-inline: 2px; }
+  .moss-viewport-head { gap: 4px; flex-wrap: wrap; }
+  .moss-stage-tab { padding: 2px 6px; font-size: var(--fui-text-micro); }
+  .moss-log-toolbar { gap: 4px; padding: 3px 6px; }
+}
