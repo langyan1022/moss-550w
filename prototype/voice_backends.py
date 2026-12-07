@@ -286,7 +286,7 @@ class SpeechBackendRegistry:
         return await asyncio.to_thread(self._ensure_cpu_engine(cfg).prewarm)
 
     def maybe_unload_idle_m5(self, max_idle_s: float | None = None) -> bool:
-        idle_s = float(os.environ.get("MOSS_M5_IDLE_UNLOAD_S", "300")) if max_idle_s is None else float(max_idle_s)
+        idle_s = float(os.environ.get("MOSS_M5_IDLE_UNLOAD_S", "900")) if max_idle_s is None else float(max_idle_s)
         if not self._cpu_holds_cuda() or not self._cpu_engine.unload_if_idle(idle_s):
             return False
         if self._resident_gpu_backend == "cpu_onnx":

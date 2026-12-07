@@ -385,19 +385,14 @@ class M5WorkerClient:
         proc, self._proc, self._last_used = self._proc, None, 0.0
         if proc is None:
             return
-        try:
-            if proc.stdin:
-                proc.stdin.close()
-        except OSError:
-            pass
-        try:
-            proc.terminate()
-            proc.wait(timeout=2.0)
-        except (OSError, subprocess.SubprocessError):
+        for act in (lambda: proc.stdin and proc.stdin.close(), lambda: (proc.terminate(), proc.wait(timeout=2.0))):
             try:
-                proc.kill()
-            except OSError:
-                pass
+                act()
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
 
     @staticmethod
     def _read_exact(stream, size: int) -> bytes:
@@ -425,7 +420,7 @@ class M5WorkerClient:
                 payload_req["cancel_file"] = str(cancel_path)
             proc.stdin.write((json.dumps(payload_req, ensure_ascii=False) + "\n").encode("utf-8"))
             proc.stdin.flush()
-            aborted = False
+            aborted = completed = False
             try:
                 while True:
                     if cancel_event is not None and cancel_event.is_set() and not aborted:
@@ -435,10 +430,12 @@ class M5WorkerClient:
                     hdr = self._read_exact(proc.stdout, 4)
                     (nbytes,) = struct.unpack("<I", hdr)
                     if nbytes == 0:
+                        completed = True
                         break
                     if nbytes == _ERR_MARKER:
                         (elen,) = struct.unpack("<I", self._read_exact(proc.stdout, 4))
                         err_msg = self._read_exact(proc.stdout, elen).decode("utf-8", errors="replace")
+                        completed = True
                         raise RuntimeError(err_msg or "M5 CUDA worker error")
                     chunk = self._read_exact(proc.stdout, nbytes)
                     if aborted or (cancel_event is not None and cancel_event.is_set()):
@@ -453,6 +450,8 @@ class M5WorkerClient:
                 self.close()
                 raise
             finally:
+                if not completed:
+                    self.close()
                 self._last_used = monotonic() if self._proc is not None else 0.0
                 if cancel_path is not None:
                     cancel_path.unlink(missing_ok=True)
@@ -502,7 +501,7 @@ async def stream_engine_pcm16_async(engine, text: str, *, speed: float = 1.0, em
             for chunk in engine.synthesize_stream_pcm16(text, speed=speed, emotion=emotion, cancel_event=cancel_ev):
                 if cancel_ev.is_set() or (disconnected is not None and disconnected()):
                     cancel_ev.set()
-                    break
+                    continue
                 loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
             loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
         except ConnectionAbortedError:

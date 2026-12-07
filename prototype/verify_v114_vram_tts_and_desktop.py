@@ -692,6 +692,49 @@ def verify_m5_zero_prefix(root: Path) -> None:
             assert seen_devices == ["cuda", "cpu"] and len(chunks) == 1, (seen_devices, len(chunks))
 
         asyncio.run(_check_cuda_to_cpu_fallback())
+
+    # Verify cooperative cancel drains M5WorkerClient without pipe desync AND early GeneratorExit closes worker
+    import struct as _struct
+    from m5_onnx_tts import M5WorkerClient, stream_engine_pcm16_async
+
+    client = M5WorkerClient(m5_dir, ort_gpu_dir=m5_dir)
+    closed_calls = []
+    client.close = lambda: closed_calls.append(1)
+
+    def _make_fake_proc(chunks: list[bytes]):
+        stream = BytesIO(b"".join(_struct.pack("<I", len(c)) + c for c in chunks) + _struct.pack("<I", 0))
+        return type("_P", (), {"stdin": BytesIO(), "stdout": stream, "poll": staticmethod(lambda: None)})()
+
+    client._ensure_started = lambda: _make_fake_proc([b"\x01\x02", b"\x03\x04", b"\x05\x06"])
+    gen = client.synthesize_stream_pcm16("取消测试")
+    assert next(gen) == b"\x01\x02"
+    gen.close()  # Early GeneratorExit MUST close worker to prevent pipe desync
+    assert len(closed_calls) == 1, f"Expected worker close on GeneratorExit, got {closed_calls}"
+
+    # Verify stream_engine_pcm16_async drains generator to completion on mid-stream disconnect (no GeneratorExit)
+    drained = []
+
+    class _DrainCheckEngine:
+        def synthesize_stream_pcm16(self, text, *, speed=1.0, emotion=None, cancel_event=None):
+            for idx in range(4):
+                if cancel_event is not None and cancel_event.is_set():
+                    drained.append(("cancelled_cleanly", idx))
+                    raise ConnectionAbortedError("drained")
+                yield bytes([idx, idx])
+            drained.append(("finished", 4))
+
+    async def _check_async_drain():
+        disc = [False]
+        got = []
+        try:
+            async for ch in stream_engine_pcm16_async(_DrainCheckEngine(), "测试", disconnected=lambda: disc[0]):
+                got.append(ch)
+                disc[0] = True
+        except ConnectionAbortedError:
+            pass
+        assert len(got) == 1 and drained and drained[0][0] == "cancelled_cleanly", (got, drained)
+
+    asyncio.run(_check_async_drain())
     print("  [OK] M5 zero-prefix CPU ONNX discovery, control-token sanitization, streaming split, and probe")
 
 
