@@ -13,6 +13,7 @@ from aiohttp import web
 from cognitive_utils import redact_secrets
 from cpu_onnx_tts_engine import CpuOnnxTtsError
 from emotion_tags import list_emotion_catalog, normalize_emotion_id
+from m5_prosody_dsp import clamp_speech_speed, resolve_m5_speed
 from realtime_duplex_bridge import RealtimeDuplexBridge, public_realtime_status
 from request_security import bind_session_check, is_trusted_loopback
 from voice.pronunciation import entry_key, lexicon_stats, load_entries, save_entries
@@ -478,10 +479,15 @@ def install_voice_routes(
             raw_emotion = body.get("emotion")
             emotion = normalize_emotion_id(raw_emotion) if isinstance(raw_emotion, str) else None
             raw_speed = body.get("speed")
+            try:
+                user_speed = None if raw_speed is None else clamp_speech_speed(raw_speed)
+            except ValueError as exc:
+                raise SpeechInputError(str(exc)) from exc
+            eff_speed = resolve_m5_speed(category, user_speed)
             disconnected = lambda: transport is None or transport.is_closing()
             stream_iter = speech.render_stream(
                 body.get("text"), disconnected, category=category, room_amount=room_amount,
-                emotion=emotion, speed=raw_speed,
+                emotion=emotion, speed=user_speed,
             )
             first_chunk = await stream_iter.__anext__()
             headers = {
@@ -492,7 +498,7 @@ def install_voice_routes(
                 "X-MOSS-Sample-Rate": "24000",
                 "X-MOSS-Channels": "1",
                 "X-MOSS-Stream-Format": "pcm_s16le",
-                "X-MOSS-Speed": f"{getattr(speech, '_last_stream_speed', 1.00):.2f}",
+                "X-MOSS-Speed": f"{eff_speed:.2f}",
             }
             if emotion:
                 headers["X-MOSS-Emotion"] = emotion

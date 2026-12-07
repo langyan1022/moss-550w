@@ -1739,13 +1739,26 @@ export function createWe2Api({
       const n = Number(raw);
       return Number.isFinite(n) ? Math.max(0.75, Math.min(1.35, Math.round(n * 100) / 100)) : undefined;
     };
+    const readStoredRoom = () => {
+      try {
+        const raw = localStorage.getItem('moss.speech.space.percent') ?? localStorage.getItem('moss-fui.voice-spatial');
+        if (raw === null || raw === '') return 100;
+        const n = Number(raw);
+        return Number.isFinite(n) ? Math.max(0, Math.min(150, Math.round(n / 5) * 5)) : 100;
+      } catch {
+        return 100;
+      }
+    };
+    const parseRoom = (raw) => {
+      if (raw === null || raw === undefined || raw === '') return readStoredRoom();
+      const n = Number(raw);
+      return Number.isFinite(n) ? Math.max(0, Math.min(150, Math.round(n))) : readStoredRoom();
+    };
     if (textOrOpts && typeof textOrOpts === 'object') {
       return {
         clean: String(textOrOpts.text ?? textOrOpts.spoken ?? '').trim(),
         category: textOrOpts.category || opts.category || 'reply',
-        room_amount: Number.isFinite(Number(textOrOpts.room_amount ?? opts.room_amount))
-          ? Math.max(0, Math.min(150, Math.round(Number(textOrOpts.room_amount ?? opts.room_amount))))
-          : 100,
+        room_amount: parseRoom(textOrOpts.room_amount ?? opts.room_amount),
         emotion: String(textOrOpts.emotion ?? opts.emotion ?? '').trim(),
         speed: parseSpeed(textOrOpts.speed ?? opts.speed),
         signal: textOrOpts.signal || opts.signal,
@@ -1754,9 +1767,7 @@ export function createWe2Api({
     return {
       clean: String(textOrOpts || '').trim(),
       category: opts.category || 'reply',
-      room_amount: Number.isFinite(Number(opts.room_amount))
-        ? Math.max(0, Math.min(150, Math.round(Number(opts.room_amount))))
-        : 100,
+      room_amount: parseRoom(opts.room_amount),
       emotion: String(opts.emotion || '').trim(),
       speed: parseSpeed(opts.speed),
       signal: opts.signal,

@@ -77,6 +77,13 @@ def _split_long_text(text: str, limit: int = 36) -> list[str]:
     return [u for u, _ in units] or ([clean_m5_text(text)] if clean_m5_text(text) else [])
 
 
+def _estimate_spoken_units(text: str) -> int:
+    """Count spoken Chinese characters plus compact ASCII word units (punctuation excluded)."""
+    han = sum(1 for ch in text if "\u3400" <= ch <= "\u9fff")
+    words = re.findall(r"[A-Za-z0-9]+", text)
+    return han + sum(max(1, (len(w) + 1) // 2) for w in words)
+
+
 def _build_prompt(text: str, lang: str) -> str:
     clean_lang = clean_m5_text(lang)
     if clean_lang.lower() in {"none", "null"}:
@@ -208,7 +215,12 @@ class M5ZeroPrefixRuntime:
             raise ValueError("Empty text after stripping reserved M5 control tokens")
         meta, cmeta = self.meta, self.codec_meta
         ids = np.array(self._tokenizer.encode(_build_prompt(cleaned, self.lang)).ids, dtype=np.int64)
-        frame_budget = min(self.max_frames, int(meta.get("max_sequence", 2048)) - int(ids.shape[0]))
+        spoken_units = _estimate_spoken_units(cleaned)
+        # Ultra-short clauses (<=6 spoken units) use greedy decoding to prevent Gumbel EOS misses;
+        # every clause gets a proportional frame ceiling so runaway loops are structurally impossible.
+        greedy_short = 0 < spoken_units <= 6
+        clause_cap = max(18, spoken_units * 6 + 14) if spoken_units > 0 else self.max_frames
+        frame_budget = min(self.max_frames, int(meta.get("max_sequence", 2048)) - int(ids.shape[0]), clause_cap)
         if frame_budget <= int(meta.get("min_frames", 6)):
             raise ValueError("Input text exceeds M5 maximum sequence length")
 
@@ -220,6 +232,7 @@ class M5ZeroPrefixRuntime:
         c_states = [np.zeros(spec["shape"], dtype=np.float32) for spec in cmeta["states"]]
         rng = np.random.default_rng(self.seed if seed is None else int(seed))
         tiny, min_frames, audio_vocab = np.finfo(np.float32).tiny, int(meta.get("min_frames", 6)), int(meta["audio_vocab"])
+        greedy_noise = np.ones((16, 1, audio_vocab), dtype=np.float32) if greedy_short else None
         buf: list[np.ndarray] = []
         decoded, emitted_any = 0, False
 
@@ -238,7 +251,9 @@ class M5ZeroPrefixRuntime:
             if cancel_event is not None and cancel_event.is_set():
                 raise ConnectionAbortedError("M5 synthesis cancelled")
             last, past = self._backbone.run(None, {"hidden": hidden, "positions": positions, "past": past})
-            noise = np.maximum(rng.exponential(size=(16, 1, audio_vocab)).astype(np.float32), tiny)
+            noise = greedy_noise if greedy_noise is not None else np.maximum(
+                rng.exponential(size=(16, 1, audio_vocab)).astype(np.float32), tiny,
+            )
             codes, hidden = self._run_depth(last, noise, idx > min_frames)
             positions = np.array([[positions[0, -1] + 1]], dtype=np.int64)
             if np.all(codes == 0):

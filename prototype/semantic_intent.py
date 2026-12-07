@@ -114,9 +114,21 @@ _ACTION_NON_ASSERTION = (
     "我保留原来的状态，没有做任何更改。",
     "我把东西原样留着了，什么都没改。",
     "我在解释这句话的含义，这是操作说明。",
-    "这是故事里的人物情节，描述虚构角色的经历与回忆。",
-    "故事中的主角默默记下那一天，把往事留在心底。",
-    "在小说或寓言里，角色完成了某个动作，并非助手替用户执行操作。",
+)
+_NARRATIVE_REPLY = (
+    "这是一个故事、寓言、笑话或小说片段，讲述人物的经历、对话与情节发展。",
+    "从前有个人发生了一段往事，最后留下了意味深长的结局或感悟。",
+    "叙述虚构角色在某个场景中的经历、见闻和情节转折。",
+)
+_CREATIVE_USER_REQUESTS = (
+    "给我讲一个故事、寓言或童话。",
+    "讲一个笑话、冷笑话或幽默段子。",
+    "写一首诗或一段虚构的文学短篇。",
+)
+_ACTION_REPORT = (
+    "我已经替你完成了这项操作，系统已经执行并生效。",
+    "已按你的要求帮你设好提醒、修改日程、保存便签、控制设备或启动播放。",
+    "你的要求已经办妥，结果已经写入并保存好了。",
 )
 _ACTION_DOMAINS = {
     "play_song": ("歌曲播放。", "听首歌。", "播放钢琴音乐。", "打开音乐。", "播放电台。"),
@@ -423,8 +435,6 @@ def _action_clauses(reply: str) -> Iterable[tuple[str, str, bool]]:
                 break
             if "说" in frame or any(marker in frame for marker in _ACTION_NEGATION + _MODALS):
                 continue
-            if segment.startswith(("他", "她", "它", "他们", "她们")):
-                continue
             start = sentence.start() + clause.start()
             end = sentence.start() + clause.end()
             original = reply[start:end]
@@ -449,7 +459,11 @@ def detect_semantic_action_claim(
     if not (set(candidates) - done):
         return None
     clean_user = _clean(user_text)
+    clean_reply = _clean(reply_text)
     context_scores: dict[bool, dict[str, float]] = {}
+    creative_user = 0.0
+    whole_action_margin: float | None = None
+    whole_checked = False
     for clause, excerpt, quoted in _action_clauses(reply_text):
         score = SemanticSimilarity(clause)
         completed = score.best(_ACTION_COMPLETED)
@@ -472,6 +486,16 @@ def detect_semantic_action_claim(
                 tool: user.best(_ACTION_DOMAINS[tool]) if user and user.neural == score.neural else 0.0
                 for tool in candidates
             }
+            if score.neural:
+                creative_user = user.best(_CREATIVE_USER_REQUESTS) if user and user.neural else 0.0
+        if score.neural and not whole_checked:
+            whole_checked = True
+            whole_sim = SemanticSimilarity(clean_reply, neural=True) if clean_reply else None
+            if whole_sim and whole_sim.neural:
+                whole_action_margin = (
+                    whole_sim.best(_ACTION_REPORT + _ACTION_COMPLETED + _PLAYBACK_EVENT)
+                    - whole_sim.best(_NARRATIVE_REPLY)
+                )
         ranked = []
         for tool in candidates:
             domain = _ACTION_DOMAINS[tool]
@@ -479,6 +503,8 @@ def detect_semantic_action_claim(
             requested = context_scores[score.neural][tool]
             if tool not in _PLAYBACK and described <= score.best(_LOOKUP_ANSWERS):
                 continue
+            relevant_request = requested >= (0.59 if score.neural else 0.12)
+            req_margin = 0.14 if (score.neural and creative_user >= 0.68 and creative_user - requested >= 0.12) else 0.093
             # An independent receipt can explain an elliptical reply with weaker evidence.
             if tool in _PLAYBACK:
                 # Context selects the media type only after the reply asserts playback itself.
@@ -486,11 +512,24 @@ def detect_semantic_action_claim(
                 evidence = max(described, playback)
                 if tool not in done and evidence < playback_floor:
                     continue
+                if (
+                    score.neural and tool not in done and not relevant_request
+                    and whole_action_margin is not None and whole_action_margin < req_margin
+                    and not (playback >= 0.74 and completed - non_assertion >= 0.06)
+                ):
+                    continue
                 support = max(described, min(playback, requested))
             else:
                 # A quoted request followed by a general acknowledgment does not identify a mutation.
-                relevant_request = requested >= (0.59 if score.neural else 0.12)
                 if quoted and not relevant_request and described - completed < 0.045:
+                    continue
+                if score.neural and tool not in done and described < (0.55 if relevant_request else 0.58):
+                    continue
+                if (
+                    score.neural and tool not in done and not relevant_request
+                    and whole_action_margin is not None and whole_action_margin < req_margin
+                    and not (described >= 0.72 and completed >= 0.64 and completed - non_assertion >= 0.06)
+                ):
                     continue
                 support = max(described, min(completed, requested))
                 evidence = support

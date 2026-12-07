@@ -25,8 +25,11 @@ const SEG_COUNT = 20;
 const MIC_SEG_COUNT = 16;
 const AUTOSPEAK_KEY = 'moss.we2.autospeak';
 const SPEAKER_KEY = 'moss-fui.speaker';
+const SPEECH_SPACE_KEY = 'moss.speech.space.percent';
+const LEGACY_SPATIAL_KEY = 'moss-fui.voice-spatial';
 const SPEECH_SPEED_KEY = 'moss.speech.speed';
 const DEFAULT_SPEECH_SPEED = 1.0;
+const DEFAULT_SPEECH_ROOM = 100;
 const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
 const SPEEDS = [1, 1.25, 1.5, 2, 0.75];
 const SLEEP_STEPS = [0, 15, 30, 60];
@@ -61,6 +64,21 @@ function clampSpeechSpeed(raw) {
   const n = Number(raw);
   if (!Number.isFinite(n)) return DEFAULT_SPEECH_SPEED;
   return Math.max(0.85, Math.min(1.25, Math.round(n * 20) / 20));
+}
+
+function clampSpeechRoom(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_SPEECH_ROOM;
+  return Math.max(0, Math.min(150, Math.round(n / 5) * 5));
+}
+
+function readSpeechRoom() {
+  try {
+    const raw = localStorage.getItem(SPEECH_SPACE_KEY) ?? localStorage.getItem(LEGACY_SPATIAL_KEY);
+    return raw === null || raw === '' ? DEFAULT_SPEECH_ROOM : clampSpeechRoom(raw);
+  } catch {
+    return DEFAULT_SPEECH_ROOM;
+  }
 }
 
 function readSpeechSpeed() {
@@ -1832,6 +1850,7 @@ export function createTelemetryVox({
     }
     const category = opts.category || 'reply';
     const speed = opts.speed !== undefined ? clampSpeechSpeed(opts.speed) : readSpeechSpeed();
+    const roomAmount = opts.room_amount !== undefined ? clampSpeechRoom(opts.room_amount) : readSpeechRoom();
     const isLive = api?.getMode?.() === 'live';
     let useStream = isLive && typeof api?.speakStream === 'function';
     const rawParts = rawSegs.flatMap((s) => splitSpeechSentences(typeof s === 'string' ? s : (s?.spoken || s?.text || ''), 120, category));
@@ -1858,7 +1877,7 @@ export function createTelemetryVox({
     }
 
     const fullText = segs.join('');
-    const reqOpts = { ...opts, category, speed };
+    const reqOpts = { ...opts, category, speed, room_amount: roomAmount };
     speaking = true;
     currentVoxText = fullText;
     currentVoxProgress = 0;

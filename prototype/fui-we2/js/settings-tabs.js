@@ -42,7 +42,8 @@ const RAIL_HIDDEN_KEY = 'moss.we2.railHidden.v2';
 const OLED_KEY = 'moss-fui.oled-preset';
 const BADGE_KEY = 'moss-fui.badge.v1';
 const CITY_KEY = 'moss-fui.city.v1';
-const SPATIAL_KEY = 'moss-fui.voice-spatial';
+const SPATIAL_KEY = 'moss.speech.space.percent';
+const LEGACY_SPATIAL_KEY = 'moss-fui.voice-spatial';
 const SPEECH_SPEED_KEY = 'moss.speech.speed';
 const DEFAULT_SPEECH_SPEED = 1.0;
 const SPEECH_SPEED_PRESETS = [0.85, 0.9, 1.0, 1.1, 1.2, 1.25];
@@ -272,8 +273,11 @@ export function createSettingsTabsController({
   let voiceSpatialPct = 100;
   let voiceSpeed = DEFAULT_SPEECH_SPEED;
   try {
-    const sv = Number(localStorage.getItem(SPATIAL_KEY));
-    if (Number.isFinite(sv) && sv >= 0 && sv <= 100) voiceSpatialPct = Math.round(sv);
+    const rawSp = localStorage.getItem(SPATIAL_KEY) ?? localStorage.getItem(LEGACY_SPATIAL_KEY);
+    const sv = Number(rawSp);
+    if (rawSp !== null && rawSp !== '' && Number.isFinite(sv) && sv >= 0 && sv <= 150) {
+      voiceSpatialPct = Math.round(sv / 5) * 5;
+    }
     const spRaw = localStorage.getItem(SPEECH_SPEED_KEY);
     const sp = Number(spRaw);
     if (spRaw !== null && spRaw !== '' && Number.isFinite(sp) && sp >= 0.85 && sp <= 1.25) {
@@ -707,7 +711,7 @@ export function createSettingsTabsController({
           </div>
           <div class="we2-voice-spatial-bar">
             <span class="we2-label">${localized('MOSS 语音空间感 · ACOUSTIC HALL', 'VOICE SPATIAL')}</span>
-            <input class="we2-range" id="we2-v-spatial" type="range" min="0" max="100" step="5" value="${voiceSpatialPct}">
+            <input class="we2-range" id="we2-v-spatial" type="range" min="0" max="150" step="5" value="${voiceSpatialPct}">
             <strong class="we2-voice-spatial-val" id="we2-v-spatial-val">${voiceSpatialPct}%</strong>
             <button type="button" class="we2-key we2-moss-key-xs" id="we2-v-spatial-reset">${localized('恢复 100%', 'RESET')}</button>
             <button type="button" class="we2-key we2-moss-key-xs" id="we2-v-mute-btn" aria-pressed="${String(isMuted)}">${isMuted ? localized('已静音', 'MUTED') : localized('播报开启', 'LIVE')}</button>
@@ -1453,16 +1457,20 @@ export function createSettingsTabsController({
     });
     const spatialInput = mountEl.querySelector('#we2-v-spatial');
     const spatialValEl = mountEl.querySelector('#we2-v-spatial-val');
-    spatialInput?.addEventListener('input', (ev) => {
-      voiceSpatialPct = Math.max(0, Math.min(100, Math.round(Number(ev.target.value) || 0)));
+    const applyVoiceSpatial = (nextRaw, rerender = false) => {
+      const n = Number(nextRaw);
+      voiceSpatialPct = Number.isFinite(n) ? Math.max(0, Math.min(150, Math.round(n / 5) * 5)) : 100;
       if (spatialValEl) spatialValEl.textContent = `${voiceSpatialPct}%`;
-      try { localStorage.setItem(SPATIAL_KEY, String(voiceSpatialPct)); } catch { /* ignore */ }
-    });
-    mountEl.querySelector('#we2-v-spatial-reset')?.addEventListener('click', () => {
-      voiceSpatialPct = 100;
-      try { localStorage.setItem(SPATIAL_KEY, '100'); } catch { /* ignore */ }
-      render();
-    });
+      if (spatialInput) spatialInput.value = String(voiceSpatialPct);
+      try {
+        localStorage.setItem(SPATIAL_KEY, String(voiceSpatialPct));
+        localStorage.setItem(LEGACY_SPATIAL_KEY, String(voiceSpatialPct));
+      } catch { /* ignore */ }
+      window.dispatchEvent(new CustomEvent('moss-speech-space-changed', { detail: { room_amount: voiceSpatialPct } }));
+      if (rerender) render();
+    };
+    spatialInput?.addEventListener('input', (ev) => applyVoiceSpatial(ev.target.value, false));
+    mountEl.querySelector('#we2-v-spatial-reset')?.addEventListener('click', () => applyVoiceSpatial(100, true));
     const speedInput = mountEl.querySelector('#we2-v-speed');
     const speedValEl = mountEl.querySelector('#we2-v-speed-val');
     const applyVoiceSpeed = (nextRaw, rerender = false) => {
@@ -1486,8 +1494,8 @@ export function createSettingsTabsController({
       );
       if (typeof telemetryVox?.speak === 'function') {
         telemetryVox.prepareOutput?.();
-        void telemetryVox.speak(phrase, { category: 'reply', speed: voiceSpeed, explicit: true });
-        toast(localized(`正在以 ${voiceSpeed.toFixed(2)}x 试听语速`, `Previewing ${voiceSpeed.toFixed(2)}x speech rate`), 'ok');
+        void telemetryVox.speak(phrase, { category: 'reply', speed: voiceSpeed, room_amount: voiceSpatialPct, explicit: true });
+        toast(localized(`正在以 ${voiceSpeed.toFixed(2)}x · 空间感 ${voiceSpatialPct}% 试听`, `Previewing ${voiceSpeed.toFixed(2)}x · room ${voiceSpatialPct}%`), 'ok');
       }
     });
     mountEl.querySelector('#we2-v-mute-btn')?.addEventListener('click', () => {
@@ -1509,7 +1517,7 @@ export function createSettingsTabsController({
       stage?.setEmotionResonance?.(item);
       try {
         const phrase = localized('550W 在线，当前情感声学共鸣测试正常。', '550W online. Emotion resonance nominal.');
-        const blob = await api?.speakText?.(phrase, { category: item.voice_category || 'reply', emotion: item.id, speed: voiceSpeed });
+        const blob = await api?.speakText?.(phrase, { category: item.voice_category || 'reply', emotion: item.id, speed: voiceSpeed, room_amount: voiceSpatialPct });
         if (blob instanceof Blob && blob.size > 0) {
           auditionUrl = URL.createObjectURL(blob);
           auditionAudio = new Audio(auditionUrl);
