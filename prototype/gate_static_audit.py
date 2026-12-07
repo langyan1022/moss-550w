@@ -116,6 +116,11 @@ FILE_LINE_LIMITS = {
     "fui-core/speech-utils.js": 240,
     "fui-core/audio-routing.js": 200,
     "fui-core/media-utils.js": 120,
+    "fui-we2/js/api-sim-fixtures.js": 200,
+    "fui-we2/styles/we2-core.css": 2200,
+    "fui-we2/styles/we2-panels.css": 2250,
+    "fui-we2/styles/we2-cinema.css": 3200,
+    "fui-we2/styles/we2-workbenches.css": 2050,
     "fui/public/js/app.js": 920,
     "fui/public/js/app-shortcuts.js": 280,
     "fui/public/js/brain-deck.js": 880,
@@ -476,15 +481,19 @@ _JS_FORBIDDEN_EVAL_RE = re.compile(r"\b(?:eval|new\s+Function)\s*\(")
 
 
 def audit_js_esm_hygiene(fui_public: Path = FUI_PUBLIC) -> dict:
-    """Verify relative ESM imports exist, zero circular ESM dependencies, and zero eval/new Function in fui/public/js + fui-core."""
+    """Verify relative ESM imports exist, zero circular ESM dependencies, and zero eval/new Function in WE1 + WE2 + fui-core."""
     js_dir = fui_public / "js"
     core_dir = ROOT / "fui-core"
+    we2_dir = ROOT / "fui-we2"
+    we2_js_dir = we2_dir / "js"
     js_files = (
         (sorted(js_dir.rglob("*.js")) if js_dir.is_dir() else [])
         + (sorted(core_dir.rglob("*.js")) if core_dir.is_dir() else [])
+        + (sorted(we2_js_dir.rglob("*.js")) if we2_js_dir.is_dir() else [])
     )
     fui_root_resolved = fui_public.resolve()
     core_root_resolved = core_dir.resolve()
+    we2_root_resolved = we2_dir.resolve()
 
     violations: list[str] = []
     graph: dict[Path, list[tuple[Path, int]]] = {}
@@ -501,11 +510,19 @@ def audit_js_esm_hygiene(fui_public: Path = FUI_PUBLIC) -> dict:
         return None
 
     def _in_allowed_root(target: Path) -> bool:
-        return target.is_relative_to(fui_root_resolved) or target.is_relative_to(core_root_resolved)
+        return (
+            target.is_relative_to(fui_root_resolved)
+            or target.is_relative_to(core_root_resolved)
+            or target.is_relative_to(we2_root_resolved)
+        )
 
     for jf in js_files:
         jf_resolved = jf.resolve()
-        rel = jf.relative_to(ROOT).as_posix() if jf_resolved.is_relative_to(core_root_resolved) else jf.relative_to(js_dir).as_posix()
+        rel = (
+            jf.relative_to(ROOT).as_posix()
+            if (jf_resolved.is_relative_to(core_root_resolved) or jf_resolved.is_relative_to(we2_root_resolved))
+            else jf.relative_to(js_dir).as_posix()
+        )
         raw_src = jf.read_text(encoding="utf-8")
 
         no_str_src = _strip_js_comments_and_strings(raw_src, strip_strings=True)
