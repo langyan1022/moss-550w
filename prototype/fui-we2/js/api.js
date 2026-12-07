@@ -1733,8 +1733,31 @@ export function createWe2Api({
     return apiJson(`/fui/local-weather${suffix}`);
   }
 
-  async function speakText(text, { category = 'reply', room_amount = 100, emotion = '', signal } = {}) {
-    const clean = String(text || '').trim();
+  function normalizeSpeakArgs(textOrOpts, opts = {}) {
+    if (textOrOpts && typeof textOrOpts === 'object') {
+      return {
+        clean: String(textOrOpts.text ?? textOrOpts.spoken ?? '').trim(),
+        category: textOrOpts.category || opts.category || 'reply',
+        room_amount: Number.isFinite(Number(textOrOpts.room_amount ?? opts.room_amount))
+          ? Math.max(0, Math.min(150, Math.round(Number(textOrOpts.room_amount ?? opts.room_amount))))
+          : 100,
+        emotion: String(textOrOpts.emotion ?? opts.emotion ?? '').trim(),
+        signal: textOrOpts.signal || opts.signal,
+      };
+    }
+    return {
+      clean: String(textOrOpts || '').trim(),
+      category: opts.category || 'reply',
+      room_amount: Number.isFinite(Number(opts.room_amount))
+        ? Math.max(0, Math.min(150, Math.round(Number(opts.room_amount))))
+        : 100,
+      emotion: String(opts.emotion || '').trim(),
+      signal: opts.signal,
+    };
+  }
+
+  async function speakText(textOrOpts, opts = {}) {
+    const { clean, category, room_amount, emotion, signal } = normalizeSpeakArgs(textOrOpts, opts);
     if (!clean) throw new Error('播报文本不能为空。');
     if (mode === 'simulated') {
       return buildSimulatedWavBlob(0.7);
@@ -1762,6 +1785,39 @@ export function createWe2Api({
     return resp.blob();
   }
 
+  async function speakStream(textOrOpts, opts = {}) {
+    const { clean, category, room_amount, emotion, signal } = normalizeSpeakArgs(textOrOpts, opts);
+    if (!clean || mode !== 'live') return null;
+    const body = {
+      text: clean,
+      category,
+      room_amount,
+      ...(emotion ? { emotion } : {}),
+    };
+    const resp = await fetch('/api/speak-stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (resp.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('moss-auth-required'));
+    }
+    if (resp.status === 409 || resp.status === 404 || resp.status === 405 || resp.status === 204) {
+      await resp.body?.cancel().catch(() => {});
+      return null;
+    }
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.error || `HTTP ${resp.status}`);
+    }
+    if (resp.headers.get('X-MOSS-Stream-Format') !== 'pcm_s16le' || !resp.body) {
+      await resp.body?.cancel().catch(() => {});
+      return null;
+    }
+    return resp;
+  }
+
   async function speakBatch(segments, opts = {}) {
     const rawList = Array.isArray(segments) ? segments : [segments];
     const texts = rawList
@@ -1773,31 +1829,41 @@ export function createWe2Api({
       return texts.map(() => buildSimulatedWavBlob(0.55));
     }
     if (mode !== 'live') throw new Error('MOSS 后端未连接，无法批量合成语音。');
-    const payload = {
-      texts,
-      category: opts.category || 'reply',
-      room_amount: opts.room_amount ?? 100,
-      ...(opts.emotion ? { emotion: opts.emotion } : {}),
-    };
-    try {
-      const resp = await fetch('/api/speak-batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: opts.signal,
-      });
-      if (resp.status === 401 && typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('moss-auth-required'));
-      }
-      if (resp.ok) {
-        const form = await resp.formData();
-        const blobs = texts.map((_, idx) => form.get(String(idx)));
-        if (blobs.every((b) => b instanceof Blob && b.size > 0)) {
-          return blobs;
+    const category = opts.category || 'reply';
+    const roomAmount = Number.isFinite(Number(opts.room_amount))
+      ? Math.max(0, Math.min(150, Math.round(Number(opts.room_amount))))
+      : 100;
+    const canBatch = texts.length === 2
+      && ['reply', 'warm', 'verse', 'verse-warm'].includes(category)
+      && texts.every((t) => t.length <= 160)
+      && (texts[0].length + texts[1].length) <= 240;
+    if (canBatch) {
+      const payload = {
+        texts,
+        category,
+        room_amount: roomAmount,
+        ...(opts.emotion ? { emotion: opts.emotion } : {}),
+      };
+      try {
+        const resp = await fetch('/api/speak-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: opts.signal,
+        });
+        if (resp.status === 401 && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('moss-auth-required'));
         }
+        if (resp.ok) {
+          const form = await resp.formData();
+          const blobs = texts.map((_, idx) => form.get(String(idx)));
+          if (blobs.every((b) => b instanceof Blob && b.size > 0)) {
+            return blobs;
+          }
+        }
+      } catch (err) {
+        if (opts.signal?.aborted) throw err;
       }
-    } catch (err) {
-      if (opts.signal?.aborted) throw err;
     }
     const fallback = [];
     for (const txt of texts) {
@@ -2951,6 +3017,7 @@ export function createWe2Api({
     getLocalCity: fetchLocalCity,
     getLocalWeather: fetchLocalWeather,
     speakText,
+    speakStream,
     speakBatch,
     prepareSpeech,
     prepareVoice,

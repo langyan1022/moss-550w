@@ -343,7 +343,8 @@ class SpeechBackendRegistry:
         config = read_cpu_onnx_config(self.data_dir)
         if config.model_type == "m5" and config.device == "cuda":
             signals = self._routing_inputs() if self._routing_inputs else {}
-            low_vram = signals.get("free_vram_mib") is not None and signals["free_vram_mib"] < 2400
+            min_free = 400 if self._cpu_holds_cuda() else 2400
+            low_vram = signals.get("free_vram_mib") is not None and signals["free_vram_mib"] < min_free
             if signals.get("local_gpu_llm_active") or signals.get("gpu_llm_exclusive") or low_vram:
                 return replace(config, device="cpu")
         return config

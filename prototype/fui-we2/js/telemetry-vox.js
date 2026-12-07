@@ -194,14 +194,50 @@ function resolveMediaUrl(item) {
   return '';
 }
 
-function splitSpeechSentences(text) {
-  const clean = stripEmoTags(text);
+function splitLongPiece(piece, maxLen = 120) {
+  const clean = String(piece || '').trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+  const clauses = clean.split(/(?<=[，,、：:])/u).map((s) => s.trim()).filter(Boolean);
+  const out = [];
+  let buf = '';
+  const flushHard = (text) => {
+    let rem = text.trim();
+    while (rem.length > maxLen) {
+      let cut = maxLen;
+      const spaceAt = rem.lastIndexOf(' ', maxLen);
+      if (spaceAt >= Math.floor(maxLen * 0.6)) cut = spaceAt;
+      out.push(rem.slice(0, cut).trim());
+      rem = rem.slice(cut).trim();
+    }
+    if (rem) out.push(rem);
+  };
+  for (const cl of clauses) {
+    if (cl.length > maxLen) {
+      if (buf) {
+        out.push(buf);
+        buf = '';
+      }
+      flushHard(cl);
+    } else if (buf && buf.length + cl.length > maxLen) {
+      out.push(buf);
+      buf = cl;
+    } else {
+      buf = buf ? `${buf}${cl}` : cl;
+    }
+  }
+  if (buf) out.push(buf);
+  return out.filter(Boolean);
+}
+
+function splitSpeechSentences(text, maxLen = 120) {
+  const clean = stripEmoTags(text).replace(/\s+/g, ' ').trim();
   if (!clean) return [];
   const raw = clean.split(/(?<=[。！？!?；;\n])/u).map((s) => s.trim()).filter(Boolean);
-  if (!raw.length) return [clean];
+  const bounded = (raw.length ? raw : [clean]).flatMap((part) => splitLongPiece(part, maxLen));
   const merged = [];
-  for (const part of raw) {
-    if (merged.length && merged[merged.length - 1].length + part.length <= 80) {
+  for (const part of bounded) {
+    if (merged.length && merged[merged.length - 1].length + part.length + 1 <= 80) {
       merged[merged.length - 1] += ` ${part}`;
     } else {
       merged.push(part);
@@ -829,6 +865,7 @@ export function createTelemetryVox({
   let ttsAnalyser = null;
   let ttsSource = null;
   let ttsVizRaf = 0;
+  const activeStreamSources = new Set();
 
   // Mic capture state
   let micActive = false;
@@ -1401,10 +1438,19 @@ export function createTelemetryVox({
     notifyMediaSubscribers();
   }
 
-  /* ── 3. TTS Speech Output (Single + SpeakBatch + setSinkId + Analyser) ── */
+  /* ── 3. TTS Speech Output (Streaming PCM16 + Fallback WAV + setSinkId + Analyser) ── */
+  function stopStreamSources() {
+    for (const node of activeStreamSources) {
+      try { node.stop(); } catch { /* ignore */ }
+      try { node.disconnect(); } catch { /* ignore */ }
+    }
+    activeStreamSources.clear();
+  }
+
   function releaseTtsAudioGraph() {
     cancelAnimationFrame(ttsVizRaf);
     ttsVizRaf = 0;
+    stopStreamSources();
     if (ttsSource) {
       try { ttsSource.disconnect(); } catch { /* ignore */ }
       ttsSource = null;
@@ -1431,6 +1477,7 @@ export function createTelemetryVox({
     }
     cancelAnimationFrame(ttsVizRaf);
     ttsVizRaf = 0;
+    stopStreamSources();
     if (ttsSource) {
       try { ttsSource.disconnect(); } catch { /* ignore */ }
       ttsSource = null;
@@ -1467,7 +1514,7 @@ export function createTelemetryVox({
       mediaPausedByVox = false;
     }
     renderSlot();
-  startIdleCarrier();
+    startIdleCarrier();
   }
 
   function prepareOutput() {
@@ -1488,10 +1535,10 @@ export function createTelemetryVox({
     } catch { /* ignore */ }
   }
 
-  async function attachVoxSpectrum(audio) {
+  async function openTtsStreamContext() {
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return false;
+      if (!Ctx) return null;
       if (!ttsAudioCtx || ttsAudioCtx.state === 'closed') {
         ttsAudioCtx = new Ctx();
         ttsAnalyser = ttsAudioCtx.createAnalyser();
@@ -1503,17 +1550,26 @@ export function createTelemetryVox({
       if (ttsAudioCtx.state === 'suspended') {
         await Promise.race([
           ttsAudioCtx.resume().catch(() => {}),
-          new Promise((r) => setTimeout(r, 120)),
+          new Promise((r) => setTimeout(r, 150)),
         ]);
       }
+      return ttsAudioCtx && ttsAudioCtx.state === 'running' && ttsAnalyser ? ttsAudioCtx : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function attachVoxSpectrum(audio) {
+    try {
+      const ctx = await openTtsStreamContext();
       // CRITICAL: Only hijack <audio> through WebAudio when AudioContext is actively running;
       // otherwise let native <audio> output directly to speakers so speech is never silenced!
-      if (ttsAudioCtx.state !== 'running') {
+      if (!ctx) {
         const sinkId = voiceDuplex?.getSelectedSpeakerId?.() ?? readSpeakerId();
         if (sinkId) void applySinkIdToTarget(audio, sinkId);
         return false;
       }
-      ttsSource = ttsAudioCtx.createMediaElementSource(audio);
+      ttsSource = ctx.createMediaElementSource(audio);
       ttsSource.connect(ttsAnalyser);
       const freq = new Uint8Array(ttsAnalyser.frequencyBinCount);
       const pump = () => {
@@ -1533,6 +1589,153 @@ export function createTelemetryVox({
       const sinkId = voiceDuplex?.getSelectedSpeakerId?.() ?? readSpeakerId();
       if (sinkId) void applySinkIdToTarget(audio, sinkId);
       return false;
+    }
+  }
+
+  async function playStreamedSegment(segText, fullText, opts, myAbort, segIdx = 0, segTotal = 1) {
+    if (typeof api?.speakStream !== 'function') return 'fallback';
+    const ctx = await openTtsStreamContext();
+    if (!ctx || !ttsAnalyser) return 'fallback';
+    if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
+
+    const category = opts.category || 'reply';
+    const resp = await api.speakStream(segText, { ...opts, category, signal: myAbort.signal });
+    if (myAbort.signal.aborted || voxAbort !== myAbort) {
+      await resp?.body?.cancel().catch(() => {});
+      return 'stopped';
+    }
+    if (!resp || !resp.body) return 'fallback';
+
+    const sampleRate = Math.max(8000, Number(resp.headers.get('X-MOSS-Sample-Rate')) || 24000);
+    const baseProg = segIdx / segTotal;
+    const spanProg = 1 / segTotal;
+    const segSources = new Set();
+    let carryByte = null;
+    let nextPlayAt = 0;
+    let startedClock = 0;
+    let started = false;
+    let streamDone = false;
+    let finished = false;
+    let resolvePlay;
+    const playDone = new Promise((resolve) => { resolvePlay = resolve; });
+
+    const stopViz = () => {
+      cancelAnimationFrame(ttsVizRaf);
+      ttsVizRaf = 0;
+    };
+    const abortSeg = () => {
+      for (const node of segSources) {
+        try { node.stop(); } catch { /* ignore */ }
+        try { node.disconnect(); } catch { /* ignore */ }
+        activeStreamSources.delete(node);
+      }
+      segSources.clear();
+      stopViz();
+      if (!finished) {
+        finished = true;
+        resolvePlay('stopped');
+      }
+    };
+    const maybeFinish = () => {
+      if (streamDone && segSources.size === 0 && !finished) {
+        finished = true;
+        stopViz();
+        resolvePlay(started ? 'ended' : 'fallback');
+      }
+    };
+    myAbort.signal.addEventListener('abort', abortSeg, { once: true });
+
+    const freq = new Uint8Array(ttsAnalyser.frequencyBinCount);
+    let lastProgAt = 0;
+    const pump = (now) => {
+      if (finished || !speaking || voxAbort !== myAbort || !ttsAnalyser || destroyed) {
+        ttsVizRaf = 0;
+        return;
+      }
+      if (!isFrozen && !document.hidden) {
+        ttsAnalyser.getByteFrequencyData(freq);
+        pushAudioFrame({ freq }, 'vox');
+      }
+      if (started && now - lastProgAt >= 120) {
+        lastProgAt = now;
+        const elapsed = Math.max(0, ctx.currentTime - startedClock);
+        const total = Math.max(0.25, nextPlayAt - startedClock);
+        const localP = Math.min(0.99, elapsed / total);
+        currentVoxProgress = Math.min(1, baseProg + localP * spanProg);
+        onCaption?.({ text: fullText, progress: currentVoxProgress, category });
+        renderSlot();
+      }
+      ttsVizRaf = requestAnimationFrame(pump);
+    };
+
+    const reader = resp.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (myAbort.signal.aborted || voxAbort !== myAbort) {
+          abortSeg();
+          return 'stopped';
+        }
+        if (done) break;
+        if (!value?.byteLength) continue;
+        let bytes = value;
+        if (carryByte !== null) {
+          const merged = new Uint8Array(1 + value.byteLength);
+          merged[0] = carryByte;
+          merged.set(value, 1);
+          bytes = merged;
+          carryByte = null;
+        }
+        if (bytes.byteLength % 2 === 1) {
+          carryByte = bytes[bytes.byteLength - 1];
+          bytes = bytes.subarray(0, bytes.byteLength - 1);
+        }
+        const sampleCount = bytes.byteLength >> 1;
+        if (!sampleCount) continue;
+        if (ctx.state !== 'running') {
+          await ctx.resume().catch(() => {});
+          if (ctx.state !== 'running') {
+            abortSeg();
+            return 'fallback';
+          }
+        }
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const audioBuf = ctx.createBuffer(1, sampleCount, sampleRate);
+        const ch = audioBuf.getChannelData(0);
+        for (let i = 0; i < sampleCount; i += 1) {
+          ch[i] = view.getInt16(i * 2, true) / 32768;
+        }
+        if (!started) {
+          started = true;
+          startedClock = ctx.currentTime + 0.03;
+          nextPlayAt = startedClock;
+          pump(performance.now());
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(ttsAnalyser);
+        const startAt = Math.max(ctx.currentTime + 0.012, nextPlayAt);
+        segSources.add(src);
+        activeStreamSources.add(src);
+        src.onended = () => {
+          try { src.disconnect(); } catch { /* ignore */ }
+          segSources.delete(src);
+          activeStreamSources.delete(src);
+          maybeFinish();
+        };
+        src.start(startAt);
+        nextPlayAt = startAt + audioBuf.duration;
+      }
+      streamDone = true;
+      maybeFinish();
+      return await playDone;
+    } catch (err) {
+      abortSeg();
+      if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
+      throw err;
+    } finally {
+      myAbort.signal.removeEventListener('abort', abortSeg);
+      try { reader.releaseLock(); } catch { /* ignore */ }
     }
   }
 
@@ -1566,7 +1769,7 @@ export function createTelemetryVox({
     });
   }
 
-  async function speak(text, opts = {}) {
+  async function speakSegments(rawSegs, opts = {}) {
     if (destroyed) return 'stopped';
     if (meetingMuted) {
       if (opts.explicit) {
@@ -1575,8 +1778,8 @@ export function createTelemetryVox({
         return 'muted';
       }
     }
-    const cleanText = stripEmoTags(text);
-    if (!cleanText) return 'empty';
+    const segs = rawSegs.flatMap((s) => splitSpeechSentences(typeof s === 'string' ? s : (s?.spoken || s?.text || '')));
+    if (!segs.length) return 'empty';
     if (opts.optional && !autoSpeak) return 'disabled';
 
     stopSpeak({ restoreMedia: false });
@@ -1586,51 +1789,80 @@ export function createTelemetryVox({
       mediaEl.pause();
     }
 
+    const category = opts.category || 'reply';
+    const fullText = segs.join(' ');
     speaking = true;
-    currentVoxText = cleanText;
+    currentVoxText = fullText;
     currentVoxProgress = 0;
     voxAbort = new AbortController();
     const myAbort = voxAbort;
     emitPhase('speaking');
-    onCaption?.({ text: cleanText, progress: 0, category: opts.category || 'reply' });
+    onCaption?.({ text: fullText, progress: 0, category });
     renderSlot();
-  startIdleCarrier();
 
     const finishSuccess = () => {
       if (myAbort.signal.aborted || voxAbort !== myAbort) return;
       currentVoxProgress = 1;
-      onCaption?.({ text: cleanText, progress: 1, category: opts.category || 'reply' });
+      onCaption?.({ text: fullText, progress: 1, category });
       stopSpeak({ restoreMedia: true });
     };
 
     const runCaptionSweep = () => {
-      const totalSteps = Math.max(4, Math.min(24, Math.ceil(cleanText.length / 8)));
+      const totalSteps = Math.max(4, Math.min(24, Math.ceil(fullText.length / 8)));
       let step = 0;
       voxSimTimer = setInterval(() => {
         if (myAbort.signal.aborted || voxAbort !== myAbort) return;
         step += 1;
         currentVoxProgress = Math.min(1, step / totalSteps);
         pushSyntheticSpectrum(step, 'vox');
-        onCaption?.({ text: cleanText, progress: currentVoxProgress, category: opts.category || 'reply' });
+        onCaption?.({ text: fullText, progress: currentVoxProgress, category });
         renderSlot();
-  startIdleCarrier();
         if (step >= totalSteps) finishSuccess();
       }, 250);
     };
 
     try {
-      let blob = null;
-      if (typeof api?.speakText === 'function') {
-        blob = await api.speakText(cleanText, { ...opts, signal: myAbort.signal });
-      }
-      if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
+      const isLive = api?.getMode?.() === 'live';
+      let useStream = isLive && typeof api?.speakStream === 'function';
 
-      if (blob instanceof Blob && blob.size > 0) {
-        const res = await playWavBlob(blob, cleanText, opts.category || 'reply', myAbort);
+      for (let i = 0; i < segs.length; i += 1) {
         if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
-        if (res === 'ended') {
-          finishSuccess();
-          return 'playing';
+        const seg = segs[i];
+
+        if (useStream) {
+          let streamRes = 'fallback';
+          try {
+            streamRes = await playStreamedSegment(seg, fullText, opts, myAbort, i, segs.length);
+          } catch (err) {
+            if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
+            logEvent(`VOX stream fallback: ${err?.message || 'error'}`, 'warn', 'VOX');
+            streamRes = 'fallback';
+          }
+          if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
+          if (streamRes === 'ended') {
+            currentVoxProgress = Math.min(1, (i + 1) / segs.length);
+            onCaption?.({ text: fullText, progress: currentVoxProgress, category });
+            renderSlot();
+            continue;
+          }
+          useStream = false;
+        }
+
+        if (typeof api?.speakText !== 'function') {
+          runCaptionSweep();
+          return 'simulated';
+        }
+        const blob = await api.speakText(seg, { ...opts, category, signal: myAbort.signal });
+        if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
+        if (!(blob instanceof Blob) || blob.size <= 0) {
+          runCaptionSweep();
+          return 'simulated';
+        }
+        const res = await playWavBlob(blob, fullText, category, myAbort, i, segs.length);
+        if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
+        if (voxObjectUrl) {
+          try { URL.revokeObjectURL(voxObjectUrl); } catch { /* ignore */ }
+          voxObjectUrl = '';
         }
         if (res === 'autoplay_blocked') {
           cleanupVoxResources();
@@ -1638,13 +1870,15 @@ export function createTelemetryVox({
           runCaptionSweep();
           return 'simulated';
         }
-        logEvent('VOX audio decode error', 'warn', 'VOX');
-        stopSpeak({ restoreMedia: true });
-        return 'error';
+        if (res === 'error') {
+          logEvent('VOX audio decode error', 'warn', 'VOX');
+          stopSpeak({ restoreMedia: true });
+          return 'error';
+        }
       }
 
-      runCaptionSweep();
-      return 'simulated';
+      finishSuccess();
+      return 'playing';
     } catch (err) {
       if (myAbort.signal.aborted) return 'stopped';
       logEvent(`VOX speak failed: ${err?.message || 'error'}`, 'warn', 'VOX');
@@ -1653,63 +1887,13 @@ export function createTelemetryVox({
     }
   }
 
+  async function speak(text, opts = {}) {
+    return speakSegments([text], opts);
+  }
+
   async function speakBatch(textOrSegments, opts = {}) {
-    if (destroyed) return 'stopped';
-    if (meetingMuted) {
-      if (opts.explicit) setMeetingMute(false);
-      else return 'muted';
-    }
-    const rawSegs = Array.isArray(textOrSegments)
-      ? textOrSegments.map((s) => stripEmoTags(typeof s === 'string' ? s : (s?.spoken || s?.text || ''))).filter(Boolean)
-      : splitSpeechSentences(textOrSegments);
-    if (!rawSegs.length) return 'empty';
-    if (rawSegs.length === 1) return speak(rawSegs[0], opts);
-
-    stopSpeak({ restoreMedia: false });
-    if (mediaEl && !mediaEl.paused) {
-      mediaPausedByVox = true;
-      mediaEl.pause();
-    }
-
-    const fullText = rawSegs.join(' ');
-    speaking = true;
-    currentVoxText = fullText;
-    currentVoxProgress = 0;
-    voxAbort = new AbortController();
-    const myAbort = voxAbort;
-    emitPhase('speaking');
-    onCaption?.({ text: fullText, progress: 0, category: opts.category || 'reply' });
-    renderSlot();
-  startIdleCarrier();
-
-    try {
-      const blobs = typeof api?.speakBatch === 'function'
-        ? await api.speakBatch(rawSegs, { ...opts, signal: myAbort.signal })
-        : [];
-      if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
-      for (let i = 0; i < blobs.length; i += 1) {
-        const b = blobs[i];
-        if (!(b instanceof Blob) || b.size <= 0) continue;
-        const res = await playWavBlob(b, fullText, opts.category || 'reply', myAbort, i, blobs.length);
-        if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
-        if (voxObjectUrl) {
-          try { URL.revokeObjectURL(voxObjectUrl); } catch { /* ignore */ }
-          voxObjectUrl = '';
-        }
-        if (res === 'error' || res === 'autoplay_blocked') break;
-      }
-      if (!myAbort.signal.aborted && voxAbort === myAbort) {
-        currentVoxProgress = 1;
-        onCaption?.({ text: fullText, progress: 1, category: opts.category || 'reply' });
-        stopSpeak({ restoreMedia: true });
-      }
-      return 'playing';
-    } catch (err) {
-      if (myAbort.signal.aborted) return 'stopped';
-      logEvent(`VOX speakBatch failed: ${err?.message || 'error'}`, 'warn', 'VOX');
-      stopSpeak({ restoreMedia: true });
-      return 'error';
-    }
+    const list = Array.isArray(textOrSegments) ? textOrSegments : [textOrSegments];
+    return speakSegments(list, opts);
   }
 
   /* ── 4. 16 kHz Mono PCM WAV Mic Capture (100% release guarantee) ── */
@@ -2469,10 +2653,17 @@ export function createTelemetryVox({
     releaseTtsAudioGraph();
   };
 
+  const onUserGestureUnlock = () => {
+    if (ttsAudioCtx && ttsAudioCtx.state === 'suspended') {
+      void ttsAudioCtx.resume().catch(() => {});
+    }
+  };
   doc.documentElement.addEventListener('we2:freeze', onFreezeEvent);
   window.addEventListener('moss-speaker-changed', onSpeakerChanged);
   window.addEventListener('moss-meeting-mute-changed', onMeetingMuteEvent);
   window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('pointerdown', onUserGestureUnlock, { passive: true });
+  window.addEventListener('keydown', onUserGestureUnlock, { passive: true });
   renderSlot();
   startIdleCarrier();
 
@@ -2530,6 +2721,8 @@ export function createTelemetryVox({
       window.removeEventListener('moss-speaker-changed', onSpeakerChanged);
       window.removeEventListener('moss-meeting-mute-changed', onMeetingMuteEvent);
       window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pointerdown', onUserGestureUnlock);
+      window.removeEventListener('keydown', onUserGestureUnlock);
       deviceRoot?.replaceChildren();
       voxRoot?.replaceChildren();
     },

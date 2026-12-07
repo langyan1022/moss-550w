@@ -579,15 +579,29 @@ def verify_m5_zero_prefix(root: Path) -> None:
     )
     guarded_reg = SpeechBackendRegistry(m5_data, routing_inputs=lambda: {"local_gpu_llm_active": True, "free_vram_mib": 1200})
     assert guarded_reg._effective_cpu_config().device == "cpu"
+    cold_low_reg = SpeechBackendRegistry(m5_data, routing_inputs=lambda: {"local_gpu_llm_active": False, "free_vram_mib": 1362})
+    assert cold_low_reg._effective_cpu_config().device == "cpu"  # cold start needs >= 2400 MiB
+    # Hysteresis: once M5 CUDA is already resident, its own ~1.89 GiB allocation must not trigger thrashing
+    cold_low_reg._cpu_engine = object()
+    cold_low_reg._cpu_config = CpuOnnxTtsConfig("m5", m5_dir, device="cuda")
+    assert cold_low_reg._effective_cpu_config().device == "cuda"
+    starved_reg = SpeechBackendRegistry(m5_data, routing_inputs=lambda: {"local_gpu_llm_active": False, "free_vram_mib": 300})
+    starved_reg._cpu_engine = object()
+    starved_reg._cpu_config = CpuOnnxTtsConfig("m5", m5_dir, device="cuda")
+    assert starved_reg._effective_cpu_config().device == "cpu"
     free_reg = SpeechBackendRegistry(m5_data, routing_inputs=lambda: {"local_gpu_llm_active": False, "free_vram_mib": 5000})
     assert free_reg._effective_cpu_config().device == "cuda"
 
-    # Verify frontend fetchWavResponse accepts CPU-ONNX / StreamingLocal / CloudTTS / OmniVoice headers
+    # Verify WE1 & WE2 frontends wire /api/speak-stream and never hard-reject non-OmniVoice backends
     voice_utils = (ROOT / "fui" / "public" / "js" / "voice-audio-utils.js").read_text(encoding="utf-8")
     for hdr in ("OmniVoice", "CPU-ONNX", "StreamingLocal", "CloudTTS"):
         assert hdr in voice_utils, f"Missing valid X-MOSS-Voice header {hdr} in voice-audio-utils.js"
     assert "!== 'OmniVoice'" not in voice_utils, "fetchWavResponse must not hard-reject non-OmniVoice backends"
     assert "/api/speak-stream" in voice_utils, "requestVoiceStream must wire /api/speak-stream"
+    we2_api = (ROOT / "fui-we2" / "js" / "api.js").read_text(encoding="utf-8")
+    we2_vox = (ROOT / "fui-we2" / "js" / "telemetry-vox.js").read_text(encoding="utf-8")
+    assert "/api/speak-stream" in we2_api and "speakStream" in we2_api, "WE2 api.js must expose speakStream"
+    assert "playStreamedSegment" in we2_vox and "splitLongPiece" in we2_vox, "WE2 telemetry-vox.js must stream and bound segments"
     print("  [OK] M5 zero-prefix CPU ONNX discovery, control-token sanitization, streaming split, and probe")
 
 

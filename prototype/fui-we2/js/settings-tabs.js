@@ -1442,7 +1442,7 @@ export function createSettingsTabsController({
       stage?.setEmotionResonance?.(item);
       try {
         const phrase = localized('550W 在线，当前情感声学共鸣测试正常。', '550W online. Emotion resonance nominal.');
-        const blob = await api?.speakText?.({ text: phrase, category: item.voice_category || 'reply', emotion: item.id });
+        const blob = await api?.speakText?.(phrase, { category: item.voice_category || 'reply', emotion: item.id });
         if (blob instanceof Blob && blob.size > 0) {
           auditionUrl = URL.createObjectURL(blob);
           auditionAudio = new Audio(auditionUrl);
