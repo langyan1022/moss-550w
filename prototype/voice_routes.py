@@ -483,7 +483,7 @@ def install_voice_routes(
                 user_speed = None if raw_speed is None else clamp_speech_speed(raw_speed)
             except ValueError as exc:
                 raise SpeechInputError(str(exc)) from exc
-            eff_speed = resolve_m5_speed(category, user_speed)
+            eff_speed = resolve_m5_speed(category, user_speed, emotion=emotion)
             disconnected = lambda: transport is None or transport.is_closing()
             stream_iter = speech.render_stream(
                 body.get("text"), disconnected, category=category, room_amount=room_amount,

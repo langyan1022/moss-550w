@@ -213,12 +213,12 @@ class CpuOnnxTtsEngine:
         except (ImportError, OSError) as exc:
             raise CpuOnnxTtsError("m5_onnx_unavailable", "The local M5 ONNX runtime is unavailable.") from exc
 
-    def synthesize_stream_pcm16(self, text: str, *, speed: float = 1.0, cancel_event=None):
+    def synthesize_stream_pcm16(self, text: str, *, speed: float = 1.0, emotion: str | None = None, cancel_event=None):
         if self.config.model_type != "m5" or not isinstance(text, str) or not text.strip():
             raise CpuOnnxTtsError("invalid_synthesis_input", "Streaming PCM16 requires non-empty M5 text.")
         rt = self._m5_runtime(_validated_assets(self.config))
         with self._lock:
-            yield from rt.synthesize_stream_pcm16(text.strip(), speed=float(speed), cancel_event=cancel_event)
+            yield from rt.synthesize_stream_pcm16(text.strip(), speed=float(speed), emotion=emotion, cancel_event=cancel_event)
 
     def _run_sherpa(self, text: str, assets: dict[str, Path], speed: float, reference):
         try:
@@ -235,7 +235,7 @@ class CpuOnnxTtsEngine:
             audio = self._tts.generate(text, gen)
         return np.asarray(audio.samples, dtype=np.float32), audio.sample_rate
 
-    def synthesize(self, text: str, *, speed: float = 1.0, cancel_event=None) -> bytes:
+    def synthesize(self, text: str, *, speed: float = 1.0, emotion: str | None = None, cancel_event=None) -> bytes:
         """Return a PCM-16 WAV at the native model sample rate."""
         if not isinstance(text, str) or not text.strip() or type(speed) not in {int, float} or not math.isfinite(speed) or speed <= 0:
             raise CpuOnnxTtsError("invalid_synthesis_input", "Speech text must be non-empty and speed finite/positive.")
@@ -245,7 +245,7 @@ class CpuOnnxTtsEngine:
             if self.config.model_type == "m5":
                 rt = self._m5_runtime(assets)
                 with self._lock:
-                    samples, sample_rate = rt.synthesize_pcm(text.strip(), speed=float(speed), cancel_event=cancel_event)
+                    samples, sample_rate = rt.synthesize_pcm(text.strip(), speed=float(speed), emotion=emotion, cancel_event=cancel_event)
             else:
                 samples, sample_rate = self._run_sherpa(text.strip(), assets, speed, reference)
         except (CpuOnnxTtsError, ConnectionAbortedError):

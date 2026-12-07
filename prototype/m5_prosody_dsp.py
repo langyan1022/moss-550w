@@ -20,16 +20,24 @@ import numpy as np
 DEFAULT_M5_USER_SPEED = 1.00
 MIN_SPEECH_SPEED = 0.75
 MAX_SPEECH_SPEED = 1.35
-# R335 s150 speaks natively at ~5.15 chars/s; 0.89 base scale calibrates UI 1.00x to calm ~4.6 chars/s.
-_M5_BASE_CADENCE_SCALE = 0.89
+# R335 s150 speaks natively at ~5.15 chars/s; 0.80 base scale calibrates UI 1.00x to unhurried ~3.85 chars/s.
+_M5_BASE_CADENCE_SCALE = 0.80
 _M5_CATEGORY_MULTIPLIERS: dict[str, float] = {
-    "reply": 1.00,
-    "confirm": 1.00,
-    "notice": 1.00,
-    "media": 1.03,
-    "warm": 0.95,
-    "verse": 0.88,
-    "verse-warm": 0.88,
+    "reply": 1.00, "confirm": 1.00, "notice": 1.00, "media": 1.02,
+    "warm": 0.96, "verse": 0.92, "verse-warm": 0.90,
+}
+# 18 UI emotions -> (neural_caption_bucket, speed_scale, pause_scale, gain_db, tilt, room_scale)
+_M5_EMOTION_PROFILES: dict[str, tuple[str, float, float, float, float, float]] = {
+    "calm": ("calm", 1.00, 1.00, 0.0, 0.0, 1.00), "focused": ("calm", 1.02, 0.96, 0.2, 0.05, 0.95),
+    "analytical": ("calm", 0.98, 1.04, 0.0, 0.0, 1.00), "whisper": ("warm", 0.91, 1.28, -4.8, -0.30, 0.42),
+    "warm": ("warm", 0.95, 1.18, -0.5, -0.15, 0.95), "empathetic": ("warm", 0.93, 1.24, -0.8, -0.18, 0.95),
+    "encouraging": ("warm", 1.01, 1.04, 0.3, -0.06, 1.00), "proud": ("happy", 1.03, 0.96, 0.5, 0.08, 1.00),
+    "happy": ("happy", 1.05, 0.90, 0.6, 0.14, 0.95), "amused": ("happy", 1.04, 0.92, 0.5, 0.12, 0.95),
+    "playful": ("happy", 1.06, 0.88, 0.5, 0.14, 0.92), "sarcastic": ("sarcastic", 0.95, 1.22, 0.0, 0.06, 0.95),
+    "curious": ("happy", 1.03, 0.94, 0.3, 0.10, 0.95), "surprised": ("happy", 1.07, 0.86, 0.8, 0.16, 0.92),
+    "awe": ("somber", 0.92, 1.26, -0.4, -0.12, 1.28), "somber": ("somber", 0.90, 1.30, -1.0, -0.22, 1.22),
+    "alert": ("urgent", 1.04, 0.84, 0.9, 0.16, 0.80), "urgent": ("urgent", 1.08, 0.78, 1.4, 0.22, 0.72),
+    "story": ("story", 0.95, 1.16, 0.0, -0.06, 1.10),
 }
 
 _CONTROL_TOKENS: tuple[str, ...] = (
@@ -81,11 +89,21 @@ def clamp_speech_speed(value: float | int | None, *, default: float = DEFAULT_M5
     return round(num, 3)
 
 
-def resolve_m5_speed(category: str = "reply", user_speed: float | None = None) -> float:
-    """Compute effective M5 WSOLA rate combining user speed (default 1.00x), base calibration, and category."""
+def resolve_m5_emotion_profile(emotion: str | None = None, category: str = "reply") -> dict[str, float | str]:
+    """Map any of MOSS's 18 emotions + category onto a canonical M5 neural bucket and acoustic profile."""
+    key, cat = str(emotion or "").strip().lower(), str(category or "reply").strip().lower()
+    row = _M5_EMOTION_PROFILES.get(key) or _M5_EMOTION_PROFILES[
+        "story" if cat in ("verse", "verse-warm") else ("warm" if cat == "warm" else "calm")
+    ]
+    return {"bucket": row[0], "speed_scale": row[1], "pause_scale": row[2], "gain_db": row[3], "tilt": row[4], "room_scale": row[5]}
+
+
+def resolve_m5_speed(category: str = "reply", user_speed: float | None = None, emotion: str | None = None) -> float:
+    """Compute effective M5 WSOLA rate combining user speed (default 1.00x), base calibration, category, and emotion."""
     base = DEFAULT_M5_USER_SPEED if user_speed is None else clamp_speech_speed(user_speed)
-    mult = _M5_CATEGORY_MULTIPLIERS.get(str(category or "reply").strip().lower(), 1.00)
-    return round(max(0.70, min(MAX_SPEECH_SPEED, base * _M5_BASE_CADENCE_SCALE * mult)), 3)
+    cat_key, emo_key = str(category or "reply").strip().lower(), str(emotion or "").strip().lower()
+    mult = _M5_EMOTION_PROFILES[emo_key][1] if emo_key in _M5_EMOTION_PROFILES else _M5_CATEGORY_MULTIPLIERS.get(cat_key, 1.00)
+    return round(max(0.68, min(MAX_SPEECH_SPEED, base * _M5_BASE_CADENCE_SCALE * mult)), 3)
 
 
 def _cn_small_number(raw: str) -> str:
@@ -221,10 +239,12 @@ def split_m5_prosodic_units(
     return final
 
 
-def inter_unit_pause_samples(boundary_kind: str, *, speed: float = 1.0, sample_rate: int = 24000) -> int:
-    """Return calibrated inter-clause / inter-sentence breath pause samples scaled by speed."""
-    base_s = 0.310 if boundary_kind == "period" else 0.175
-    eff_s = max(0.100, min(0.420, base_s / max(0.75, min(1.30, float(speed)))))
+def inter_unit_pause_samples(
+    boundary_kind: str, *, speed: float = 1.0, sample_rate: int = 24000, pause_scale: float = 1.0,
+) -> int:
+    """Return calibrated inter-clause / inter-sentence breath pause samples scaled by speed and emotion."""
+    base_s = 0.345 if boundary_kind == "period" else 0.195
+    eff_s = max(0.105, min(0.500, (base_s * max(0.70, min(1.45, float(pause_scale)))) / max(0.68, min(1.30, float(speed)))))
     return int(round(sample_rate * eff_s))
 
 
@@ -313,6 +333,7 @@ class M5ClauseStreamProcessor:
     def __init__(
         self, *, speed: float = 1.0, sample_rate: int = 24000,
         trim_codec_tail: int = 2400, max_internal_pause_ms: int = 340,
+        gain_db: float = 0.0, tilt: float = 0.0,
     ) -> None:
         self.sr = int(sample_rate)
         self.trim_tail = max(0, int(trim_codec_tail))
@@ -320,6 +341,9 @@ class M5ClauseStreamProcessor:
         self._max_sil_frames = max(8, int(round(max_internal_pause_ms / 10)))
         self._keep_lead_frames = 2  # 20 ms attack lead
         self._wsola = StreamingWsola(speed, sample_rate=self.sr)
+        self._gain = float(10.0 ** (max(-8.0, min(3.0, float(gain_db))) / 20.0))
+        self._tilt = max(-0.35, min(0.28, float(tilt)))
+        self._prev_x = 0.0
         self._hold = np.empty(0, dtype=np.float32)
         self._frame_rem = np.empty(0, dtype=np.float32)
         self._lead_buf: list[np.ndarray] = []
@@ -379,15 +403,26 @@ class M5ClauseStreamProcessor:
     def _apply_fade(self, pcm: np.ndarray, *, final: bool = False) -> np.ndarray:
         if not pcm.size:
             return pcm
-        fade = min(120, pcm.size // 4)  # 5 ms click-free ramp
+        out = pcm
+        if abs(self._tilt) > 1e-3 or abs(self._gain - 1.0) > 1e-3:
+            out = out.copy()
+            if abs(self._tilt) > 1e-3:
+                prev = np.empty_like(out)
+                prev[0], prev[1:] = self._prev_x, out[:-1]
+                self._prev_x = float(out[-1])
+                out = out + self._tilt * (out - prev)
+            if abs(self._gain - 1.0) > 1e-3:
+                out = out * self._gain
+            out = np.clip(out, -0.98, 0.98)
+        fade = min(120, out.size // 4)  # 5 ms click-free ramp
         if not self._faded_in and fade > 1:
-            pcm = pcm.copy()
-            pcm[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+            out = out.copy() if out is pcm else out
+            out[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
             self._faded_in = True
         if final and fade > 1:
-            pcm = pcm.copy()
-            pcm[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
-        return pcm
+            out = out.copy() if out is pcm else out
+            out[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+        return out
 
     def push(self, chunk: np.ndarray) -> np.ndarray:
         arr = np.asarray(chunk, dtype=np.float32).reshape(-1)

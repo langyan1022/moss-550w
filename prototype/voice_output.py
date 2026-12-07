@@ -541,6 +541,8 @@ class MossSpeech(OmniVoiceWorkerMixin):
         cpu_kw = {"require_two_step_matcha": True} if require_two_step_matcha else {}
         if user_speed is not None:
             cpu_kw["user_speed"] = user_speed
+        if prosody["emotion_id"]:
+            cpu_kw["emotion"] = prosody["emotion_id"]
         waves = []
         for segment in segments:
             if self.closing or disconnected():
@@ -551,8 +553,11 @@ class MossSpeech(OmniVoiceWorkerMixin):
                     disconnected=lambda: self.closing or disconnected(), **cpu_kw,
                 )
                 if room_amount > 0 and not require_two_step_matcha:
+                    from m5_prosody_dsp import resolve_m5_emotion_profile
                     from voice.omni_room import apply_room_wav_bytes
-                    wav_bytes = await asyncio.to_thread(apply_room_wav_bytes, wav_bytes, room_amount / 100.0)
+                    r_scale = float(resolve_m5_emotion_profile(prosody["emotion_id"], category)["room_scale"])
+                    eff_room = min(1.80, (room_amount / 100.0) * r_scale)
+                    wav_bytes = await asyncio.to_thread(apply_room_wav_bytes, wav_bytes, eff_room)
             elif target_backend == "streaming_local":
                 wav_bytes = await self.backends.synthesize_streaming_local(
                     segment, category=category, speed=prosody["speed"], **emo_kw,
@@ -672,13 +677,16 @@ class MossSpeech(OmniVoiceWorkerMixin):
         if target != "cpu_onnx" or not self.backends.cpu_onnx_m5_ready():
             raise LookupError("stream_unavailable")
         self._last_rendered_backend = "cpu_onnx"
-        self._last_stream_speed = resolve_m5_speed(category, user_speed)
+        self._last_stream_speed = resolve_m5_speed(category, user_speed, emotion=emotion)
         room = None
         if room_amount > 0:
+            from m5_prosody_dsp import resolve_m5_emotion_profile
             from voice.omni_room import StreamingRoomConvolver
-            room = StreamingRoomConvolver(24000, amount=room_amount / 100.0)
+            r_scale = float(resolve_m5_emotion_profile(emotion, category)["room_scale"])
+            room = StreamingRoomConvolver(24000, amount=min(1.80, (room_amount / 100.0) * r_scale))
         async for chunk in self.backends.stream_cpu_onnx(
-            cleaned, category=category, user_speed=user_speed, disconnected=lambda: self.closing or disconnected(),
+            cleaned, category=category, user_speed=user_speed, emotion=emotion,
+            disconnected=lambda: self.closing or disconnected(),
         ):
             out = room.push_pcm16(chunk) if room is not None else chunk
             if out:

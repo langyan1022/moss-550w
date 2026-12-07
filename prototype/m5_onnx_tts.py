@@ -26,10 +26,8 @@ from uuid import uuid4
 import numpy as np
 
 from m5_prosody_dsp import (
-    M5ClauseStreamProcessor,
-    inter_unit_pause_samples,
-    normalize_m5_spoken_text,
-    split_m5_prosodic_units,
+    M5ClauseStreamProcessor, inter_unit_pause_samples, normalize_m5_spoken_text,
+    resolve_m5_emotion_profile, split_m5_prosodic_units,
 )
 
 
@@ -84,12 +82,13 @@ def _estimate_spoken_units(text: str) -> int:
     return han + sum(max(1, (len(w) + 1) // 2) for w in words)
 
 
-def _build_prompt(text: str, lang: str) -> str:
+def _build_prompt(text: str, lang: str, caption: str = "") -> str:
     clean_lang = clean_m5_text(lang)
     if clean_lang.lower() in {"none", "null"}:
         clean_lang = ""
+    clean_cap = clean_m5_text(caption)
     return (
-        "<|caption_begin|><|caption_end|><|accent_begin|><|accent_end|>"
+        f"<|caption_begin|>{clean_cap}<|caption_end|><|accent_begin|><|accent_end|>"
         "<|speaker_start|>None<|speaker_end|>"
         f"<|lang_begin|>{clean_lang}<|lang_end|>{text}"
     )
@@ -207,14 +206,15 @@ class M5ZeroPrefixRuntime:
 
     def synthesize_stream(
         self, text: str, *, seed: int | None = None, first_frames: int = 4, chunk_frames: int = 6,
-        cancel_event: Event | None = None,
+        cancel_event: Event | None = None, caption: str = "",
     ) -> Iterator[np.ndarray]:
         """Yield 24 kHz mono float32 PCM chunks incrementally with per-frame cancellation."""
         cleaned = clean_m5_text(text)
         if not cleaned:
             raise ValueError("Empty text after stripping reserved M5 control tokens")
         meta, cmeta = self.meta, self.codec_meta
-        ids = np.array(self._tokenizer.encode(_build_prompt(cleaned, self.lang)).ids, dtype=np.int64)
+        eff_cap = caption if meta.get("emotion_captions") else ""
+        ids = np.array(self._tokenizer.encode(_build_prompt(cleaned, self.lang, eff_cap)).ids, dtype=np.int64)
         spoken_units = _estimate_spoken_units(cleaned)
         # Ultra-short clauses (<=6 spoken units) use greedy decoding to prevent Gumbel EOS misses;
         # every clause gets a proportional frame ceiling so runaway loops are structurally impossible.
@@ -273,20 +273,23 @@ class M5ZeroPrefixRuntime:
             raise RuntimeError("M5 zero-prefix synthesis produced no audio frames")
 
     def synthesize_stream_pcm16(
-        self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None,
+        self, text: str, *, seed: int | None = None, speed: float = 1.0,
+        cancel_event: Event | None = None, emotion: str | None = None,
     ) -> Iterator[bytes]:
         units = split_m5_prosodic_units(normalize_m5_spoken_text(text))
         if not units:
             raise ValueError("Empty text after stripping reserved M5 control tokens")
+        prof = resolve_m5_emotion_profile(emotion)
+        cap, p_scale, gain_db, tilt = str(prof["bucket"]), float(prof["pause_scale"]), float(prof["gain_db"]), float(prof["tilt"])
         prev_kind = "comma"
         for index, (seg, boundary_kind) in enumerate(units):
             if index > 0:
-                pause_n = inter_unit_pause_samples(prev_kind, speed=speed, sample_rate=self.sample_rate)
+                pause_n = inter_unit_pause_samples(prev_kind, speed=speed, sample_rate=self.sample_rate, pause_scale=p_scale)
                 yield b"\x00" * (pause_n * 2)
             prev_kind = boundary_kind
             seg_seed = None if seed is None else int(seed) + index
-            proc = M5ClauseStreamProcessor(speed=speed, sample_rate=self.sample_rate)
-            for chunk in self.synthesize_stream(seg, seed=seg_seed, cancel_event=cancel_event):
+            proc = M5ClauseStreamProcessor(speed=speed, sample_rate=self.sample_rate, gain_db=gain_db, tilt=tilt)
+            for chunk in self.synthesize_stream(seg, seed=seg_seed, cancel_event=cancel_event, caption=cap):
                 out_pcm = proc.push(chunk)
                 if out_pcm.size:
                     yield _float32_to_pcm16_bytes(out_pcm)
@@ -295,21 +298,24 @@ class M5ZeroPrefixRuntime:
                 yield _float32_to_pcm16_bytes(tail_pcm)
 
     def synthesize_pcm(
-        self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None,
+        self, text: str, *, seed: int | None = None, speed: float = 1.0,
+        cancel_event: Event | None = None, emotion: str | None = None,
     ) -> tuple[np.ndarray, int]:
         units = split_m5_prosodic_units(normalize_m5_spoken_text(text))
         if not units:
             raise ValueError("Empty text after stripping reserved M5 control tokens")
+        prof = resolve_m5_emotion_profile(emotion)
+        cap, p_scale, gain_db, tilt = str(prof["bucket"]), float(prof["pause_scale"]), float(prof["gain_db"]), float(prof["tilt"])
         waves: list[np.ndarray] = []
         prev_kind = "comma"
         for index, (seg, boundary_kind) in enumerate(units):
             seg_seed = None if seed is None else int(seed) + index
             if index > 0:
-                pause_n = inter_unit_pause_samples(prev_kind, speed=speed, sample_rate=self.sample_rate)
+                pause_n = inter_unit_pause_samples(prev_kind, speed=speed, sample_rate=self.sample_rate, pause_scale=p_scale)
                 waves.append(np.zeros(pause_n, dtype=np.float32))
             prev_kind = boundary_kind
-            proc = M5ClauseStreamProcessor(speed=speed, sample_rate=self.sample_rate)
-            for chunk in self.synthesize_stream(seg, seed=seg_seed, cancel_event=cancel_event):
+            proc = M5ClauseStreamProcessor(speed=speed, sample_rate=self.sample_rate, gain_db=gain_db, tilt=tilt)
+            for chunk in self.synthesize_stream(seg, seed=seg_seed, cancel_event=cancel_event, caption=cap):
                 out_pcm = proc.push(chunk)
                 if out_pcm.size:
                     waves.append(out_pcm)
@@ -394,7 +400,8 @@ class M5WorkerClient:
         return bytes(buf)
 
     def synthesize_stream_pcm16(
-        self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None,
+        self, text: str, *, seed: int | None = None, speed: float = 1.0,
+        cancel_event: Event | None = None, emotion: str | None = None,
     ) -> Iterator[bytes]:
         cleaned = normalize_m5_spoken_text(text)
         if not cleaned:
@@ -403,7 +410,7 @@ class M5WorkerClient:
         with self._lock:
             proc = self._ensure_started()
             assert proc.stdin is not None and proc.stdout is not None
-            payload_req = {"text": cleaned, "seed": self.seed if seed is None else int(seed), "speed": float(speed)}
+            payload_req = {"text": cleaned, "seed": self.seed if seed is None else int(seed), "speed": float(speed), "emotion": emotion}
             if cancel_path is not None:
                 payload_req["cancel_file"] = str(cancel_path)
             proc.stdin.write((json.dumps(payload_req, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -440,15 +447,15 @@ class M5WorkerClient:
                     cancel_path.unlink(missing_ok=True)
 
     def synthesize_stream(
-        self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None,
+        self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None, emotion: str | None = None,
     ) -> Iterator[np.ndarray]:
-        for raw in self.synthesize_stream_pcm16(text, seed=seed, speed=speed, cancel_event=cancel_event):
+        for raw in self.synthesize_stream_pcm16(text, seed=seed, speed=speed, cancel_event=cancel_event, emotion=emotion):
             yield np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
 
     def synthesize_pcm(
-        self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None,
+        self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None, emotion: str | None = None,
     ) -> tuple[np.ndarray, int]:
-        parts = [chunk for chunk in self.synthesize_stream(text, seed=seed, speed=speed, cancel_event=cancel_event)]
+        parts = [chunk for chunk in self.synthesize_stream(text, seed=seed, speed=speed, cancel_event=cancel_event, emotion=emotion)]
         if not parts:
             raise RuntimeError("M5 CUDA worker returned no audio")
         return np.concatenate(parts).astype(np.float32, copy=False), self.sample_rate
@@ -473,7 +480,7 @@ def create_m5_runtime(assets: dict[str, Path], config) -> M5ZeroPrefixRuntime | 
     )
 
 
-async def stream_engine_pcm16_async(engine, text: str, *, speed: float = 1.0, disconnected=None):
+async def stream_engine_pcm16_async(engine, text: str, *, speed: float = 1.0, emotion: str | None = None, disconnected=None):
     """Run synchronous M5 PCM16 streaming on a worker thread with cooperative cancel."""
     cancel_ev = Event()
     queue: asyncio.Queue = asyncio.Queue()
@@ -481,7 +488,7 @@ async def stream_engine_pcm16_async(engine, text: str, *, speed: float = 1.0, di
 
     def worker() -> None:
         try:
-            for chunk in engine.synthesize_stream_pcm16(text, speed=speed, cancel_event=cancel_ev):
+            for chunk in engine.synthesize_stream_pcm16(text, speed=speed, emotion=emotion, cancel_event=cancel_ev):
                 if cancel_ev.is_set() or (disconnected is not None and disconnected()):
                     cancel_ev.set()
                     break
@@ -547,9 +554,8 @@ def _run_worker_main() -> None:
                     return bool(cfile and os.path.exists(cfile))
 
             cancel = _FileCancel() if cfile else None
-            base_seed = req.get("seed")
-            req_speed = float(req.get("speed") or 1.0)
-            for raw_pcm in rt.synthesize_stream_pcm16(req["text"], seed=base_seed, speed=req_speed, cancel_event=cancel):
+            base_seed, req_speed, req_emo = req.get("seed"), float(req.get("speed") or 1.0), req.get("emotion")
+            for raw_pcm in rt.synthesize_stream_pcm16(req["text"], seed=base_seed, speed=req_speed, emotion=req_emo, cancel_event=cancel):
                 if raw_pcm:
                     out.write(struct.pack("<I", len(raw_pcm)) + raw_pcm)
                     out.flush()

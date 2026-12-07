@@ -358,7 +358,8 @@ class SpeechBackendRegistry:
         return self._cpu_engine
 
     async def synthesize_cpu_onnx(self, text, *, category, speed, permit_zipvoice=True, disconnected=None,
-                                  require_two_step_matcha=False, user_speed: float | None = None) -> bytes:
+                                  require_two_step_matcha=False, user_speed: float | None = None,
+                                  emotion: str | None = None) -> bytes:
         config = self._effective_cpu_config()
         if config.model_type == "m5" and config.device == "cuda":
             await self.ensure_gpu_exclusive("cpu_onnx")
@@ -371,11 +372,13 @@ class SpeechBackendRegistry:
                 raise CpuOnnxTtsError("cpu_onnx_route_changed", "自动短答的 CPU 模型配置已切换。")
             engine = self._ensure_cpu_engine(cfg)
             spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
-            eff_speed = resolve_m5_speed(category, user_speed) if cfg.model_type == "m5" else speed
-            return asyncio.to_thread(engine.synthesize, spoken, speed=eff_speed)
+            eff_speed = resolve_m5_speed(category, user_speed, emotion=emotion) if cfg.model_type == "m5" else speed
+            kw = {"speed": eff_speed, **({"emotion": emotion} if cfg.model_type == "m5" and emotion else {})}
+            return asyncio.to_thread(engine.synthesize, spoken, **kw)
         return await self._cpu_admission.run(submit, disconnected)
 
-    async def stream_cpu_onnx(self, text: str, *, category: str, user_speed: float | None = None, disconnected=None):
+    async def stream_cpu_onnx(self, text: str, *, category: str, user_speed: float | None = None,
+                              emotion: str | None = None, disconnected=None):
         """Stream 24 kHz mono PCM16 chunks incrementally from M5 with < 50 ms cooperative cancel."""
         config = self._effective_cpu_config()
         if config.model_type != "m5":
@@ -383,12 +386,14 @@ class SpeechBackendRegistry:
         if config.device == "cuda":
             await self.ensure_gpu_exclusive("cpu_onnx")
         spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
-        eff_speed = resolve_m5_speed(category, user_speed)
+        eff_speed = resolve_m5_speed(category, user_speed, emotion=emotion)
         async with self._cpu_admission._lock:
             if disconnected is not None and disconnected():
                 raise ConnectionAbortedError()
             engine = self._ensure_cpu_engine(self._effective_cpu_config())
-            async for chunk in stream_engine_pcm16_async(engine, spoken, speed=eff_speed, disconnected=disconnected):
+            async for chunk in stream_engine_pcm16_async(
+                engine, spoken, speed=eff_speed, emotion=emotion, disconnected=disconnected,
+            ):
                 yield chunk
 
     async def switch_backend(
