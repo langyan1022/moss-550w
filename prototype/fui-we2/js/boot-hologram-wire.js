@@ -11,7 +11,11 @@
 
 const CONTOUR_BIN_URL = new URL('../vendor/models/550w-contours-v2.bin', import.meta.url).href;
 const SCAN_IN_MS = 1050;
-const SCAN_CYCLE_MS = 2800;
+const LOOP_CYCLE_MS = 2600;
+const SUBSYS_CYCLE_MS = 3200;
+const SONAR_CYCLE_MS = 2200;
+const SURFACE_PHASE = { mount: 0, arm: 0.25, body: 0.5, optic: 0.75 };
+const SURFACE_TAG = { mount: 'MOUNT 01', arm: 'ARM 02', body: 'CHASSIS 03', optic: 'OPTIC 04' };
 
 let cachedAssetPromise = null;
 
@@ -156,16 +160,34 @@ export function createBootHologramWire(canvas, {
   let dpr = 1;
   let projectedGroups = [];
   let lensPt = { x: 0, y: 0 };
+  let modelScreenLeft = 0;
+  let modelScreenRight = 0;
   let modelScreenTop = 0;
   let modelScreenBot = 0;
+  let modelScreenMaxR = 120;
 
   function projectAll(w, h) {
     if (!asset || w <= 0 || h <= 0) return;
     const p = computeInterviewProjection(asset, w, h);
     const halfW = w * 0.5;
     const halfH = h * 0.5;
+
+    const lv = asset.lensView;
+    if (lv && lv[2] < -p.near) {
+      const inv = -1 / lv[2];
+      lensPt = {
+        x: (p.m0 * lv[0] * inv - p.m8) * halfW + halfW,
+        y: halfH - (p.m5 * lv[1] * inv - p.m9) * halfH,
+      };
+    } else {
+      lensPt = { x: halfW, y: halfH };
+    }
+
+    let minSx = w;
+    let maxSx = 0;
     let minSy = h;
     let maxSy = 0;
+    let maxR = 40;
 
     projectedGroups = asset.groups.map((g) => {
       const segs = g.segments;
@@ -173,6 +195,7 @@ export function createBootHologramWire(canvas, {
       const vc = g.vCoords;
       let valid = 0;
       const yKeep = new Float32Array(segs);
+      const rKeep = new Float32Array(segs);
       for (let s = 0; s < segs; s += 1) {
         const o = s * 6;
         const vz0 = vc[o + 2];
@@ -187,27 +210,36 @@ export function createBootHologramWire(canvas, {
         const k = valid * 4;
         pts[k] = sx0; pts[k + 1] = sy0; pts[k + 2] = sx1; pts[k + 3] = sy1;
         yKeep[valid] = g.yNorm[s];
+        const mx = (sx0 + sx1) * 0.5 - lensPt.x;
+        const my = (sy0 + sy1) * 0.5 - lensPt.y;
+        const dist = Math.hypot(mx, my);
+        rKeep[valid] = dist;
+        if (dist > maxR) maxR = dist;
+        if (sx0 < minSx) minSx = sx0;
+        if (sx1 < minSx) minSx = sx1;
+        if (sx0 > maxSx) maxSx = sx0;
+        if (sx1 > maxSx) maxSx = sx1;
         if (sy0 < minSy) minSy = sy0;
         if (sy1 < minSy) minSy = sy1;
         if (sy0 > maxSy) maxSy = sy0;
         if (sy1 > maxSy) maxSy = sy1;
         valid += 1;
       }
-      return { surface: g.surface, count: valid, pts, yNorm: yKeep };
+      return { surface: g.surface, count: valid, pts, yNorm: yKeep, rDist: rKeep };
     });
 
-    const lv = asset.lensView;
-    if (lv && lv[2] < -p.near) {
-      const inv = -1 / lv[2];
-      lensPt = {
-        x: (p.m0 * lv[0] * inv - p.m8) * halfW + halfW,
-        y: halfH - (p.m5 * lv[1] * inv - p.m9) * halfH,
-      };
-    } else {
-      lensPt = { x: halfW, y: halfH };
+    // Normalize radial distance 0..1 for outward optical calibration waves
+    const invMaxR = 1 / Math.max(40, maxR);
+    for (const grp of projectedGroups) {
+      const rd = grp.rDist;
+      for (let i = 0; i < grp.count; i += 1) rd[i] *= invMaxR;
     }
+
+    modelScreenLeft = Math.max(8, minSx);
+    modelScreenRight = Math.min(w - 8, Math.max(minSx + 40, maxSx));
     modelScreenTop = Math.max(0, minSy);
     modelScreenBot = Math.min(h, Math.max(minSy + 40, maxSy));
+    modelScreenMaxR = maxR;
   }
 
   function syncCanvasSize() {
@@ -243,21 +275,35 @@ export function createBootHologramWire(canvas, {
     const elapsed = staticMode ? SCAN_IN_MS : Math.max(0, now - startTs);
     const buildRaw = Math.min(1, elapsed / SCAN_IN_MS);
     const buildEase = 1 - Math.pow(1 - buildRaw, 3);
-    const sweepCycle = staticMode ? -1 : ((elapsed - SCAN_IN_MS) % SCAN_CYCLE_MS) / SCAN_CYCLE_MS;
-    const scanY = buildRaw < 1
-      ? modelScreenTop + (modelScreenBot - modelScreenTop) * buildEase
-      : (sweepCycle >= 0 ? modelScreenTop + (modelScreenBot - modelScreenTop) * sweepCycle : -100);
+    const loopElapsed = Math.max(0, elapsed - SCAN_IN_MS);
+    const cycleIdx = Math.floor(loopElapsed / LOOP_CYCLE_MS);
+    const cycleT = staticMode ? -1 : (loopElapsed % LOOP_CYCLE_MS) / LOOP_CYCLE_MS;
+    // Alternate smoothly between vertical CT slice wave (even cycles) and radial lens-outward energy wave (odd cycles)!
+    const isRadialLoop = buildRaw >= 1 && (cycleIdx % 2 === 1);
+    const wavePos = buildRaw < 1
+      ? buildEase
+      : (cycleT >= 0 ? (0.5 - 0.5 * Math.cos(Math.min(1, cycleT / 0.88) * Math.PI)) : -1);
+    const waveFade = buildRaw < 1 ? 1 : (cycleT > 0.88 ? Math.max(0, 1 - (cycleT - 0.88) / 0.12) : Math.min(1, cycleT / 0.08));
+    const bandHalf = buildRaw < 1 ? 0.075 : 0.085;
+    const subsysT = (loopElapsed % SUBSYS_CYCLE_MS) / SUBSYS_CYCLE_MS;
 
-    // Resolve live WE2 accent color & crimson optical eye color from tokens
     const cs = getComputedStyle(canvas);
     const eyeCol = cs.getPropertyValue('--we2-eye').trim() || '#e5281b';
+    const inkCol = cs.getPropertyValue('--we2-ink').trim() || '#f5f8fa';
 
+    // Pass 1: Base 10,650-segment authentic 550W orthogonal CAD blueprint + 4-module travelling breathe
     ctx.lineWidth = 1;
+    let activeSurface = 'body';
+    let bestModBoost = -1;
     for (const grp of projectedGroups) {
       if (hideMount && grp.surface === 'mount') continue;
       const isOptic = grp.surface === 'optic';
-      const baseAlpha = isOptic ? 0.80 : 0.44;
-      ctx.strokeStyle = `rgba(${wireRgb}, ${baseAlpha})`;
+      const ph = SURFACE_PHASE[grp.surface] ?? 0.5;
+      const dPh = Math.min(Math.abs(subsysT - ph), 1 - Math.abs(subsysT - ph));
+      const modBoost = staticMode || buildRaw < 1 ? 0 : Math.max(0, 1 - dPh / 0.24);
+      if (modBoost > bestModBoost) { bestModBoost = modBoost; activeSurface = grp.surface; }
+      const baseAlpha = (isOptic ? 0.76 : 0.40) + modBoost * (isOptic ? 0.14 : 0.16);
+      ctx.strokeStyle = `rgba(${wireRgb}, ${baseAlpha.toFixed(3)})`;
       ctx.beginPath();
       const pts = grp.pts;
       const yn = grp.yNorm;
@@ -269,7 +315,6 @@ export function createBootHologramWire(canvas, {
           ctx.lineTo(pts[k + 2], pts[k + 3]);
         }
       } else {
-        // Holographic top-down architectural blueprint draw-in
         for (let i = 0; i < cnt; i += 1) {
           if (yn[i] > buildEase) continue;
           const k = i * 4;
@@ -280,38 +325,135 @@ export function createBootHologramWire(canvas, {
       ctx.stroke();
     }
 
-    // Subtle crisp 1px horizontal optical scan-in / telemetry pass
-    if (!staticMode && scanY >= modelScreenTop && scanY <= modelScreenBot) {
-      const scanAlpha = buildRaw < 1 ? 0.72 : 0.24 * Math.sin(sweepCycle * Math.PI);
-      if (scanAlpha > 0.02) {
-        const halfSpan = Math.min(cssW * 0.34, 180);
-        const cx = lensPt.x || cssW * 0.5;
-        ctx.strokeStyle = `rgba(${wireRgb}, ${scanAlpha.toFixed(3)})`;
+    // Pass 2: Luminous volumetric CT / Radial contour highlight wave sweeping across real 550W geometry!
+    if (!staticMode && wavePos >= 0 && waveFade > 0.02) {
+      ctx.save();
+      ctx.strokeStyle = inkCol;
+      ctx.globalAlpha = (buildRaw < 1 ? 0.88 : 0.78) * waveFade;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      for (const grp of projectedGroups) {
+        if (hideMount && grp.surface === 'mount') continue;
+        const pts = grp.pts;
+        const metric = isRadialLoop ? grp.rDist : grp.yNorm;
+        const cnt = grp.count;
+        const lo = wavePos - bandHalf;
+        const hi = buildRaw < 1 ? wavePos : (wavePos + bandHalf);
+        for (let i = 0; i < cnt; i += 1) {
+          const m = metric[i];
+          if (m < lo || m > hi) continue;
+          const k = i * 4;
+          ctx.moveTo(pts[k], pts[k + 1]);
+          ctx.lineTo(pts[k + 2], pts[k + 3]);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Pass 3: Precision 1px aerospace CT scan cursor (vertical wave) OR radial calibration wavefront ring (radial wave)
+    if (!staticMode && wavePos >= 0 && waveFade > 0.02) {
+      if (!isRadialLoop) {
+        const scanY = Math.round(modelScreenTop + (modelScreenBot - modelScreenTop) * wavePos) + 0.5;
+        if (scanY >= modelScreenTop && scanY <= modelScreenBot) {
+          const pad = Math.min(26, cssW * 0.04);
+          const xL = Math.max(8, modelScreenLeft - pad);
+          const xR = Math.min(cssW - 8, modelScreenRight + pad);
+          ctx.save();
+          ctx.strokeStyle = `rgba(${wireRgb}, ${(0.72 * waveFade).toFixed(3)})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(xL, scanY);
+          ctx.lineTo(xR, scanY);
+          // Crisp 5px end registration ticks
+          ctx.moveTo(xL, scanY - 4); ctx.lineTo(xL, scanY + 4);
+          ctx.moveTo(xR, scanY - 4); ctx.lineTo(xR, scanY + 4);
+          ctx.stroke();
+          if (cssW >= 320) {
+            ctx.font = '600 9px "JetBrains Mono", monospace';
+            ctx.fillStyle = `rgba(${wireRgb}, ${(0.82 * waveFade).toFixed(3)})`;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'bottom';
+            const tag = buildRaw < 1
+              ? `SCAN ${Math.round(buildEase * 100)}%`
+              : `${SURFACE_TAG[activeSurface] || 'SYNC'} · Y${wavePos.toFixed(2)}`;
+            ctx.fillText(tag, xR - 4, scanY - 3);
+          }
+          ctx.restore();
+        }
+      } else {
+        const ringR = Math.max(10, modelScreenMaxR * wavePos);
+        ctx.save();
+        ctx.strokeStyle = `rgba(${wireRgb}, ${(0.58 * waveFade).toFixed(3)})`;
         ctx.lineWidth = 1;
+        ctx.setLineDash([8, 5]);
         ctx.beginPath();
-        ctx.moveTo(cx - halfSpan, Math.round(scanY) + 0.5);
-        ctx.lineTo(cx + halfSpan, Math.round(scanY) + 0.5);
+        ctx.arc(lensPt.x, lensPt.y, ringR, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.restore();
       }
     }
 
-    // Authentic 550W crimson optical iris charge reticle at exact lensWorld projection
+    // Pass 4: Dual counter-rotating 550W crimson optical iris reticle + expanding sonar lock rings at exact lensPt
     if (lensPt.x > 0 && lensPt.y > 0) {
-      const pulse = staticMode ? 0.65 : 0.52 + 0.48 * Math.sin(elapsed * 0.0042);
+      const pulse = staticMode ? 0.65 : 0.5 + 0.5 * Math.sin(elapsed * 0.0046);
       const rCore = Math.max(4, Math.min(9, cssH * 0.011));
-      const rRing = rCore * (2.2 + 0.35 * pulse);
+      const rInner = rCore * (2.1 + 0.25 * pulse);
+      const rOuter = rCore * 3.45;
+      const rotCw = staticMode ? 0 : elapsed * 0.0009;
+      const rotCcw = staticMode ? 0 : -elapsed * 0.00062;
+
       ctx.save();
-      ctx.strokeStyle = eyeCol;
-      ctx.globalAlpha = 0.35 + 0.45 * pulse;
+      ctx.translate(lensPt.x, lensPt.y);
+
+      // Expanding crimson/cyan sonar ping from MOSS lens (foreshadowing the real 3D radial pulse!)
+      if (!staticMode) {
+        const sonarT = (elapsed % SONAR_CYCLE_MS) / SONAR_CYCLE_MS;
+        const sonarR = rCore * 1.4 + sonarT * Math.min(modelScreenMaxR * 0.58, rCore * 14);
+        const sonarA = Math.pow(1 - sonarT, 1.8) * 0.45;
+        if (sonarA > 0.02) {
+          ctx.strokeStyle = eyeCol;
+          ctx.globalAlpha = sonarA;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(0, 0, sonarR, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      // Outer 4-quadrant counter-rotating lock arcs
+      ctx.save();
+      ctx.rotate(rotCcw);
+      ctx.strokeStyle = `rgba(${wireRgb}, 0.72)`;
+      ctx.globalAlpha = 1;
       ctx.lineWidth = 1;
+      for (let q = 0; q < 4; q += 1) {
+        const a0 = q * (Math.PI * 0.5) + 0.22;
+        ctx.beginPath();
+        ctx.arc(0, 0, rOuter, a0, a0 + 0.68);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Inner clockwise dashed crimson vernier ring
+      ctx.save();
+      ctx.rotate(rotCw);
+      ctx.strokeStyle = eyeCol;
+      ctx.globalAlpha = 0.45 + 0.45 * pulse;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      ctx.arc(lensPt.x, lensPt.y, rRing, 0, Math.PI * 2);
+      ctx.arc(0, 0, rInner, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.restore();
+
+      // Crimson optical core
       ctx.fillStyle = eyeCol;
-      ctx.globalAlpha = 0.75 + 0.25 * pulse;
+      ctx.globalAlpha = 0.78 + 0.22 * pulse;
       ctx.beginPath();
-      ctx.arc(lensPt.x, lensPt.y, rCore * 0.55, 0, Math.PI * 2);
+      ctx.arc(0, 0, rCore * 0.55, 0, Math.PI * 2);
       ctx.fill();
+
       ctx.restore();
     }
   }
