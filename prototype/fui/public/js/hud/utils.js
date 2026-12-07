@@ -39,11 +39,4 @@ export function safePopupUrl(raw) {
   return /^(?:https?:|blob:)/i.test(s) ? s : '';
 }
 
-export function escapeHtml(str) {
-  return String(str ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
+export { escapeHtml } from '../../../../fui-core/text-utils.js';
