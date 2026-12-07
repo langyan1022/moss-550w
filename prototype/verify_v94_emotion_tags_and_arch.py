@@ -527,6 +527,7 @@ const assetUrl = (p) => pathToFileURL(join(root, p)).href;
 let src = await readFile(new URL(assetUrl('fui/public/js/voice-audio-utils.js')), 'utf8');
 src = src
   .replace('/static/speech-delivery.js?v=v5-erhua', assetUrl('static/speech-delivery.js'))
+  .replace('../../../fui-core/speech-utils.js', assetUrl('fui-core/speech-utils.js'))
   .replace('./safe-web.js', assetUrl('fui/public/js/safe-web.js'));
 const mod = await import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
 const { stripInlineEmotionMarkup, selectLeadingSpeechCandidate } = mod;

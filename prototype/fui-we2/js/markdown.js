@@ -8,6 +8,10 @@
  * - Code blocks include language badge, line count, and 1-click Copy button.
  */
 
+import { isTrustedBilibiliUrl } from '../../fui-core/media-utils.js';
+
+export { isTrustedBilibiliUrl };
+
 const HTML_ESCAPE_MAP = {
   '&': '&amp;',
   '<': '&lt;',
@@ -16,27 +20,11 @@ const HTML_ESCAPE_MAP = {
   "'": '&#39;',
 };
 
-const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
 const SAFE_HTTP_RE = /^https?:\/\/[^\s<>"'`]+$/i;
 
 export function escapeHtml(str) {
   if (str === null || str === undefined) return '';
   return String(str).replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch]);
-}
-
-export function isTrustedBilibiliUrl(url) {
-  const raw = String(url || '').trim();
-  if (!raw) return false;
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:') return false;
-    if (parsed.hostname !== 'player.bilibili.com') return false;
-    if (parsed.pathname !== '/player.html') return false;
-    const bvid = (parsed.searchParams.get('bvid') || '').trim();
-    return BVID_RE.test(bvid);
-  } catch {
-    return false;
-  }
 }
 
 export async function copyText(str) {

@@ -12,6 +12,29 @@
  */
 import { segs } from '../vendor/we2/we2.js';
 import { speechSegments } from '/static/speech-delivery.js?v=v5-erhua';
+import {
+  SPEAKER_KEY,
+  SPEECH_SPACE_KEY,
+  LEGACY_SPATIAL_KEY,
+  SPEECH_SPEED_KEY,
+  DEFAULT_SPEECH_SPEED,
+  DEFAULT_SPEECH_ROOM,
+  clampSpeechSpeed,
+  readSpeechSpeed,
+  clampSpeechRoom,
+  readSpeechRoom,
+  readSpeakerId,
+  parseLrc,
+  findLrcLine,
+  encodePcmWav,
+} from '../../fui-core/speech-utils.js';
+import { stripDevicePrefix as stripMicPrefix } from '../../fui-core/audio-routing.js';
+import {
+  BVID_RE,
+  resolveBvid,
+  buildBilibiliEmbedSrc as buildBilibiliSrc,
+  resolveMediaUrl,
+} from '../../fui-core/media-utils.js';
 import { escapeHtml, isTrustedBilibiliUrl } from './markdown.js';
 import { renderLeftGeoHtml } from './weather-geo-we2.js';
 import {
@@ -20,21 +43,14 @@ import {
   stripEmoTags,
 } from './voice-duplex.js';
 
+export { parseLrc, findLrcLine, encodePcmWav };
+
 const GIB = 1024 ** 3;
 const SEG_COUNT = 20;
 const MIC_SEG_COUNT = 16;
 const AUTOSPEAK_KEY = 'moss.we2.autospeak';
-const SPEAKER_KEY = 'moss-fui.speaker';
-const SPEECH_SPACE_KEY = 'moss.speech.space.percent';
-const LEGACY_SPATIAL_KEY = 'moss-fui.voice-spatial';
-const SPEECH_SPEED_KEY = 'moss.speech.speed';
-const DEFAULT_SPEECH_SPEED = 1.0;
-const DEFAULT_SPEECH_ROOM = 100;
-const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
 const SPEEDS = [1, 1.25, 1.5, 2, 0.75];
 const SLEEP_STEPS = [0, 15, 30, 60];
-
-const DEFAULT_PREFIX_RE = /^(?:默认(?:值|设备)?|通信设备|default(?:\s*-\s*|\s*device\s*-\s*)?)\s*[-–—:]\s*/i;
 
 function fmtClock(isoOrMs) {
   if (!isoOrMs) return '--:--:--';
@@ -52,182 +68,11 @@ function fmtMmSs(sec) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function stripMicPrefix(label) {
-  return String(label || '').replace(DEFAULT_PREFIX_RE, '').trim();
-}
-
-function readSpeakerId() {
-  try { return String(localStorage.getItem(SPEAKER_KEY) || '').trim(); } catch { return ''; }
-}
-
-function clampSpeechSpeed(raw) {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return DEFAULT_SPEECH_SPEED;
-  return Math.max(0.85, Math.min(1.25, Math.round(n * 20) / 20));
-}
-
-function clampSpeechRoom(raw) {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return DEFAULT_SPEECH_ROOM;
-  return Math.max(0, Math.min(150, Math.round(n / 5) * 5));
-}
-
-function readSpeechRoom() {
-  try {
-    const raw = localStorage.getItem(SPEECH_SPACE_KEY) ?? localStorage.getItem(LEGACY_SPATIAL_KEY);
-    return raw === null || raw === '' ? DEFAULT_SPEECH_ROOM : clampSpeechRoom(raw);
-  } catch {
-    return DEFAULT_SPEECH_ROOM;
-  }
-}
-
-function readSpeechSpeed() {
-  try {
-    const raw = localStorage.getItem(SPEECH_SPEED_KEY);
-    return raw === null || raw === '' ? DEFAULT_SPEECH_SPEED : clampSpeechSpeed(raw);
-  } catch {
-    return DEFAULT_SPEECH_SPEED;
-  }
-}
-
 function makePlayId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
   return `we2-${Date.now().toString(36)}-${Math.floor(performance.now() * 1000).toString(36)}`;
-}
-
-/** Parse raw LRC string or normalized array into sorted [{ time, text }]. */
-export function parseLrc(raw) {
-  if (Array.isArray(raw)) {
-    return raw
-      .filter((item) => item && typeof item === 'object')
-      .map((item) => ({
-        time: Number.isFinite(Number(item.time)) ? Number(item.time) : (Number(item.time_s) || 0),
-        text: String(item.text ?? '').trim(),
-      }))
-      .filter((item) => item.text)
-      .sort((a, b) => a.time - b.time);
-  }
-  if (typeof raw !== 'string' || !raw.trim()) return [];
-  const tagRe = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
-  const out = [];
-  for (const line of raw.split(/\r?\n/)) {
-    tagRe.lastIndex = 0;
-    const times = [];
-    let match;
-    while ((match = tagRe.exec(line)) !== null) {
-      const mins = Number(match[1]);
-      const secs = Number(match[2]);
-      const fracRaw = match[3] || '';
-      const frac = fracRaw ? Number(fracRaw) / (10 ** fracRaw.length) : 0;
-      times.push(mins * 60 + secs + frac);
-    }
-    if (!times.length) continue;
-    const text = line.replace(tagRe, '').trim();
-    if (!text) continue;
-    for (const time of times) out.push({ time, text });
-  }
-  return out.sort((a, b) => a.time - b.time);
-}
-
-/** Locate active & next LRC lyric lines for playback timestamp `sec`. */
-export function findLrcLine(lines, sec) {
-  if (!Array.isArray(lines) || !lines.length) {
-    return { index: -1, line: '', nextLine: '' };
-  }
-  const tSec = Number.isFinite(Number(sec)) ? Number(sec) : 0;
-  let idx = -1;
-  for (let i = 0; i < lines.length; i += 1) {
-    if ((Number(lines[i]?.time) || 0) <= tSec + 0.15) idx = i;
-    else break;
-  }
-  if (idx < 0) idx = 0;
-  return {
-    index: idx,
-    line: String(lines[idx]?.text || ''),
-    nextLine: String(lines[idx + 1]?.text || ''),
-  };
-}
-
-/** Pure JS 16 kHz mono 16-bit PCM WAV encoder. */
-export function encodePcmWav(chunks, sampleRate = 48000) {
-  const total = chunks.reduce((sum, c) => sum + c.length, 0);
-  const samples = new Float32Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    samples.set(chunk, offset);
-    offset += chunk.length;
-  }
-  const targetRate = 16000;
-  const srcRate = Math.max(8000, Number(sampleRate) || 48000);
-  const count = Math.floor((total * targetRate) / srcRate);
-  const buffer = new ArrayBuffer(44 + count * 2);
-  const view = new DataView(buffer);
-  const writeStr = (pos, s) => {
-    for (let i = 0; i < s.length; i += 1) view.setUint8(pos + i, s.charCodeAt(i));
-  };
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + count * 2, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, targetRate, true);
-  view.setUint32(28, targetRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, 'data');
-  view.setUint32(40, count * 2, true);
-
-  for (let i = 0; i < count; i += 1) {
-    const a = Math.floor((i * srcRate) / targetRate);
-    const b = Math.min(total, Math.max(a + 1, Math.floor(((i + 1) * srcRate) / targetRate)));
-    let acc = 0;
-    for (let j = a; j < b; j += 1) acc += samples[j];
-    const v = Math.max(-1, Math.min(1, acc / (b - a)));
-    view.setInt16(44 + i * 2, Math.round(v * (v < 0 ? 32768 : 32767)), true);
-  }
-  return new Blob([buffer], { type: 'audio/wav' });
-}
-
-function resolveBvid(item) {
-  const direct = String(item?.bvid || '').trim();
-  if (BVID_RE.test(direct)) return direct;
-  const candidate = String(item?.embed_url || item?.url || '').trim();
-  if (candidate && isTrustedBilibiliUrl(candidate)) {
-    try {
-      const bvid = (new URL(candidate).searchParams.get('bvid') || '').trim();
-      return BVID_RE.test(bvid) ? bvid : '';
-    } catch { return ''; }
-  }
-  return '';
-}
-
-function buildBilibiliSrc(bvid, { autoplay = true, page = 1, startS = 0 } = {}) {
-  if (!BVID_RE.test(bvid)) return '';
-  const p = Math.max(1, Math.floor(Number(page) || 1));
-  const t = Math.max(0, Math.floor(Number(startS) || 0));
-  const params = new URLSearchParams({
-    bvid,
-    p: String(p),
-    autoplay: autoplay ? '1' : '0',
-    danmaku: '0',
-    high_quality: '1',
-    as_wide: '1',
-  });
-  if (t > 0) params.set('t', String(t));
-  const u = `https://player.bilibili.com/player.html?${params.toString()}`;
-  return isTrustedBilibiliUrl(u) ? u : '';
-}
-
-function resolveMediaUrl(item) {
-  if (!item) return '';
-  const direct = String(item.url || item.stream_url || '').trim();
-  if (direct) return direct;
-  if (item.media_id) return `/media/${encodeURIComponent(item.media_id)}`;
-  return '';
 }
 
 function splitLongPiece(piece, maxLen = 120) {

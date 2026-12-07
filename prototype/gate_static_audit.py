@@ -19,6 +19,7 @@ from time import perf_counter
 ROOT = Path(__file__).resolve().parent
 MAX_ACTIVE_VERIFIERS = 59
 FUI_PUBLIC = ROOT / "fui" / "public"
+FUI_CORE = ROOT / "fui-core"
 FUI_LINT = Path(
     os.environ.get("MOSS_FUI_LINT")
     or (Path.home() / ".gemini" / "config" / "skills" / "wandering-earth-fui-design" / "scripts" / "fui_lint.py")
@@ -112,6 +113,9 @@ FILE_LINE_LIMITS = {
     "cpu_tts_benchmark.py": 200,
     "runs_retention.py": 180,
     "release_gate.py": 999,
+    "fui-core/speech-utils.js": 240,
+    "fui-core/audio-routing.js": 200,
+    "fui-core/media-utils.js": 120,
     "fui/public/js/app.js": 920,
     "fui/public/js/app-shortcuts.js": 280,
     "fui/public/js/brain-deck.js": 880,
@@ -472,10 +476,15 @@ _JS_FORBIDDEN_EVAL_RE = re.compile(r"\b(?:eval|new\s+Function)\s*\(")
 
 
 def audit_js_esm_hygiene(fui_public: Path = FUI_PUBLIC) -> dict:
-    """Verify relative ESM imports exist, zero circular ESM dependencies, and zero eval/new Function in fui/public/js."""
+    """Verify relative ESM imports exist, zero circular ESM dependencies, and zero eval/new Function in fui/public/js + fui-core."""
     js_dir = fui_public / "js"
-    js_files = sorted(js_dir.rglob("*.js")) if js_dir.is_dir() else []
+    core_dir = ROOT / "fui-core"
+    js_files = (
+        (sorted(js_dir.rglob("*.js")) if js_dir.is_dir() else [])
+        + (sorted(core_dir.rglob("*.js")) if core_dir.is_dir() else [])
+    )
     fui_root_resolved = fui_public.resolve()
+    core_root_resolved = core_dir.resolve()
 
     violations: list[str] = []
     graph: dict[Path, list[tuple[Path, int]]] = {}
@@ -487,11 +496,16 @@ def audit_js_esm_hygiene(fui_public: Path = FUI_PUBLIC) -> dict:
             return (src_file.parent / clean).resolve()
         if clean.startswith("/js/"):
             return (fui_public / clean.lstrip("/")).resolve()
+        if clean.startswith("/fui-core/"):
+            return (core_dir / clean[len("/fui-core/"):]).resolve()
         return None
+
+    def _in_allowed_root(target: Path) -> bool:
+        return target.is_relative_to(fui_root_resolved) or target.is_relative_to(core_root_resolved)
 
     for jf in js_files:
         jf_resolved = jf.resolve()
-        rel = jf.relative_to(js_dir).as_posix()
+        rel = jf.relative_to(ROOT).as_posix() if jf_resolved.is_relative_to(core_root_resolved) else jf.relative_to(js_dir).as_posix()
         raw_src = jf.read_text(encoding="utf-8")
 
         no_str_src = _strip_js_comments_and_strings(raw_src, strip_strings=True)
@@ -511,7 +525,7 @@ def audit_js_esm_hygiene(fui_public: Path = FUI_PUBLIC) -> dict:
                 continue
             imports_checked += 1
             line_no = no_cmt_src[:kw_pos].count("\n") + 1
-            if not target.is_file() or not target.is_relative_to(fui_root_resolved):
+            if not target.is_file() or not _in_allowed_root(target):
                 violations.append(f"{rel}:{line_no} broken ESM import '{spec}'")
             else:
                 edges.append((target, line_no))
@@ -523,7 +537,7 @@ def audit_js_esm_hygiene(fui_public: Path = FUI_PUBLIC) -> dict:
                 continue
             imports_checked += 1
             line_no = no_cmt_src[: m_dyn.start()].count("\n") + 1
-            if not target.is_file() or not target.is_relative_to(fui_root_resolved):
+            if not target.is_file() or not _in_allowed_root(target):
                 violations.append(f"{rel}:{line_no} broken dynamic ESM import '{spec}'")
 
         graph[jf_resolved] = edges
@@ -848,6 +862,7 @@ def run_stage_static():
     js_files = (
         sorted((FUI_PUBLIC / "js").rglob("*.js"))
         + ([FUI_PUBLIC / "sw.js"] if (FUI_PUBLIC / "sw.js").is_file() else [])
+        + (sorted(FUI_CORE.rglob("*.js")) if FUI_CORE.is_dir() else [])
         + (sorted(we2_js_dir.rglob("*.js")) if we2_js_dir.is_dir() else [])
         + sorted((ROOT / "static").glob("*.js"))
     )

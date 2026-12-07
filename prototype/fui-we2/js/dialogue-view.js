@@ -14,6 +14,7 @@
  *     destroy()
  *   }
  */
+import { resolveTurnSpeakOpts, stripEmoTags as stripCoreEmoTags } from '../../fui-core/speech-utils.js';
 import { copyText, escapeHtml, isTrustedBilibiliUrl, renderMarkdown } from './markdown.js';
 
 const THINK_STAGES = [
@@ -79,10 +80,7 @@ function nextOperationId() {
 }
 
 export function stripEmoTags(raw) {
-  return String(raw || '')
-    .replace(/\[(?:emo|emotion)\s*[:=]\s*[^\]]+\]\s*/gi, '')
-    .replace(/\[(?:emo|emotion)\s*[:=][^\]]*$/gi, '')
-    .trim();
+  return stripCoreEmoTags(raw, { streaming: true });
 }
 
 function formatClock(iso) {
@@ -2077,9 +2075,7 @@ export function createDialogueView(rootEl, {
       speakBtn.className = 'we2-key we2-moss-key-sm';
       speakBtn.textContent = '朗读';
       speakBtn.addEventListener('click', () => {
-        const emoId = typeof turn.emotion === 'object' ? String(turn.emotion?.id || '') : String(turn.emotion || '');
-        const category = String(turn.narration?.category || turn.emotion?.voice_category || 'reply');
-        onSpeak?.(replyText, { turnId: turn.id, emotion: emoId, category });
+        onSpeak?.(replyText, { turnId: turn.id, ...resolveTurnSpeakOpts(turn) });
       });
 
       actionsEl.append(copyBtn, speakBtn);

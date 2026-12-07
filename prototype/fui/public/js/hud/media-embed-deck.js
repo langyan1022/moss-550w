@@ -4,42 +4,13 @@
  */
 import { t } from '../i18n.js';
 import { escapeHtml } from './utils.js';
+import {
+  isTrustedBilibiliUrl as isTrustedBilibiliEmbed,
+  buildBilibiliEmbedSrc,
+  resolveBvid,
+} from '../../../../fui-core/media-utils.js';
 
-const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
-const BILI_HOST = 'player.bilibili.com';
-const BILI_PATH = '/player.html';
-
-export function isTrustedBilibiliEmbed(url) {
-  const raw = String(url || '').trim();
-  if (!raw) return false;
-  try {
-    const u = new URL(raw);
-    return u.protocol === 'https:' && u.hostname === BILI_HOST && u.pathname === BILI_PATH && BVID_RE.test((u.searchParams.get('bvid') || '').trim());
-  } catch { return false; }
-}
-
-export function buildBilibiliEmbedSrc(bvid, { autoplay = true, danmaku = false, highQuality = true, page = 1, startS = 0 } = {}) {
-  const clean = String(bvid || '').trim();
-  if (!BVID_RE.test(clean)) return '';
-  const safePage = Math.max(1, Math.floor(Number(page) || 1));
-  const safeStart = Math.max(0, Math.floor(Number(startS) || 0));
-  const params = new URLSearchParams({
-    bvid: clean, p: String(safePage), autoplay: autoplay ? '1' : '0',
-    danmaku: danmaku ? '1' : '0', high_quality: highQuality ? '1' : '0', as_wide: '1',
-  });
-  if (safeStart > 0) params.set('t', String(safeStart));
-  return `https://${BILI_HOST}${BILI_PATH}?${params.toString()}`;
-}
-
-function resolveBvid(selected) {
-  const direct = String(selected?.bvid || '').trim();
-  if (BVID_RE.test(direct)) return direct;
-  if (!isTrustedBilibiliEmbed(selected?.embed_url)) return '';
-  try {
-    const fromUrl = (new URL(selected.embed_url).searchParams.get('bvid') || '').trim();
-    return BVID_RE.test(fromUrl) ? fromUrl : '';
-  } catch { return ''; }
-}
+export { isTrustedBilibiliEmbed, buildBilibiliEmbedSrc };
 
 export function mountBilibiliEmbedDeck({ card, mediaStage, selected = null, items = [], selIdx = -1, m = {}, autoplay = true, onSelectQueueItem, onSearchResults }) {
   const doc = mediaStage.ownerDocument;

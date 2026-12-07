@@ -13,6 +13,7 @@
  *  - Clean pagehide resource teardown
  */
 import { blink, frozen, logos, setFrozen } from '../vendor/we2/we2.js';
+import { resolveTurnSpeakOpts } from '../../fui-core/speech-utils.js';
 import * as themeStore from './theme-store.js';
 import * as i18n from './i18n-we2.js';
 import { createWe2Api } from './api.js';
@@ -640,15 +641,9 @@ api = createWe2Api({
         if (voiceDuplex?.isMeetingMuted?.()) {
           modals?.showToast?.('当前处于静音状态，MOSS 已跳过自动播报 — 点击顶部「静音」或按 Ctrl+Shift+M 恢复。', 'signal');
         } else if (typeof telemetryVox?.speakBatch === 'function') {
-          void telemetryVox.speakBatch(last.reply, {
-            emotion: last.emotion?.id || '',
-            category: last.narration?.category || last.emotion?.voice_category || 'reply',
-          });
+          void telemetryVox.speakBatch(last.reply, resolveTurnSpeakOpts(last));
         } else {
-          void telemetryVox.speak(last.reply, {
-            emotion: last.emotion?.id || '',
-            category: last.narration?.category || last.emotion?.voice_category || 'reply',
-          });
+          void telemetryVox.speak(last.reply, resolveTurnSpeakOpts(last));
         }
       }
     }

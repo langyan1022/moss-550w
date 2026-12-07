@@ -25,6 +25,7 @@ PROXY_PREFIXES = (
     "/ws/",
     "/media/",
     "/fui/",
+    "/fui-core/",
     "/drafts/",
     "/conversation-assets/",
     "/static/",

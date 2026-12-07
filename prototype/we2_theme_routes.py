@@ -137,6 +137,9 @@ def install_we2_theme_routes(
     routes: list[web.AbstractRouteDef] = [
         web.get("/api/wireframes", api_wireframes),
     ]
+    fui_core_dir = root_dir / "fui-core"
+    if fui_core_dir.is_dir():
+        routes.append(web.static("/fui-core", fui_core_dir, follow_symlinks=False))
 
     if we2_dir.is_dir():
         async def we2_stage_view(_request: web.Request) -> web.StreamResponse:

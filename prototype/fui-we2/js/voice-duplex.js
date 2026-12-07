@@ -11,42 +11,34 @@
  *  - Pure stripEmoTags() helper removing [EMO:*] markup outside code spans.
  */
 
+import { stripEmoTags } from '../../fui-core/speech-utils.js';
+import {
+  isSpeakerSinkSupported,
+  scoreMicDevice,
+  rankMicDevices,
+  scoreSpeakerDevice,
+  rankSpeakerDevices,
+  applySinkIdToTarget,
+} from '../../fui-core/audio-routing.js';
+
+export {
+  stripEmoTags,
+  isSpeakerSinkSupported,
+  scoreMicDevice,
+  rankMicDevices,
+  scoreSpeakerDevice,
+  rankSpeakerDevices,
+  applySinkIdToTarget,
+};
+
 const MIC_STORAGE_KEY = 'moss-fui.mic';
 const SPEAKER_STORAGE_KEY = 'moss-fui.speaker';
 const DEFAULT_OUTPUT_RATE = 24000;
 const UPLINK_SAMPLE_RATE = 16000;
 const ECHO_TAIL_MS = 450;
 
-const VIRTUAL_MIC_RE = /stereo\s*mix|立体声混音|what u hear|vb-?audio|cable\s*(?:output|input|a|b)|voicemeeter|virtual\s*audio|虚拟(?:音频|麦克风|声卡|设备|线路)|网易虚拟|内录|steam\s*streaming|blackhole|soundflower|loopback|obs\s*(?:audio|virtual)|scream|line[\s-]*in|线路输入/i;
-const DEDICATED_MIC_RE = /usb.*(?:mic|audio|headset|condenser|dac)|blue\s*(?:yeti|snowball)|shure|rode|elgato|hyperx|razer|sennheiser|audio-?technica|fifine|maono|dji\s*mic|logitech.*(?:pro|g\d|headset|zone)|jabra|poly|plantronics|steelseries|sony.*wh|airpods|耳麦|头戴式|外接麦克风|独立麦克风|桌面麦克风|领夹/i;
-const BT_HANDSFREE_RE = /hands-?free|hf\s*audio|\bhfp\b|\bhsp\b|ag\s*audio|蓝牙免提/i;
-const ARRAY_MIC_RE = /microphone\s*array|realtek|intel.*smart\s*sound|amd\s*audio|conexant|synaptics|cirrus|macbook|internal|built-?in|麦克风阵列|内置麦克风/i;
-const WEBCAM_MIC_RE = /webcam|camera|brio|c920|c922|c930|streamcam|摄像头|display\s*audio/i;
-const DEDICATED_SPEAKER_RE = /usb.*(?:audio|dac|headset|speaker|sound)|headphone|headset|earphone|airpods|sony.*wh|bose|sennheiser|beyer|audio-?technica|focusrite|scarlett|fiio|shure|jabra|steelseries|logitech.*(?:pro|g\d|headset|zone)|hyperx|razer|耳机|头戴|耳麦|外接音箱|外置声卡/i;
-const BUILTIN_SPEAKER_RE = /speakers?|realtek|intel.*smart\s*sound|amd\s*audio|conexant|synaptics|macbook|internal|built-?in|hdmi|displayport|monitor|nvidia\s*high\s*definition|扬声器|内置扬声器|显示器/i;
-const DEFAULT_PREFIX_RE = /^(?:default|默认(?:值|设备)?|communications|通信)\s*[-–:]\s*(.+)$/i;
-
-const EMOTION_IDS_PAT = 'calm|focused|analytical|whisper|warm|empathetic|encouraging|proud|happy|amused|playful|sarcastic|curious|surprised|awe|somber|alert|urgent';
-const CODE_SPLIT_RE = /(```[\s\S]*?```|`[^`\n]+`)/g;
-const PREFIXED_EMO_RE = /\[(?:emo|emotion)\s*[:=]\s*[A-Za-z0-9_-]{1,24}\s*\](?!\s*[\(\[])/gi;
-const BARE_EMO_RE = new RegExp(`\\[(?:${EMOTION_IDS_PAT})\\](?!\\s*[\\(\\[])`, 'gi');
-
 const HARD_STOP_RE = /^(?:(?:嗯{1,2}|好|行|对)[，,、\s]*)?(?:等一下|等一等|等等|停|停下|停一下|先停|先停一下|停止|停止播报|(?:先)?别(?:继续)?(?:说|讲|播|播报)了|不用(?:继续)?(?:说|讲|播|播报)了|不要(?:继续)?(?:说|讲|播|播报)了|打住|暂停(?:播报)?|闭嘴|stop|wait|hold\s+on|pause)$/iu;
 const BACKCHANNEL_RE = /^(?:(?:嗯[，,、\s]*){1,3}|嗯哼|(?:嗯{1,2}[，,、\s]*)?(?:对(?:对|的)?|好(?:好|的)?|行(?:行)?|明白(?:了)?|知道了|了解了?|懂了|收到|没错|是的|哦{1,2}|噢{1,2}|(?:你)?继续(?:说|讲|播|播报)?(?:吧)?)|ok|okay|got\s+it|go\s+on|continue)$/iu;
-
-/** Strip [EMO:*] and canonical [emotion] tags before speech or caption display, keeping code intact. */
-export function stripEmoTags(text) {
-  const raw = String(text ?? '');
-  if (!raw) return '';
-  const parts = raw.split(CODE_SPLIT_RE);
-  for (let i = 0; i < parts.length; i += 2) {
-    parts[i] = parts[i]
-      .replace(PREFIXED_EMO_RE, '')
-      .replace(BARE_EMO_RE, '')
-      .replace(/[ \t]{2,}/g, ' ');
-  }
-  return parts.join('').replace(/^[ \t]+/gm, '').trim();
-}
 
 function readStorage(key) {
   try { return String(localStorage.getItem(key) || '').trim(); } catch { return ''; }
@@ -57,111 +49,6 @@ function writeStorage(key, val) {
     if (val) localStorage.setItem(key, val);
     else localStorage.removeItem(key);
   } catch { /* storage unavailable */ }
-}
-
-function extractDefaultSuffix(devices = [], kind = 'audioinput') {
-  for (const d of devices) {
-    if (d?.kind === kind && d.deviceId === 'default' && d.label) {
-      const m = DEFAULT_PREFIX_RE.exec(String(d.label).trim());
-      if (m && m[1]) return m[1].trim().toLowerCase();
-    }
-  }
-  return '';
-}
-
-export function isSpeakerSinkSupported(AudioCtx = globalThis.AudioContext, AudioEl = globalThis.HTMLMediaElement) {
-  return Boolean(typeof AudioCtx?.prototype?.setSinkId === 'function' || typeof AudioEl?.prototype?.setSinkId === 'function');
-}
-
-export function scoreMicDevice(device, index = 0, { defaultSuffix = '' } = {}) {
-  const label = String(device?.label || '').trim();
-  const id = String(device?.deviceId || '');
-  if (!id || id === 'default' || id === 'communications') {
-    return { score: -10, tier: 'system', virtual: false, isSystemDefault: false };
-  }
-  let score = 16;
-  let tier = 'standard';
-  let virtual = false;
-  if (!label) { score = 5; tier = 'unknown'; }
-  else if (VIRTUAL_MIC_RE.test(label)) { score = -80; tier = 'virtual'; virtual = true; }
-  else if (BT_HANDSFREE_RE.test(label)) { score = -18; tier = 'bluetooth_hf'; }
-  else if (DEDICATED_MIC_RE.test(label)) { score = 40; tier = 'dedicated'; }
-  else if (ARRAY_MIC_RE.test(label)) { score = 24; tier = 'array'; }
-  else if (WEBCAM_MIC_RE.test(label)) { score = 10; tier = 'webcam'; }
-  const isSystemDefault = Boolean(defaultSuffix && label && label.toLowerCase() === defaultSuffix);
-  if (isSystemDefault && !virtual) score += 8;
-  score -= index * 0.05;
-  return { score: Math.round(score * 100) / 100, tier, virtual, isSystemDefault };
-}
-
-export function rankMicDevices(devices = []) {
-  const defaultSuffix = extractDefaultSuffix(devices, 'audioinput');
-  const seen = new Set();
-  const ranked = [];
-  let idx = 0;
-  for (const d of devices) {
-    if (!d || d.kind !== 'audioinput') continue;
-    const id = String(d.deviceId || '');
-    if (!id || id === 'default' || id === 'communications' || seen.has(id)) continue;
-    seen.add(id);
-    const meta = scoreMicDevice(d, idx++, { defaultSuffix });
-    ranked.push({ id, deviceId: id, groupId: d.groupId || '', label: String(d.label || '').trim(), ...meta });
-  }
-  ranked.sort((a, b) => b.score - a.score);
-  return ranked.map((item, pos) => ({ ...item, recommended: pos === 0 && !item.virtual }));
-}
-
-export function scoreSpeakerDevice(device, index = 0, { defaultSuffix = '' } = {}) {
-  const label = String(device?.label || '').trim();
-  const id = String(device?.deviceId || '');
-  if (!id || id === 'default' || id === 'communications') {
-    return { score: -10, tier: 'system', virtual: false, isSystemDefault: false };
-  }
-  let score = 16;
-  let tier = 'standard';
-  let virtual = false;
-  if (!label) { score = 5; tier = 'unknown'; }
-  else if (VIRTUAL_MIC_RE.test(label)) { score = -80; tier = 'virtual'; virtual = true; }
-  else if (BT_HANDSFREE_RE.test(label)) { score = -18; tier = 'bluetooth_hf'; }
-  else if (DEDICATED_SPEAKER_RE.test(label)) { score = 40; tier = 'dedicated'; }
-  else if (BUILTIN_SPEAKER_RE.test(label)) { score = 24; tier = 'builtin'; }
-  const isSystemDefault = Boolean(defaultSuffix && label && label.toLowerCase() === defaultSuffix);
-  if (isSystemDefault && !virtual) score += 8;
-  score -= index * 0.05;
-  return { score: Math.round(score * 100) / 100, tier, virtual, isSystemDefault };
-}
-
-export function rankSpeakerDevices(devices = []) {
-  const defaultSuffix = extractDefaultSuffix(devices, 'audiooutput');
-  const seen = new Set();
-  const ranked = [];
-  let idx = 0;
-  for (const d of devices) {
-    if (!d || d.kind !== 'audiooutput') continue;
-    const id = String(d.deviceId || '');
-    if (!id || id === 'default' || id === 'communications' || seen.has(id)) continue;
-    seen.add(id);
-    const meta = scoreSpeakerDevice(d, idx++, { defaultSuffix });
-    ranked.push({ id, deviceId: id, groupId: d.groupId || '', label: String(d.label || '').trim(), ...meta });
-  }
-  ranked.sort((a, b) => b.score - a.score);
-  return ranked.map((item, pos) => ({ ...item, recommended: pos === 0 && !item.virtual }));
-}
-
-export async function applySinkIdToTarget(target, sinkId = '') {
-  if (!target || typeof target.setSinkId !== 'function') {
-    return { ok: false, supported: false, applied: false, sinkId: '' };
-  }
-  const desired = String(sinkId || '').trim();
-  try {
-    await target.setSinkId(desired);
-    return { ok: true, supported: true, applied: true, sinkId: desired };
-  } catch (err) {
-    if (desired) {
-      try { await target.setSinkId(''); } catch { /* ignore fallback */ }
-    }
-    return { ok: false, supported: true, applied: false, fallback: Boolean(desired), sinkId: '', reason: err?.name || err?.message || 'sink_error' };
-  }
 }
 
 export async function openBestMicStream({ preferredId = '', baseAudio = {}, signal } = {}) {

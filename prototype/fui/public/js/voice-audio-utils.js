@@ -7,70 +7,26 @@
 import {
   conversationSpeech, explicitRecitation, expressiveText, isVerseCategory, speechSegments,
 } from '/static/speech-delivery.js?v=v5-erhua';
+import {
+  SPEECH_ROOM_KEY,
+  SPEECH_SPEED_KEY,
+  DEFAULT_SPEECH_SPEED,
+  clampSpeechSpeed,
+  readSpeechSpeed,
+  writeSpeechSpeed,
+  encodePcmWav,
+} from '../../../fui-core/speech-utils.js';
 import { safeUuid } from './safe-web.js';
 
-export const SPEECH_ROOM_KEY = 'moss.speech.space.percent';
-export const SPEECH_SPEED_KEY = 'moss.speech.speed';
-export const DEFAULT_SPEECH_SPEED = 1.0;
-
-export function clampSpeechSpeed(raw) {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return DEFAULT_SPEECH_SPEED;
-  return Math.max(0.85, Math.min(1.25, Math.round(n * 20) / 20));
-}
-
-export function readSpeechSpeed() {
-  try {
-    const raw = localStorage.getItem(SPEECH_SPEED_KEY);
-    return raw === null || raw === '' ? DEFAULT_SPEECH_SPEED : clampSpeechSpeed(raw);
-  } catch {
-    return DEFAULT_SPEECH_SPEED;
-  }
-}
-
-export function writeSpeechSpeed(value) {
-  const clamped = clampSpeechSpeed(value);
-  try { localStorage.setItem(SPEECH_SPEED_KEY, String(clamped)); } catch { /* ignore */ }
-  return clamped;
-}
-
-export function encodePcmWav(chunks, sampleRate) {
-  const total = chunks.reduce((sum, c) => sum + c.length, 0);
-  const samples = new Float32Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    samples.set(c, offset);
-    offset += c.length;
-  }
-  const targetRate = 16000;
-  const count = Math.floor((total * targetRate) / sampleRate);
-  const buffer = new ArrayBuffer(44 + count * 2);
-  const view = new DataView(buffer);
-  const writeStr = (pos, s) => { for (let i = 0; i < s.length; i++) view.setUint8(pos + i, s.charCodeAt(i)); };
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + count * 2, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, targetRate, true);
-  view.setUint32(28, targetRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, 'data');
-  view.setUint32(40, count * 2, true);
-
-  for (let i = 0; i < count; i++) {
-    const a = Math.floor((i * sampleRate) / targetRate);
-    const b = Math.min(total, Math.max(a + 1, Math.floor(((i + 1) * sampleRate) / targetRate)));
-    let acc = 0;
-    for (let j = a; j < b; j++) acc += samples[j];
-    const v = Math.max(-1, Math.min(1, acc / (b - a)));
-    view.setInt16(44 + i * 2, Math.round(v * (v < 0 ? 32768 : 32767)), true);
-  }
-  return new Blob([buffer], { type: 'audio/wav' });
-}
+export {
+  SPEECH_ROOM_KEY,
+  SPEECH_SPEED_KEY,
+  DEFAULT_SPEECH_SPEED,
+  clampSpeechSpeed,
+  readSpeechSpeed,
+  writeSpeechSpeed,
+  encodePcmWav,
+};
 
 export function splitInlineCues(text) {
   const cues = [];
