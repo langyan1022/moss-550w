@@ -149,11 +149,11 @@ def install_runtime_loops(
                 if stopped.is_set():
                     break
                 try:
-                    voice_svc = app.get("moss_voice_service")
-                    voice_backends = getattr(voice_svc, "backends", None)
+                    speech_svc = app.get("moss_speech_service")
+                    voice_backends = getattr(speech_svc, "backends", None)
                     if voice_backends is not None and callable(getattr(voice_backends, "maybe_unload_idle_m5", None)):
                         if voice_backends.maybe_unload_idle_m5():
-                            backend_log.emit("M5 CUDA worker unloaded after idle timeout (0 MiB VRAM)", source="TTS", level="info", write_file=False)
+                            backend_log.emit("M5 CUDA worker unloaded after idle timeout (0 MiB VRAM)", source="TTS", level="info", write_file=True)
                     has_pending_only = getattr(moss, "has_thinking_turn", None)
                     busy = has_pending_only() if callable(has_pending_only) else moss.any_active_turn()
                     if not busy:
@@ -353,16 +353,16 @@ def install_runtime_loops(
         await asyncio.sleep(1.5)
         if stopped.is_set():
             return
-        voice_svc = app.get("moss_voice_service")
-        voice_backends = getattr(voice_svc, "backends", None)
+        speech_svc = app.get("moss_speech_service")
+        voice_backends = getattr(speech_svc, "backends", None)
         if voice_backends is None or not callable(getattr(voice_backends, "prewarm_m5_if_configured", None)):
             return
         try:
             t0 = perf_counter()
             if await voice_backends.prewarm_m5_if_configured():
-                backend_log.emit(f"M5 CUDA worker prewarmed ({(perf_counter() - t0) * 1000:.0f}ms)", source="TTS", level="ok", write_file=False)
+                backend_log.emit(f"M5 CUDA worker prewarmed ({(perf_counter() - t0) * 1000:.0f}ms)", source="TTS", level="ok", write_file=True)
         except Exception as exc:
-            backend_log.emit(f"M5 CUDA prewarm skipped: {exc}", source="TTS", level="warn", write_file=False)
+            backend_log.emit(f"M5 CUDA prewarm skipped: {exc}", source="TTS", level="warn", write_file=True)
 
     async def start_log_tail(_app):
         nonlocal log_tail_task, pulse_task, backfill_task, prewarm_task
@@ -403,8 +403,8 @@ def install_runtime_loops(
                 except asyncio.CancelledError:
                     pass
         try:
-            voice_svc = app.get("moss_voice_service")
-            vb = getattr(voice_svc, "backends", None)
+            speech_svc = app.get("moss_speech_service")
+            vb = getattr(speech_svc, "backends", None)
             if vb is not None and callable(getattr(vb, "release_cpu_engine", None)):
                 await asyncio.to_thread(vb.release_cpu_engine)
         except Exception:
