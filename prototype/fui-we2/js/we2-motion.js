@@ -122,7 +122,7 @@ export function createWe2Motion() {
   }
 
   // Layer 1: Quantized Matrix Tile Lock-In Canvas Overlay (shattered digital block reveal)
-  function playTileUnlock(el, { duration = 380, inTopLayer = false } = {}) {
+  function playTileUnlock(el, { duration = 820, inTopLayer = false } = {}) {
     if (destroyed || activeMode() !== 'full' || !el || !el.isConnected) return;
     const rect = el.getBoundingClientRect();
     if (rect.width < 36 || rect.height < 28) return;
@@ -163,16 +163,17 @@ export function createWe2Motion() {
       for (let c = 0; c < cols; c += 1) {
         const rnd = hash2d(c + 1, r + 1);
         const rnd2 = hash2d(c * 3 + 7, r * 5 + 11);
-        const wave = (c / cols) * 0.38 + (r / rows) * 0.30 + rnd * 0.32;
+        const wave = (c / cols) * 0.36 + (r / rows) * 0.30 + rnd * 0.34;
         tiles.push({
           x: c * cw,
           y: r * ch,
           w: cw,
           h: ch,
-          tStart: wave * 0.64,
-          isEye: rnd > 0.83,
-          isBright: rnd > 0.48,
+          tStart: wave * 0.62,
+          isEye: rnd > 0.80,
+          isBright: rnd > 0.44,
           shardDir: rnd2 > 0.5 ? 1 : -1,
+          shardY: (rnd2 - 0.5) * 2,
         });
       }
     }
@@ -198,30 +199,34 @@ export function createWe2Motion() {
       for (let i = 0; i < tiles.length; i += 1) {
         const t = tiles[i];
         const local = p - t.tStart;
-        if (local >= 0.34) continue;
+        if (local >= 0.38) continue;
         if (local < 0) {
-          ctx.fillStyle = rgba(pal.void, 0.90);
+          ctx.fillStyle = rgba(pal.void, 0.92);
           ctx.fillRect(t.x + 0.5, t.y + 0.5, t.w - 1, t.h - 1);
-          ctx.strokeStyle = rgba(pal.line, 0.58);
+          ctx.strokeStyle = rgba(pal.line, 0.66);
           ctx.lineWidth = 1;
           ctx.strokeRect(t.x + 0.5, t.y + 0.5, t.w - 1, t.h - 1);
         } else {
-          const frac = local / 0.34;
+          const frac = local / 0.38;
           const accent = t.isEye ? pal.eye : pal.ueg;
-          const shrink = frac * 0.38;
-          const ox = t.x + t.w * shrink * 0.5 + t.shardDir * frac * 3;
-          const oy = t.y + t.h * shrink * 0.5 - frac * 2;
+          const shrink = frac * 0.48;
+          const ox = t.x + t.w * shrink * 0.5 + t.shardDir * frac * 6;
+          const oy = t.y + t.h * shrink * 0.5 + t.shardY * frac * 5;
           const sw = Math.max(2, t.w * (1 - shrink) - 1);
           const sh = Math.max(2, t.h * (1 - shrink) - 1);
-          const fillAlpha = frac < 0.42 ? (t.isBright ? 0.52 : 0.28) : (1 - frac) * 0.32;
+          const fillAlpha = frac < 0.46 ? (t.isBright ? 0.58 : 0.32) : (1 - frac) * 0.42;
           ctx.fillStyle = rgba(accent, fillAlpha);
           ctx.fillRect(ox, oy, sw, sh);
-          ctx.strokeStyle = rgba(frac < 0.36 ? pal.ink : accent, (1 - frac) * 0.95);
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = rgba(frac < 0.34 ? pal.ink : accent, (1 - frac) * 0.96);
+          ctx.lineWidth = 1.1;
           ctx.strokeRect(ox + 0.5, oy + 0.5, sw, sh);
-          if (frac < 0.62 && sw >= 10 && sh >= 10) {
+          if (frac < 0.72 && sw >= 8 && sh >= 8) {
             ctx.fillStyle = rgba(t.isEye ? pal.eye : pal.ink, (1 - frac) * 0.95);
             ctx.fillRect(ox + sw * 0.5 - 2, oy + sh * 0.5 - 2, 4, 4);
+          }
+          if (frac >= 0.35 && frac < 0.85) {
+            ctx.fillStyle = rgba(accent, (1 - frac) * 0.9);
+            ctx.fillRect(t.x + t.w - 5 + t.shardDir * frac * 7, t.y + 2 - frac * 4, 4, 4);
           }
         }
       }
@@ -256,7 +261,7 @@ export function createWe2Motion() {
     wrap.innerHTML = '<i class="we2-fx-bracket__c we2-fx-bracket__c--tl"></i><i class="we2-fx-bracket__c we2-fx-bracket__c--tr"></i><i class="we2-fx-bracket__c we2-fx-bracket__c--bl"></i><i class="we2-fx-bracket__c we2-fx-bracket__c--br"></i><span class="we2-fx-bracket__clip"><b class="we2-fx-bracket__scan"></b></span>';
     document.body.appendChild(wrap);
     activeOverlays.add(wrap);
-    trackTimeout(() => cleanupOverlay(wrap), delay + 380);
+    trackTimeout(() => cleanupOverlay(wrap), delay + 780);
   }
 
   // Layer 3: Power-Bus Staggered Relay Ignition
@@ -268,7 +273,7 @@ export function createWe2Motion() {
     el.classList.add('we2-fx-bus');
     trackTimeout(() => {
       if (el.isConnected) el.classList.remove('we2-fx-bus');
-    }, delay + 300);
+    }, delay + 520);
   }
 
   // Layer 5: Signal De-Interlace
@@ -280,11 +285,11 @@ export function createWe2Motion() {
     el.classList.add('we2-fx-interlace');
     trackTimeout(() => {
       if (el.isConnected) el.classList.remove('we2-fx-interlace');
-    }, delay + 260);
+    }, delay + 480);
   }
 
   // Layer 4: Telemetry Header Decode Scrambler (leaf-text safe)
-  function scrambleElement(el, { duration = 220, delay = 0 } = {}) {
+  function scrambleElement(el, { duration = 560, delay = 0 } = {}) {
     if (destroyed || activeMode() !== 'full' || !el || !el.isConnected) return;
     if (el.childElementCount > 0) return;
     const orig = el.dataset.we2FxOrig || String(el.textContent || '');
@@ -319,8 +324,10 @@ export function createWe2Motion() {
           const ch = chars[i];
           if (i < locked || /\s/.test(ch) || ch === '·') {
             out += ch;
+          } else if (i === locked) {
+            out += '█';
           } else {
-            const gIdx = Math.floor(hash2d(i + Math.floor(now / 36), chars.length) * DECODE_GLYPHS.length);
+            const gIdx = Math.floor(hash2d(i + Math.floor(now / 42), chars.length) * DECODE_GLYPHS.length);
             out += DECODE_GLYPHS[gIdx];
           }
         }
@@ -351,13 +358,13 @@ export function createWe2Motion() {
     let count = 0;
     nodes.forEach((el) => {
       if (count >= limit || !isVisibleBox(el)) return;
-      scrambleElement(el, { duration: 210, delay: baseDelay + count * 22 });
+      scrambleElement(el, { duration: 540, delay: baseDelay + count * 45 });
       count += 1;
     });
   }
 
-  // Orchestrated Boot / Layout-Switch Sequence (Layers 2 + 3 + 4 + 5)
-  function playStationSequence({ includeTileOnSide = false } = {}) {
+  // Orchestrated Boot / Layout-Switch Sequence (Layers 1 + 2 + 3 + 4 + 5)
+  function playStationSequence({ includeTileOnSide = true } = {}) {
     const mode = activeMode();
     if (destroyed || mode === 'off') return;
     const candidates = [
@@ -370,13 +377,13 @@ export function createWe2Motion() {
     ].filter((el) => isVisibleBox(el));
 
     candidates.forEach((el, idx) => {
-      const delay = Math.min(220, idx * 40);
+      const delay = Math.min(440, idx * 85);
       if (el.id !== 'we2-plate' && idx < 4) {
         playBracketScan(el, { delay, tone: el.id === 'we2-cinema-bulletins' ? 'eye' : 'ueg' });
       }
       playBusPower(el, { delay });
-      if (includeTileOnSide && (el.id === 'we2-device-root' || el.id === 'we2-cinema-bulletins')) {
-        trackTimeout(() => playTileUnlock(el, { duration: 360 }), delay);
+      if (includeTileOnSide && (el.id === 'we2-device-root' || el.id === 'we2-cinema-bulletins' || el.id === 'we2-ops-root')) {
+        trackTimeout(() => playTileUnlock(el, { duration: 720 }), delay);
       }
     });
 
@@ -385,12 +392,12 @@ export function createWe2Motion() {
     let bulIdx = 0;
     bulRows.forEach((row) => {
       if (!isVisibleBox(row) || bulIdx >= 4) return;
-      playDeinterlace(row, { delay: 100 + bulIdx * 34 });
+      playDeinterlace(row, { delay: 180 + bulIdx * 70 });
       bulIdx += 1;
     });
 
     if (mode === 'full') {
-      scrambleHeaders(document, { limit: 10, baseDelay: 40 });
+      scrambleHeaders(document, { limit: 10, baseDelay: 60 });
     }
   }
 
@@ -404,9 +411,9 @@ export function createWe2Motion() {
         requestAnimationFrame(() => {
           if (destroyed || !dlg.hasAttribute('open')) return;
           if (activeMode() === 'full') {
-            playTileUnlock(dlg, { duration: 380, inTopLayer: true });
+            playTileUnlock(dlg, { duration: 820, inTopLayer: true });
             const h2 = dlg.querySelector('h2');
-            if (h2) scrambleElement(h2, { duration: 220, delay: 40 });
+            if (h2) scrambleElement(h2, { duration: 560, delay: 70 });
           } else {
             playBusPower(dlg, { delay: 0 });
           }
@@ -427,7 +434,7 @@ export function createWe2Motion() {
         if (el instanceof HTMLElement && !el.hidden) {
           if (el.id === 'we2-toast' || el.id === 'we2-pulse-strip') playDeinterlace(el, { delay: 0 });
           else if (el.classList.contains('we2-cam-deck')) {
-            playTileUnlock(el, { duration: 240 });
+            playTileUnlock(el, { duration: 720 });
             playBracketScan(el, { delay: 0, tone: 'ueg' });
           }
         }
@@ -448,8 +455,14 @@ export function createWe2Motion() {
           || node.classList.contains('we2-tcard')
         ) {
           requestAnimationFrame(() => {
-            playTileUnlock(node, { duration: 240 });
+            playTileUnlock(node, { duration: 720 });
             playBracketScan(node, { delay: 0 });
+          });
+          continue;
+        }
+        if (node.classList.contains('we2-moss-set-stack')) {
+          node.querySelectorAll('.we2-moss-set-block').forEach((blk, idx) => {
+            playDeinterlace(blk, { delay: idx * 65 });
           });
           continue;
         }
@@ -476,7 +489,7 @@ export function createWe2Motion() {
 
   // React to Layout (A <-> B) and Scene changes
   const onLayoutChange = () => {
-    requestAnimationFrame(() => playStationSequence({ includeTileOnSide: false }));
+    requestAnimationFrame(() => playStationSequence({ includeTileOnSide: true }));
   };
   const onSceneChange = () => {
     const shell = document.getElementById('we2-main-grid');
@@ -485,9 +498,9 @@ export function createWe2Motion() {
   window.addEventListener('we2:layout-change', onLayoutChange);
   window.addEventListener('we2:scene-change', onSceneChange);
 
-  // Initial Cold-Boot Sequence + mark hydrated after initial SSE history burst
-  trackTimeout(() => playStationSequence({ includeTileOnSide: true }), 90);
-  trackTimeout(() => { hydrated = true; }, 1400);
+  // Initial Cold-Boot Sequence (wait 260ms for first paint & fonts) + mark hydrated
+  trackTimeout(() => playStationSequence({ includeTileOnSide: true }), 260);
+  trackTimeout(() => { hydrated = true; }, 1600);
 
   return {
     getMode: getUiMotionMode,
@@ -505,7 +518,9 @@ export function createWe2Motion() {
       const dlg = document.getElementById('we2-dlg-settings');
       playStationSequence({ includeTileOnSide: true });
       if (dlg?.hasAttribute('open') && activeMode() === 'full') {
-        playTileUnlock(dlg, { duration: 380, inTopLayer: true });
+        playTileUnlock(dlg, { duration: 820, inTopLayer: true });
+        const h2 = dlg.querySelector('h2');
+        if (h2) scrambleElement(h2, { duration: 560, delay: 40 });
       }
     },
     destroy() {

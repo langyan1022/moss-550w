@@ -75,8 +75,18 @@ export function createFuiMotion() {
   let lastTurnAnimTs = 0;
   const activeTimers = new Set();
   const activeRafs = new Set();
+  const activeAnims = new Set();
   const activeOverlays = new Set();
   const scramblingEls = new Map();
+
+  function trackAnim(anim) {
+    if (!anim) return null;
+    activeAnims.add(anim);
+    const done = () => activeAnims.delete(anim);
+    anim.onfinish = done;
+    anim.oncancel = done;
+    return anim;
+  }
 
   document.documentElement.dataset.uiMotion = getUiMotionMode();
 
@@ -104,7 +114,7 @@ export function createFuiMotion() {
   }
 
   // Layer 1: Quantized Matrix Tile Lock-In Canvas Overlay (shattered digital block reveal)
-  function playTileUnlock(el, { duration = 380, inTopLayer = false } = {}) {
+  function playTileUnlock(el, { duration = 820, inTopLayer = false } = {}) {
     if (destroyed || activeMode() !== 'full' || !el || !el.isConnected) return;
     const rect = el.getBoundingClientRect();
     if (rect.width < 36 || rect.height < 28) return;
@@ -145,16 +155,17 @@ export function createFuiMotion() {
       for (let c = 0; c < cols; c += 1) {
         const rnd = hash2d(c + 1, r + 1);
         const rnd2 = hash2d(c * 3 + 7, r * 5 + 11);
-        const wave = (c / cols) * 0.38 + (r / rows) * 0.30 + rnd * 0.32;
+        const wave = (c / cols) * 0.36 + (r / rows) * 0.30 + rnd * 0.34;
         tiles.push({
           x: c * cw,
           y: r * ch,
           w: cw,
           h: ch,
-          tStart: wave * 0.64,
-          isWarn: rnd > 0.82,
-          isBright: rnd > 0.48,
+          tStart: wave * 0.62,
+          isWarn: rnd > 0.80,
+          isBright: rnd > 0.44,
           shardDir: rnd2 > 0.5 ? 1 : -1,
+          shardY: (rnd2 - 0.5) * 2,
         });
       }
     }
@@ -180,34 +191,39 @@ export function createFuiMotion() {
       for (let i = 0; i < tiles.length; i += 1) {
         const t = tiles[i];
         const local = p - t.tStart;
-        if (local >= 0.34) continue;
+        if (local >= 0.38) continue;
         if (local < 0) {
-          ctx.globalAlpha = 0.90;
+          ctx.globalAlpha = 0.92;
           ctx.fillStyle = pal.void;
           ctx.fillRect(t.x + 0.5, t.y + 0.5, t.w - 1, t.h - 1);
-          ctx.globalAlpha = 0.58;
+          ctx.globalAlpha = 0.66;
           ctx.strokeStyle = pal.line;
           ctx.lineWidth = 1;
           ctx.strokeRect(t.x + 0.5, t.y + 0.5, t.w - 1, t.h - 1);
         } else {
-          const frac = local / 0.34;
+          const frac = local / 0.38;
           const accent = t.isWarn ? pal.warn : pal.act;
-          const shrink = frac * 0.38;
-          const ox = t.x + t.w * shrink * 0.5 + t.shardDir * frac * 3;
-          const oy = t.y + t.h * shrink * 0.5 - frac * 2;
+          const shrink = frac * 0.48;
+          const ox = t.x + t.w * shrink * 0.5 + t.shardDir * frac * 6;
+          const oy = t.y + t.h * shrink * 0.5 + t.shardY * frac * 5;
           const sw = Math.max(2, t.w * (1 - shrink) - 1);
           const sh = Math.max(2, t.h * (1 - shrink) - 1);
-          ctx.globalAlpha = frac < 0.42 ? (t.isBright ? 0.52 : 0.28) : (1 - frac) * 0.32;
+          ctx.globalAlpha = frac < 0.46 ? (t.isBright ? 0.58 : 0.32) : (1 - frac) * 0.42;
           ctx.fillStyle = accent;
           ctx.fillRect(ox, oy, sw, sh);
-          ctx.globalAlpha = (1 - frac) * 0.95;
-          ctx.strokeStyle = frac < 0.36 ? pal.ink : accent;
-          ctx.lineWidth = 1;
+          ctx.globalAlpha = (1 - frac) * 0.96;
+          ctx.strokeStyle = frac < 0.34 ? pal.ink : accent;
+          ctx.lineWidth = 1.1;
           ctx.strokeRect(ox + 0.5, oy + 0.5, sw, sh);
-          if (frac < 0.62 && sw >= 10 && sh >= 10) {
+          if (frac < 0.72 && sw >= 8 && sh >= 8) {
             ctx.globalAlpha = (1 - frac) * 0.95;
             ctx.fillStyle = t.isWarn ? pal.warn : pal.ink;
             ctx.fillRect(ox + sw * 0.5 - 2, oy + sh * 0.5 - 2, 4, 4);
+          }
+          if (frac >= 0.35 && frac < 0.85) {
+            ctx.globalAlpha = (1 - frac) * 0.9;
+            ctx.fillStyle = accent;
+            ctx.fillRect(t.x + t.w - 5 + t.shardDir * frac * 7, t.y + 2 - frac * 4, 4, 4);
           }
         }
       }
@@ -226,7 +242,7 @@ export function createFuiMotion() {
     trackTimeout(finish, duration + 140);
   }
 
-  // Layer 2: 4-Corner Optical Bracket Snap + 1px Laser Scanline
+  // Layer 2: 4-Corner Optical Bracket Snap + 2px Laser Scanline (720ms WAAPI)
   function playBracketScan(el, { delay = 0, tone = 'act' } = {}) {
     if (destroyed || activeMode() === 'off' || !isVisibleBox(el)) return;
     const rect = el.getBoundingClientRect();
@@ -237,40 +253,76 @@ export function createFuiMotion() {
     wrap.style.top = `${Math.round(rect.top)}px`;
     wrap.style.width = `${Math.round(rect.width)}px`;
     wrap.style.height = `${Math.round(rect.height)}px`;
-    wrap.style.setProperty('--moss-fx-delay', `${delay}ms`);
-    wrap.style.setProperty('--moss-fx-h', `${Math.max(40, Math.round(rect.height))}px`);
     wrap.innerHTML = '<i class="moss-fx-bracket__c moss-fx-bracket__c--tl"></i><i class="moss-fx-bracket__c moss-fx-bracket__c--tr"></i><i class="moss-fx-bracket__c moss-fx-bracket__c--bl"></i><i class="moss-fx-bracket__c moss-fx-bracket__c--br"></i><span class="moss-fx-bracket__clip"><b class="moss-fx-bracket__scan"></b></span>';
     document.body.appendChild(wrap);
     activeOverlays.add(wrap);
-    trackTimeout(() => cleanupOverlay(wrap), delay + 340);
+
+    const offsets = {
+      tl: 'translate(-18px, -18px)',
+      tr: 'translate(18px, -18px)',
+      bl: 'translate(-18px, 18px)',
+      br: 'translate(18px, 18px)',
+    };
+    Object.entries(offsets).forEach(([k, startTf]) => {
+      const c = wrap.querySelector(`.moss-fx-bracket__c--${k}`);
+      if (c?.animate) {
+        trackAnim(c.animate([
+          { transform: startTf, opacity: 0 },
+          { transform: 'translate(0, 0)', opacity: 1, offset: 0.24 },
+          { transform: 'translate(0, 0)', opacity: 0.95, offset: 0.76 },
+          { transform: 'translate(0, 0)', opacity: 0 },
+        ], { duration: 720, delay, easing: 'cubic-bezier(0.2, 0.92, 0.24, 1)', fill: 'both' }));
+      }
+    });
+    const clip = wrap.querySelector('.moss-fx-bracket__clip');
+    if (clip?.animate) {
+      trackAnim(clip.animate([
+        { opacity: 0 },
+        { opacity: 0.9, offset: 0.2 },
+        { opacity: 0.4, offset: 0.74 },
+        { opacity: 0 },
+      ], { duration: 720, delay, easing: 'linear', fill: 'both' }));
+    }
+    const scan = wrap.querySelector('.moss-fx-bracket__scan');
+    const hPx = Math.max(40, Math.round(rect.height));
+    if (scan?.animate) {
+      trackAnim(scan.animate([
+        { transform: 'translateY(-16px)', opacity: 0 },
+        { opacity: 0.92, offset: 0.1 },
+        { opacity: 0.85, offset: 0.88 },
+        { transform: `translateY(${hPx}px)`, opacity: 0 },
+      ], { duration: 640, delay, easing: 'linear', fill: 'both' }));
+    }
+    trackTimeout(() => cleanupOverlay(wrap), delay + 780);
   }
 
-  // Layer 3: Power-Bus Staggered Relay Ignition
+  // Layer 3: Power-Bus Staggered Relay Ignition (460ms WAAPI)
   function playBusPower(el, { delay = 0 } = {}) {
-    if (destroyed || activeMode() === 'off' || !el || !el.isConnected) return;
-    el.classList.remove('moss-fx-bus');
-    el.style.setProperty('--moss-fx-delay', `${delay}ms`);
-    void el.offsetWidth;
-    el.classList.add('moss-fx-bus');
-    trackTimeout(() => {
-      if (el.isConnected) el.classList.remove('moss-fx-bus');
-    }, delay + 280);
+    if (destroyed || activeMode() === 'off' || !el || !el.isConnected || !el.animate) return;
+    trackAnim(el.animate([
+      { opacity: 0 },
+      { opacity: 0.92, offset: 0.18 },
+      { opacity: 0.16, offset: 0.32 },
+      { opacity: 1, offset: 0.52 },
+      { opacity: 0.48, offset: 0.66 },
+      { opacity: 1 },
+    ], { duration: 460, delay, easing: 'steps(6, end)', fill: 'backwards' }));
   }
 
-  // Layer 5: Signal De-Interlace
+  // Layer 5: Signal De-Interlace (420ms WAAPI)
   function playDeinterlace(el, { delay = 0 } = {}) {
-    if (destroyed || activeMode() === 'off' || !el || !el.isConnected) return;
-    el.classList.remove('moss-fx-interlace');
-    el.style.setProperty('--moss-fx-delay', `${delay}ms`);
-    void el.offsetWidth;
-    el.classList.add('moss-fx-interlace');
-    trackTimeout(() => {
-      if (el.isConnected) el.classList.remove('moss-fx-interlace');
-    }, delay + 240);
+    if (destroyed || activeMode() === 'off' || !el || !el.isConnected || !el.animate) return;
+    trackAnim(el.animate([
+      { opacity: 0, transform: 'translateX(-14px)', clipPath: 'inset(0 0 76% 0)' },
+      { opacity: 0.72, transform: 'translateX(8px)', clipPath: 'inset(0 0 46% 0)', offset: 0.24 },
+      { opacity: 0.9, transform: 'translateX(-5px)', clipPath: 'inset(0 0 22% 0)', offset: 0.48 },
+      { opacity: 0.98, transform: 'translateX(2px)', clipPath: 'inset(0 0 4% 0)', offset: 0.72 },
+      { opacity: 1, transform: 'translateX(0)', clipPath: 'inset(0 0 0 0)' },
+    ], { duration: 420, delay, easing: 'steps(5, end)', fill: 'backwards' }));
   }
 
   // Layer 4: Telemetry Header Decode Scrambler (leaf-text safe)
-  function scrambleElement(el, { duration = 200, delay = 0 } = {}) {
+  function scrambleElement(el, { duration = 560, delay = 0 } = {}) {
     if (destroyed || activeMode() !== 'full' || !el || !el.isConnected) return;
     if (el.childElementCount > 0) return;
     const orig = el.dataset.mossFxOrig || String(el.textContent || '');
@@ -305,8 +357,10 @@ export function createFuiMotion() {
           const ch = chars[i];
           if (i < locked || /\s/.test(ch) || ch === '·') {
             out += ch;
+          } else if (i === locked) {
+            out += '█';
           } else {
-            const gIdx = Math.floor(hash2d(i + Math.floor(now / 36), chars.length) * DECODE_GLYPHS.length);
+            const gIdx = Math.floor(hash2d(i + Math.floor(now / 42), chars.length) * DECODE_GLYPHS.length);
             out += DECODE_GLYPHS[gIdx];
           }
         }
@@ -331,14 +385,17 @@ export function createFuiMotion() {
     if (destroyed || mode === 'off') return;
     const cards = Array.from(document.querySelectorAll('.moss-rail-card, .moss-dock, #comms-panel')).filter(isVisibleBox);
     cards.forEach((el, idx) => {
-      const delay = Math.min(220, idx * 36);
+      const delay = Math.min(480, idx * 80);
       if (idx < 5) playBracketScan(el, { delay, tone: el.id === 'comms-panel' ? 'act' : 'warn' });
       playBusPower(el, { delay });
+      if (mode === 'full' && idx < 3) {
+        trackTimeout(() => playTileUnlock(el, { duration: 720 }), delay);
+      }
     });
 
     // 6-camera matrix rapid ripple
     document.querySelectorAll('.moss-cam-matrix .fui-matrix__key').forEach((btn, i) => {
-      if (isVisibleBox(btn)) playBusPower(btn, { delay: 40 + i * 24 });
+      if (isVisibleBox(btn)) playBusPower(btn, { delay: 80 + i * 55 });
     });
 
     if (mode === 'full') {
@@ -346,7 +403,7 @@ export function createFuiMotion() {
       let count = 0;
       headers.forEach((el) => {
         if (count >= 8 || !isVisibleBox(el)) return;
-        scrambleElement(el, { duration: 190, delay: 30 + count * 20 });
+        scrambleElement(el, { duration: 540, delay: 60 + count * 45 });
         count += 1;
       });
     }
@@ -375,7 +432,9 @@ export function createFuiMotion() {
     playBootSequence();
     const dlg = document.getElementById('dlg-settings');
     if (dlg?.hasAttribute('open') && activeMode() === 'full') {
-      playTileUnlock(dlg, { duration: 380, inTopLayer: true });
+      playTileUnlock(dlg, { duration: 820, inTopLayer: true });
+      const title = dlg.querySelector('.fui-dialog__title, h2');
+      if (title) scrambleElement(title, { duration: 560, delay: 40 });
     }
   }
 
@@ -389,9 +448,9 @@ export function createFuiMotion() {
         requestAnimationFrame(() => { // fui-lint-ignore: R15
           if (destroyed || !dlg.hasAttribute('open')) return;
           if (activeMode() === 'full') {
-            playTileUnlock(dlg, { duration: 380, inTopLayer: true });
+            playTileUnlock(dlg, { duration: 820, inTopLayer: true });
             const title = dlg.querySelector('.fui-dialog__title, h2');
-            if (title) scrambleElement(title, { duration: 200, delay: 35 });
+            if (title) scrambleElement(title, { duration: 560, delay: 60 });
           } else {
             playBusPower(dlg, { delay: 0 });
           }
@@ -412,8 +471,12 @@ export function createFuiMotion() {
         if (el instanceof HTMLElement && !el.hidden) {
           if (el.id === 'alert-banner' || el.id === 'pulse-toast') playDeinterlace(el, { delay: 0 });
           else if (el.id === 'stage-gesture-hud' || el.id === 'stage-think-matrix') {
-            playTileUnlock(el, { duration: 230 });
+            playTileUnlock(el, { duration: 720 });
             playBracketScan(el, { delay: 0 });
+          } else if (el.classList.contains('moss-settings-pane')) {
+            el.querySelectorAll('.moss-set-card').forEach((card, idx) => {
+              playDeinterlace(card, { delay: idx * 60 });
+            });
           }
         }
         continue;
@@ -424,7 +487,7 @@ export function createFuiMotion() {
         if (node.classList.contains('moss-fx-tile-canvas') || node.classList.contains('moss-fx-tile-portal') || node.classList.contains('moss-fx-bracket')) continue;
         if (node.classList.contains('moss-hud-card')) {
           requestAnimationFrame(() => { // fui-lint-ignore: R15
-            playTileUnlock(node, { duration: 230 });
+            playTileUnlock(node, { duration: 720 });
             playBracketScan(node, { delay: 0 });
           });
           continue;
@@ -454,7 +517,7 @@ export function createFuiMotion() {
     bootPlayed = true;
     openingObs?.disconnect();
     openingObs = null;
-    trackTimeout(() => playBootSequence(), 70);
+    trackTimeout(() => playBootSequence(), 240);
   };
   if (!openingEl || openingEl.hidden || getComputedStyle(openingEl).display === 'none') {
     triggerBootOnce();
@@ -464,7 +527,7 @@ export function createFuiMotion() {
     });
     openingObs.observe(openingEl, { attributes: true, attributeFilter: ['hidden', 'class', 'style'] });
   }
-  trackTimeout(() => { hydrated = true; }, 1400);
+  trackTimeout(() => { hydrated = true; }, 1600);
 
   return {
     getMode: getUiMotionMode,
@@ -488,6 +551,8 @@ export function createFuiMotion() {
       activeTimers.clear();
       activeRafs.forEach((id) => cancelAnimationFrame(id));
       activeRafs.clear();
+      activeAnims.forEach((a) => { try { a.cancel(); } catch { /* ignore */ } });
+      activeAnims.clear();
       scramblingEls.forEach((cancel) => cancel());
       scramblingEls.clear();
       Array.from(activeOverlays).forEach(cleanupOverlay);

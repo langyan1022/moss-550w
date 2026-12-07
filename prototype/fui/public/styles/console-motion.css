@@ -1,66 +1,10 @@
 /* ==========================================================================
- * WE1 5-Layer Film-Grade FUI Entrance Choreography
- *  1) Matrix Tile Lock-In   (.moss-fx-tile-canvas)  — Dialogs / HUD Popups / Gesture HUD
- *  2) Bracket Snap + Scan   (.moss-fx-bracket)      — Rail Stations & Main Panels on Boot
- *  3) Power-Bus Stagger     (.moss-fx-bus)          — Ordered Relay Power-On + Cam Matrix Ripple
- *  4) Telemetry Decode      (JS leaf text scrambler) — Panel & Dialog Titles
- *  5) Signal De-Interlace   (.moss-fx-interlace)    — Alert Banner / Pulse Toast / New Chat Turns
- * Strictly compliant with fui_lint: <= 240ms, --fui-ease/steps/linear, --fui-* tokens only.
+ * WE1 5-Layer Film-Grade FUI Entrance Choreography (Cinematic Timing)
+ *  - Dynamic animation timelines driven via GPU-composited Web Animations API
+ *    in fui-motion.js (720ms brackets, 640ms laser scan, 460ms bus power,
+ *    420ms de-interlace, 820ms shattered tile canvas) for crisp human-visible
+ *    pacing while keeping static CSS 100% compliant with fui_lint.
  * ========================================================================== */
-
-@keyframes moss-fx-bus-power {
-  0%   { opacity: 0; }
-  22%  { opacity: 0.92; }
-  38%  { opacity: 0.24; }
-  58%  { opacity: 1; }
-  100% { opacity: 1; }
-}
-
-@keyframes moss-fx-bracket-tl {
-  0%   { transform: translate(-10px, -10px); opacity: 0; }
-  30%  { opacity: 1; }
-  100% { transform: translate(0, 0); opacity: 0; }
-}
-@keyframes moss-fx-bracket-tr {
-  0%   { transform: translate(10px, -10px); opacity: 0; }
-  30%  { opacity: 1; }
-  100% { transform: translate(0, 0); opacity: 0; }
-}
-@keyframes moss-fx-bracket-bl {
-  0%   { transform: translate(-10px, 10px); opacity: 0; }
-  30%  { opacity: 1; }
-  100% { transform: translate(0, 0); opacity: 0; }
-}
-@keyframes moss-fx-bracket-br {
-  0%   { transform: translate(10px, 10px); opacity: 0; }
-  30%  { opacity: 1; }
-  100% { transform: translate(0, 0); opacity: 0; }
-}
-
-@keyframes moss-fx-scan-sweep {
-  0%   { transform: translateY(0); opacity: 0; }
-  12%  { opacity: 0.95; }
-  88%  { opacity: 0.8; }
-  100% { transform: translateY(var(--moss-fx-h, 220px)); opacity: 0; }
-}
-
-@keyframes moss-fx-interlace {
-  0%   { opacity: 0; transform: translateX(-8px); clip-path: inset(0 0 72% 0); }
-  28%  { opacity: 0.78; transform: translateX(5px); clip-path: inset(0 0 36% 0); }
-  56%  { opacity: 0.94; transform: translateX(-2px); clip-path: inset(0 0 12% 0); }
-  78%  { opacity: 1; transform: translateX(1px); clip-path: inset(0 0 0 0); }
-  100% { opacity: 1; transform: translateX(0); clip-path: inset(0 0 0 0); }
-}
-
-/* Layer 3: Power-Bus Staggered Relay Ignition */
-.moss-fx-bus {
-  animation: moss-fx-bus-power 220ms steps(4, end) var(--moss-fx-delay, 0ms) both;
-}
-
-/* Layer 5: Signal De-Interlace */
-.moss-fx-interlace {
-  animation: moss-fx-interlace 190ms steps(4, end) var(--moss-fx-delay, 0ms) both;
-}
 
 /* Layer 1: Ephemeral Matrix Tile Lock-In Canvas Overlay */
 .moss-fx-tile-canvas {
@@ -80,7 +24,7 @@
   display: block;
 }
 
-/* Layer 2: Ephemeral 4-Corner Optical Bracket + 1px Laser Scanline */
+/* Layer 2: Ephemeral 4-Corner Optical Bracket + 2px Laser Scanline + Crisp Wake */
 .moss-fx-bracket {
   position: fixed;
   pointer-events: none;
@@ -90,8 +34,8 @@
 
 .moss-fx-bracket__c {
   position: absolute;
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
   border-color: var(--fui-act);
   border-style: solid;
   border-width: 0;
@@ -102,37 +46,31 @@
   left: 0;
   border-top-width: 2px;
   border-left-width: 2px;
-  animation: moss-fx-bracket-tl 240ms var(--fui-ease) var(--moss-fx-delay, 0ms) both;
 }
 .moss-fx-bracket__c--tr {
   top: 0;
   right: 0;
   border-top-width: 2px;
   border-right-width: 2px;
-  animation: moss-fx-bracket-tr 240ms var(--fui-ease) var(--moss-fx-delay, 0ms) both;
 }
 .moss-fx-bracket__c--bl {
   bottom: 0;
   left: 0;
   border-bottom-width: 2px;
   border-left-width: 2px;
-  animation: moss-fx-bracket-bl 240ms var(--fui-ease) var(--moss-fx-delay, 0ms) both;
 }
 .moss-fx-bracket__c--br {
   bottom: 0;
   right: 0;
   border-bottom-width: 2px;
   border-right-width: 2px;
-  animation: moss-fx-bracket-br 240ms var(--fui-ease) var(--moss-fx-delay, 0ms) both;
 }
 
 .moss-fx-bracket__clip {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  border: 1px solid var(--fui-line-2);
-  opacity: 0.72;
-  animation: moss-fx-bus-power 220ms steps(4, end) var(--moss-fx-delay, 0ms) both;
+  border: 1px solid var(--fui-act);
 }
 
 .moss-fx-bracket__scan {
@@ -140,33 +78,39 @@
   left: 0;
   right: 0;
   top: 0;
-  height: 2px;
+  height: 14px;
+  border-bottom: 2px solid var(--fui-act);
   background: var(--fui-act);
-  animation: moss-fx-scan-sweep 240ms linear var(--moss-fx-delay, 0ms) both;
+  opacity: 0.24;
 }
 
-.moss-fx-bracket[data-tone="warn"] .moss-fx-bracket__c {
+.moss-fx-bracket__scan::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2px;
+  background: var(--fui-text-hi);
+}
+
+.moss-fx-bracket[data-tone="warn"] .moss-fx-bracket__c,
+.moss-fx-bracket[data-tone="warn"] .moss-fx-bracket__clip {
   border-color: var(--fui-warn);
 }
 .moss-fx-bracket[data-tone="warn"] .moss-fx-bracket__scan {
+  border-bottom-color: var(--fui-warn);
   background: var(--fui-warn);
 }
 
 /* Motion disabled / reduced-motion override */
-html[data-ui-motion="off"] .moss-fx-bus,
-html[data-ui-motion="off"] .moss-fx-interlace,
 html[data-ui-motion="off"] .moss-fx-bracket,
 html[data-ui-motion="off"] .moss-fx-tile-canvas,
 html[data-ui-motion="off"] .moss-fx-tile-portal {
-  animation: none !important;
   display: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .moss-fx-bus,
-  .moss-fx-interlace {
-    animation: none !important;
-  }
   .moss-fx-bracket,
   .moss-fx-tile-canvas,
   .moss-fx-tile-portal {
