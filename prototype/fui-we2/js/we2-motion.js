@@ -95,6 +95,7 @@ export function createWe2Motion() {
   const scramblingEls = new Map();
   let hydrated = false;
   let lastTurnAnimTs = 0;
+  let lastSettingsTab = '';
 
   document.documentElement.dataset.uiMotion = getUiMotionMode();
 
@@ -461,9 +462,13 @@ export function createWe2Motion() {
           continue;
         }
         if (node.classList.contains('we2-moss-set-stack')) {
-          node.querySelectorAll('.we2-moss-set-block').forEach((blk, idx) => {
-            playDeinterlace(blk, { delay: idx * 65 });
-          });
+          const curTab = document.querySelector('#we2-settings-tabs [aria-selected="true"]')?.dataset?.settingsTab || '';
+          if (curTab && curTab !== lastSettingsTab) {
+            lastSettingsTab = curTab;
+            node.querySelectorAll('.we2-moss-set-block').forEach((blk, idx) => {
+              playDeinterlace(blk, { delay: idx * 65 });
+            });
+          }
           continue;
         }
         if (node.classList.contains('we2-toast') || node.id === 'we2-toast') {
