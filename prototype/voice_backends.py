@@ -276,6 +276,23 @@ class SpeechBackendRegistry:
     def _cpu_holds_cuda(self) -> bool:
         return bool(self._cpu_engine is not None and self._cpu_config is not None and getattr(self._cpu_config, "device", "cpu") == "cuda")
 
+    async def prewarm_m5_if_configured(self) -> bool:
+        if self._active not in {"auto", "cpu_onnx"} or not self.cpu_onnx_m5_ready():
+            return False
+        cfg = self._effective_cpu_config()
+        if cfg.model_type != "m5" or cfg.device != "cuda":
+            return False
+        await self.ensure_gpu_exclusive("cpu_onnx")
+        return await asyncio.to_thread(self._ensure_cpu_engine(cfg).prewarm)
+
+    def maybe_unload_idle_m5(self, max_idle_s: float | None = None) -> bool:
+        idle_s = float(os.environ.get("MOSS_M5_IDLE_UNLOAD_S", "300")) if max_idle_s is None else float(max_idle_s)
+        if not self._cpu_holds_cuda() or not self._cpu_engine.unload_if_idle(idle_s):
+            return False
+        if self._resident_gpu_backend == "cpu_onnx":
+            self._resident_gpu_backend = None
+        return True
+
     async def ensure_gpu_exclusive(self, target_backend: str) -> None:
         """Guarantee at most one GPU speech engine is loaded before rendering on target_backend."""
         target = str(target_backend or DEFAULT_BACKEND_ID).strip().lower()

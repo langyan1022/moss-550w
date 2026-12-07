@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Event, Lock
+from time import monotonic
 from typing import Iterator
 from uuid import uuid4
 
@@ -165,8 +166,9 @@ class M5ZeroPrefixRuntime:
             provs_std = provs_df = ["CPUExecutionProvider"]
             expected_p0 = "CPUExecutionProvider"
         else:
-            provs_std = [("CUDAExecutionProvider", {"device_id": 0, "use_tf32": 1}), "CPUExecutionProvider"]
-            provs_df = [("CUDAExecutionProvider", {"device_id": 0, "use_tf32": 1, "enable_cuda_graph": 1}), "CPUExecutionProvider"]
+            cuda_opts = {"device_id": 0, "use_tf32": 1, "arena_extend_strategy": "kSameAsRequested"}
+            provs_std = [("CUDAExecutionProvider", cuda_opts), "CPUExecutionProvider"]
+            provs_df = [("CUDAExecutionProvider", {**cuda_opts, "enable_cuda_graph": 1}), "CPUExecutionProvider"]
             expected_p0 = "CUDAExecutionProvider"
 
         self._ort = ort_module
@@ -277,10 +279,10 @@ class M5ZeroPrefixRuntime:
         if not emitted_any:
             raise RuntimeError("M5 zero-prefix synthesis produced no audio frames")
 
-    def synthesize_stream_pcm16(
+    def _iter_clause_waves(
         self, text: str, *, seed: int | None = None, speed: float = 1.0,
         cancel_event: Event | None = None, emotion: str | None = None,
-    ) -> Iterator[bytes]:
+    ) -> Iterator[np.ndarray]:
         units = split_m5_prosodic_units(normalize_m5_spoken_text(text))
         if not units:
             raise ValueError("Empty text after stripping reserved M5 control tokens")
@@ -290,47 +292,33 @@ class M5ZeroPrefixRuntime:
         for index, (seg, boundary_kind) in enumerate(units):
             if index > 0:
                 pause_n = inter_unit_pause_samples(prev_kind, speed=speed, sample_rate=self.sample_rate, pause_scale=p_scale)
-                yield b"\x00" * (pause_n * 2)
+                yield np.zeros(pause_n, dtype=np.float32)
             prev_kind = boundary_kind
             seg_seed = None if seed is None else int(seed) + index
             proc = M5ClauseStreamProcessor(speed=speed, sample_rate=self.sample_rate, gain_db=gain_db, tilt=tilt)
             for chunk in self.synthesize_stream(seg, seed=seg_seed, cancel_event=cancel_event, caption=cap):
                 out_pcm = proc.push(chunk)
                 if out_pcm.size:
-                    yield _float32_to_pcm16_bytes(out_pcm)
+                    yield out_pcm
             tail_pcm = proc.finish()
             if tail_pcm.size:
-                yield _float32_to_pcm16_bytes(tail_pcm)
+                yield tail_pcm
+
+    def synthesize_stream_pcm16(
+        self, text: str, *, seed: int | None = None, speed: float = 1.0,
+        cancel_event: Event | None = None, emotion: str | None = None,
+    ) -> Iterator[bytes]:
+        for wave in self._iter_clause_waves(text, seed=seed, speed=speed, cancel_event=cancel_event, emotion=emotion):
+            yield _float32_to_pcm16_bytes(wave)
 
     def synthesize_pcm(
         self, text: str, *, seed: int | None = None, speed: float = 1.0,
         cancel_event: Event | None = None, emotion: str | None = None,
     ) -> tuple[np.ndarray, int]:
-        units = split_m5_prosodic_units(normalize_m5_spoken_text(text))
-        if not units:
-            raise ValueError("Empty text after stripping reserved M5 control tokens")
-        prof = resolve_m5_emotion_profile(emotion)
-        cap, p_scale, gain_db, tilt = str(prof["bucket"]), float(prof["pause_scale"]), float(prof["gain_db"]), float(prof["tilt"])
-        waves: list[np.ndarray] = []
-        prev_kind = "comma"
-        for index, (seg, boundary_kind) in enumerate(units):
-            seg_seed = None if seed is None else int(seed) + index
-            if index > 0:
-                pause_n = inter_unit_pause_samples(prev_kind, speed=speed, sample_rate=self.sample_rate, pause_scale=p_scale)
-                waves.append(np.zeros(pause_n, dtype=np.float32))
-            prev_kind = boundary_kind
-            proc = M5ClauseStreamProcessor(speed=speed, sample_rate=self.sample_rate, gain_db=gain_db, tilt=tilt)
-            for chunk in self.synthesize_stream(seg, seed=seg_seed, cancel_event=cancel_event, caption=cap):
-                out_pcm = proc.push(chunk)
-                if out_pcm.size:
-                    waves.append(out_pcm)
-            tail_pcm = proc.finish()
-            if tail_pcm.size:
-                waves.append(tail_pcm)
+        waves = list(self._iter_clause_waves(text, seed=seed, speed=speed, cancel_event=cancel_event, emotion=emotion))
         if not waves:
             raise RuntimeError("M5 zero-prefix synthesis produced no audio frames")
-        samples = np.clip(np.concatenate(waves).astype(np.float32, copy=False), -1.0, 32767.0 / 32768.0)
-        return samples, self.sample_rate
+        return np.clip(np.concatenate(waves).astype(np.float32, copy=False), -1.0, 32767.0 / 32768.0), self.sample_rate
 
 
 class M5WorkerClient:
@@ -343,17 +331,16 @@ class M5WorkerClient:
         self.model_dir = model_dir
         self.ort_gpu_dir = ort_gpu_dir
         self.num_threads, self.lang, self.seed, self.max_frames = int(num_threads), clean_m5_text(lang), int(seed), int(max_frames)
-        self.sample_rate = 24000
-        self.device = "cuda"
+        self.sample_rate, self.device = 24000, "cuda"
         self._proc: subprocess.Popen | None = None
-        self._lock = Lock()
+        self._lock, self._last_used = Lock(), 0.0
 
     def _ensure_started(self) -> subprocess.Popen:
         if self._proc is not None and self._proc.poll() is None:
+            self._last_used = monotonic()
             return self._proc
         env = os.environ.copy()
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONUTF8"], env["PYTHONUNBUFFERED"] = "1", "1"
         extra_paths = [str(self.ort_gpu_dir), str(Path(__file__).resolve().parent)]
         prev_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = os.pathsep.join((*extra_paths, *([prev_pp] if prev_pp else ())))
@@ -367,17 +354,35 @@ class M5WorkerClient:
         ]
         self._proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env=env, bufsize=0,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env=env, bufsize=0, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         line = self._proc.stdout.readline() if self._proc.stdout else b""
         if not line or not line.startswith(b"READY"):
             self.close()
             raise RuntimeError("M5 CUDA worker failed to initialize")
+        self._last_used = monotonic()
         return self._proc
 
+    def prewarm(self) -> bool:
+        with self._lock:
+            self._ensure_started()
+        return True
+
+    def unload_if_idle(self, max_idle_s: float) -> bool:
+        if max_idle_s <= 0 or self._proc is None or self._proc.poll() is not None or self._last_used <= 0:
+            return False
+        if monotonic() - self._last_used < max_idle_s or not self._lock.acquire(blocking=False):
+            return False
+        try:
+            if self._proc is None or self._proc.poll() is not None or monotonic() - self._last_used < max_idle_s:
+                return False
+            self.close()
+            return True
+        finally:
+            self._lock.release()
+
     def close(self) -> None:
-        proc, self._proc = self._proc, None
+        proc, self._proc, self._last_used = self._proc, None, 0.0
         if proc is None:
             return
         try:
@@ -448,6 +453,7 @@ class M5WorkerClient:
                 self.close()
                 raise
             finally:
+                self._last_used = monotonic() if self._proc is not None else 0.0
                 if cancel_path is not None:
                     cancel_path.unlink(missing_ok=True)
 
@@ -526,7 +532,6 @@ async def stream_engine_pcm16_async(engine, text: str, *, speed: float = 1.0, em
 
 def _run_worker_main() -> None:
     import argparse
-
     ap = argparse.ArgumentParser()
     ap.add_argument("--worker", action="store_true")
     ap.add_argument("--model-dir", required=True)
@@ -539,7 +544,6 @@ def _run_worker_main() -> None:
     if assets is None:
         raise SystemExit("Missing M5 assets")
     rt = M5ZeroPrefixRuntime(assets, num_threads=args.threads, lang=args.lang, seed=args.seed, max_frames=args.max_frames, device="cuda")
-    # Warm CUDA Graph capture once before signalling READY so first user turn is instant!
     for _ in rt.synthesize_stream("你好。"):
         pass
     out = sys.stdout.buffer
@@ -552,13 +556,7 @@ def _run_worker_main() -> None:
         try:
             req = json.loads(line)
             cfile = req.get("cancel_file")
-
-            class _FileCancel:
-                @staticmethod
-                def is_set() -> bool:
-                    return bool(cfile and os.path.exists(cfile))
-
-            cancel = _FileCancel() if cfile else None
+            cancel = type("_C", (), {"is_set": staticmethod(lambda: bool(cfile and os.path.exists(cfile)))})() if cfile else None
             base_seed, req_speed, req_emo = req.get("seed"), float(req.get("speed") or 1.0), req.get("emotion")
             for raw_pcm in rt.synthesize_stream_pcm16(req["text"], seed=base_seed, speed=req_speed, emotion=req_emo, cancel_event=cancel):
                 if raw_pcm:

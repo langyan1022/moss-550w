@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import closing
 import sqlite3
+from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
 import aiohttp
@@ -13,6 +14,18 @@ from online_music import make_pinned_connector, resolve_public_url
 
 def install_online_music_routes(app, moss):
     """Register online music catalog, preferences, lyrics, cover proxy, and audio stream proxy routes."""
+    _cover_fail_until: dict[str, float] = {}
+    _COVER_FAIL_TTL_S = 600.0
+
+    def _mark_cover_failed(mid: str) -> None:
+        if not mid:
+            return
+        if len(_cover_fail_until) >= 256:
+            now = monotonic()
+            expired = [k for k, exp in _cover_fail_until.items() if exp <= now]
+            for k in expired or [next(iter(_cover_fail_until))]:
+                _cover_fail_until.pop(k, None)
+        _cover_fail_until[mid] = monotonic() + _COVER_FAIL_TTL_S
 
     async def music_prefs_handler(request):
         if request.method == "GET":
@@ -125,10 +138,13 @@ def install_online_music_routes(app, moss):
         if allow_internal and ident is not None and ident.get("role") != "CS":
             raise web.HTTPForbidden(text="仅 CS 管理员可访问私有曲库封面。")
 
+        if _cover_fail_until.get(mid, 0.0) > monotonic():
+            return web.Response(status=404, text="封面暂不可达", headers={"Cache-Control": "private, max-age=300"})
+
         cur_url = target["url"]
         allow_http = bool(target.get("allow_http"))
         allowed_netloc = str(target.get("allowed_netloc") or "")
-        timeout = aiohttp.ClientTimeout(total=8, connect=5, sock_read=5)
+        timeout = aiohttp.ClientTimeout(total=6, connect=4, sock_read=4)
         try:
             for _ in range(4):
                 try:
@@ -144,13 +160,17 @@ def install_online_music_routes(app, moss):
                             cur_url = nxt
                             continue
                         if upstream.status >= 400:
+                            _mark_cover_failed(mid)
                             raise web.HTTPNotFound(text=f"封面源返回 {upstream.status}")
                         ctype = (upstream.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                         if not ctype.startswith("image/"):
-                            raise web.HTTPBadGateway(text="上游封面不是有效的图片格式")
+                            _mark_cover_failed(mid)
+                            raise web.HTTPNotFound(text="上游封面不是有效的图片格式")
                         raw = await upstream.content.read(4 * 1024 * 1024 + 1)
                         if len(raw) > 4 * 1024 * 1024:
+                            _mark_cover_failed(mid)
                             raise web.HTTPBadGateway(text="封面图片超过 4 MiB 限制")
+                        _cover_fail_until.pop(mid, None)
                         return web.Response(
                             body=raw,
                             headers={
@@ -159,11 +179,13 @@ def install_online_music_routes(app, moss):
                                 "Cache-Control": "private, max-age=3600",
                             },
                         )
-            raise web.HTTPBadGateway(text="封面重定向次数过多")
+            _mark_cover_failed(mid)
+            raise web.HTTPNotFound(text="封面重定向次数过多")
         except web.HTTPException:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
-            raise web.HTTPBadGateway(text="封面加载失败") from None
+            _mark_cover_failed(mid)
+            return web.Response(status=404, text="封面源暂不可达", headers={"Cache-Control": "private, max-age=300"})
 
     async def online_media_stream(request):
         mid = request.match_info.get("media_id", "")

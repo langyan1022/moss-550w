@@ -157,8 +157,10 @@ def _probe_memory_cognition(moss: Any, *, is_admin: bool) -> dict[str, str]:
     beliefs = profile = sag_events = rsi_active = 0
     try:
         if soul is not None and callable(getattr(soul, "snapshot", None)):
-            stats = (soul.snapshot() or {}).get("stats") or {}
-            beliefs, profile = int(stats.get("beliefs") or 0), int(stats.get("profile") or 0)
+            snap = soul.snapshot() or {}
+            stats = snap.get("stats") or {}
+            beliefs = int(stats.get("active_beliefs") or stats.get("beliefs") or len(snap.get("beliefs") or ()))
+            profile = int(stats.get("profile_count") or stats.get("profile") or len(snap.get("profile") or ()))
     except Exception:
         pass
     try:

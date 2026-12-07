@@ -8,10 +8,8 @@ from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
-import numpy as np
-import soundfile as sf
+import numpy as np, soundfile as sf
 from m5_onnx_tts import create_m5_runtime, resolve_m5_assets
-
 
 _MODEL_TYPES = ("m5", "zipvoice", "matcha", "vits")
 _MODEL_FILES = {
@@ -27,10 +25,8 @@ class CpuOnnxTtsError(RuntimeError):
     def __init__(self, code: str, detail: str):
         super().__init__(detail)
         self.code = code
-
     def as_dict(self) -> dict:
         return {"ok": False, "code": self.code, "detail": str(self)}
-
 
 @dataclass(frozen=True)
 class CpuOnnxTtsConfig:
@@ -46,7 +42,6 @@ class CpuOnnxTtsConfig:
     max_frames: int = 360
     device: str = "cpu"
     ort_gpu_dir: str = ""
-
 
 def _first_file(root: Path, names: tuple[str, ...]) -> Path | None:
     return next((path for name in names if (path := root / name).is_file()), None)
@@ -159,11 +154,8 @@ def cpu_onnx_readiness(config: CpuOnnxTtsConfig) -> dict:
 
 
 class CpuOnnxAdmission:
-    """Admit one native call at a time, even when its awaiting request is canceled."""
-
     def __init__(self):
         self._lock, self._native_job = asyncio.Lock(), None
-
     async def run(self, submit, disconnected):
         async def run_native():
             if disconnected is not None and disconnected():
@@ -173,17 +165,13 @@ class CpuOnnxAdmission:
         self._native_job = job = asyncio.create_task(run_native())
         job.add_done_callback(self._finish)
         return await asyncio.shield(job)
-
     def _finish(self, job):
         self._native_job = None
         self._lock.release()
         if not job.cancelled():
             job.exception()
 
-
 class CpuOnnxTtsEngine:
-    """Lazily load one immutable CPU configuration and serialize calls to its native engine."""
-
     def __init__(self, config: CpuOnnxTtsConfig):
         self.config, self._lock, self._tts = config, Lock(), None
 
@@ -204,6 +192,16 @@ class CpuOnnxTtsEngine:
             tts, self._tts = self._tts, None
         if tts is not None and hasattr(tts, "close"):
             tts.close()
+
+    def prewarm(self) -> bool:
+        if self.config.model_type != "m5":
+            return False
+        rt = self._m5_runtime(_validated_assets(self.config))
+        return bool(rt.prewarm()) if hasattr(rt, "prewarm") else False
+
+    def unload_if_idle(self, max_idle_s: float) -> bool:
+        rt = self._tts
+        return bool(rt is not None and hasattr(rt, "unload_if_idle") and rt.unload_if_idle(max_idle_s))
 
     def _m5_runtime(self, assets: dict[str, Path]):
         try:
@@ -236,7 +234,6 @@ class CpuOnnxTtsEngine:
         return np.asarray(audio.samples, dtype=np.float32), audio.sample_rate
 
     def synthesize(self, text: str, *, speed: float = 1.0, emotion: str | None = None, cancel_event=None) -> bytes:
-        """Return a PCM-16 WAV at the native model sample rate."""
         if not isinstance(text, str) or not text.strip() or type(speed) not in {int, float} or not math.isfinite(speed) or speed <= 0:
             raise CpuOnnxTtsError("invalid_synthesis_input", "Speech text must be non-empty and speed finite/positive.")
         reference = _zipvoice_reference(self.config, load=True) if self.config.model_type == "zipvoice" else None
