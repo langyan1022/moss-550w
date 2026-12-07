@@ -328,7 +328,7 @@ class SpeechBackendRegistry:
     def _resolve_policy(self, text, category, streaming_url, profiles_fn, *, mode="auto", excluded=(), signals=None) -> str:
         cpu = self._cpu_onnx_status()
         cloud_opt_in = mode == "auto" and os.environ.get("MOSS_AUTO_CLOUD_TTS") == "1"
-        short_limit = 140 if (cpu.get("model_type") == "m5" and category not in AUTO_READING_CATEGORIES) else AUTO_SHORT_REPLY_MAX_CHARS
+        short_limit = 600 if (cpu.get("model_type") == "m5" and category not in AUTO_READING_CATEGORIES) else AUTO_SHORT_REPLY_MAX_CHARS
         decision = select_speech_engine(
             text=text, mode=mode, short_char_limit=short_limit, background=category in AUTO_READING_CATEGORIES,
             cpu_tts_available=cpu["ok"] and "cpu_onnx" not in excluded, cpu_model_type=cpu.get("model_type"),
