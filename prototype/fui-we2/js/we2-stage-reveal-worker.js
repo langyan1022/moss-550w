@@ -127,7 +127,7 @@ try {
     onState,
     initialMode: 'pulse',
     initialRailHidden: false,
-    holdUntilHandoff: false,
+    holdUntilHandoff: true,
   });
 
   if (typeof CustomEvent !== 'function') {
@@ -188,6 +188,13 @@ if (channel) {
       reveal.setPaused(Boolean(data.paused));
     } else if (data.type === 'we2-wire-color') {
       reveal.setWireColor(Number(data.color));
+    } else if (data.type === 'we2-export-contours') {
+      const snapshot = reveal.exportContours?.();
+      try {
+        channel.postMessage({ type: 'we2-contours-snapshot', snapshot });
+      } catch {
+        // Ignore channel errors.
+      }
     }
   };
   try {

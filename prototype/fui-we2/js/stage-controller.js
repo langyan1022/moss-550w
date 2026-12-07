@@ -19,6 +19,7 @@
 import { digits } from '../vendor/we2/we2.js';
 import { Wire } from '../vendor/we2/we2-wire.js';
 import { catalogue, models } from '../vendor/we2/we2-wire-models.js';
+import { createBootHologramWire } from './boot-hologram-wire.js';
 import {
   createInfinityCameraState,
   disposeGpuRenderer,
@@ -527,6 +528,19 @@ function injectStageStyles(doc) {
       opacity: 0;
       pointer-events: none;
     }
+    .we2-stage-boot-wire {
+      position: absolute; inset: 0; display: block; width: 100%; height: 100%;
+      z-index: 3;
+      pointer-events: none;
+      opacity: 1;
+      transition: opacity 240ms var(--we2-ease);
+    }
+    .we2-stage-boot-wire[data-fade-out="true"] {
+      opacity: 0;
+    }
+    .we2-stage-boot-wire[hidden] {
+      display: none;
+    }
     .we2-stage-ruler-top {
       position: absolute; top: 0; left: 16px; right: 16px; height: 8px;
       pointer-events: none; z-index: 3; opacity: 0.48;
@@ -908,7 +922,10 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     }
   }
 
-  // Direct real-GLB 26K contour wireframe reveal (zero fake JSON draft overlay)
+  // Instant-boot 128KB real-550W orthogonal contour wireframe -> 1:1 pixel-locked handoff to 41MB PBR entity
+  let bootWireViewer = null;
+  let bootWireFadeTimer = 0;
+  let bootHandoffCompleted = false;
   let openingUnlockTimer = 0;
   let opticalRaf = 0;
   let opticalPointer = { active: false, nx: 0, ny: 0 };
@@ -1060,12 +1077,13 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
         <span data-gimbal-cam>MAIN</span>
       </div>
       <canvas class="we2-stage-canvas" data-entity-canvas aria-label="550W WebGL 实机三维视景"></canvas>
+      <canvas class="we2-stage-boot-wire" data-boot-wire-canvas aria-hidden="true"></canvas>
       <div class="we2-stage-wire-hud">
         <span class="we2-stage-hud-left">
-          <span data-entity-badge>550W · WIRE 26K</span>
+          <span data-entity-badge>550W · WIRE 11K</span>
           <span class="we2-stage-emo-chip" data-stage-emotion hidden></span>
         </span>
-        <span data-entity-pose>正在载入 550W 三维精密线框…</span>
+        <span data-entity-pose>CAD 线框 · 后台装载 550W 实机</span>
       </div>
       <div class="camera-overlay" aria-hidden="true" hidden>
         <span class="check-indicator" hidden>机构自检</span>
@@ -1155,6 +1173,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
   const stageTagEl = topbar.querySelector('[data-stage-tag]');
   const modeBtns = [...topbar.querySelectorAll('[data-stage-mode]')];
   let entityCanvas = entityLayer.querySelector('[data-entity-canvas]');
+  const bootWireCanvas = entityLayer.querySelector('[data-boot-wire-canvas]');
   const entityBadgeEl = entityLayer.querySelector('[data-entity-badge]');
   const emotionChipEl = entityLayer.querySelector('[data-stage-emotion]');
   const entityPoseEl = entityLayer.querySelector('[data-entity-pose]');
@@ -1242,12 +1261,13 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
       hidden: effectiveRailHiddenForCamera(activeCamera),
       explicit: userExplicitRail,
     });
+    const shouldHold = Boolean(bootWireViewer && !bootHandoffCompleted);
     postWorkerCommand({
       type: 'we2-reveal',
       mode: activeRevealMode,
       color: activeWireColor,
       forceSoftware: false,
-      hold: false,
+      hold: shouldHold,
     });
     postWorkerCommand({
       type: 'we2-pause',
@@ -1348,9 +1368,76 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     }, 5200);
   }
 
+  function stopBootWirePreview() {
+    if (bootWireFadeTimer) {
+      clearTimeout(bootWireFadeTimer);
+      bootWireFadeTimer = 0;
+    }
+    if (bootWireViewer) {
+      try { bootWireViewer.destroy(); } catch { /* ignore */ }
+      bootWireViewer = null;
+    }
+    if (bootWireCanvas) {
+      bootWireCanvas.hidden = true;
+      bootWireCanvas.dataset.fadeOut = 'false';
+    }
+  }
+
+  function startBootWirePreview() {
+    stopBootWirePreview();
+    bootHandoffCompleted = false;
+    if (!bootWireCanvas || destroyed) return;
+    bootWireCanvas.hidden = false;
+    bootWireCanvas.dataset.fadeOut = 'false';
+    if (entityCanvas) entityCanvas.dataset.bootHidden = 'true';
+    try {
+      bootWireViewer = createBootHologramWire(bootWireCanvas, {
+        color: activeWireColor,
+        railHidden: effectiveRailHiddenForCamera(activeCamera),
+        frozen: isFrozen,
+        reduced: reducedQuery.matches,
+      });
+      if (entityPoseEl) entityPoseEl.textContent = 'CAD 线框 · 后台装载 550W 实机';
+    } catch {
+      stopBootWirePreview();
+      if (entityCanvas) entityCanvas.dataset.bootHidden = 'false';
+    }
+  }
+
+  function performBootHandoff() {
+    if (destroyed || bootHandoffCompleted) return;
+    bootHandoffCompleted = true;
+    if (entityCanvas) entityCanvas.dataset.bootHidden = 'false';
+    const handoffMode = activeRevealMode === 'wire' || activeRevealMode === 'solid'
+      ? activeRevealMode
+      : (bootRevealMode || 'pulse');
+    postWorkerCommand({
+      type: 'we2-boot-handoff',
+      mode: handoffMode,
+      color: activeWireColor,
+      forceSoftware: false,
+      seamlessBoot: true,
+    });
+    if (bootWireCanvas && bootWireViewer) {
+      if (bootWireFadeTimer) clearTimeout(bootWireFadeTimer);
+      // Allow 2 live WebGL frames underneath before smoothly cross-fading boot canvas out (zero dip!)
+      bootWireFadeTimer = setTimeout(() => {
+        if (bootWireCanvas) bootWireCanvas.dataset.fadeOut = 'true';
+        bootWireFadeTimer = setTimeout(() => {
+          bootWireFadeTimer = 0;
+          stopBootWirePreview();
+        }, 260);
+      }, 100);
+    } else {
+      stopBootWirePreview();
+    }
+  }
+
   function showEntityFallback(reasonText) {
+    stopBootWirePreview();
     clearOpeningUnlockTimer();
     setOpeningStartupLock(false);
+    if (entityCanvas) entityCanvas.dataset.bootHidden = 'false';
     if (entityLoadEl) entityLoadEl.hidden = true;
     if (entityFallbackMsgEl) entityFallbackMsgEl.textContent = reasonText;
     if (entityFallbackEl) entityFallbackEl.hidden = false;
@@ -1474,7 +1561,8 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     resetEntityCanvasIfTransferred();
 
     if (entityLoadEl) entityLoadEl.hidden = false;
-    setOpeningStartupLock(true); // Hold 550W dead-still at AZ 0° EL 0° until real 26K contour wireframe->solid completes!
+    setOpeningStartupLock(true); // Hold 550W dead-still at AZ 0° EL 0° until 1:1 boot wireframe -> solid handoff finishes!
+    startBootWirePreview();
     pendingCamera = activeCamera === 'interview' ? null : activeCamera;
 
     const applyPendingCamera = () => {
@@ -1502,10 +1590,11 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
         applyPendingCamera();
         dispatchEntitySignal(currentPhase);
         syncWorkerInitialConfig();
+        performBootHandoff();
         scheduleOpeningUnlockSafety();
         if (currentLiveOps?.hardware_frame) digitalTwin.update(currentLiveOps.hardware_frame);
         scheduleNeuralPrewarm();
-        logStage('550W 3D entity ready (zero-reload cached)', 'ok');
+        logStage('550W 3D entity ready (1:1 seamless handoff)', 'ok');
       }
     });
     entityObserver.observe(entityCanvas, { attributes: true, attributeFilter: ['data-ready', 'data-error'] });
@@ -1519,7 +1608,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
         logStage('550W 3D load timeout (offline or sim)', 'warn');
         showEntityFallback('550W WebGL 实机资产加载超时（可能处于离线演练或后端未启动），可切换 ∞ NEURAL 或 OPTICAL。');
       }
-    }, 28000);
+    }, 65000);
 
     import('/we2-stage/moss-view.js?entry=fui-we2&lifecycle=1')
       .catch(() => import('/conversation-assets/moss-view.js?entry=fui-we2&lifecycle=1'))
@@ -1538,6 +1627,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
   }
 
   function destroyEntityOnTeardown() {
+    stopBootWirePreview();
     entityEpoch += 1;
     clearEntityTimer();
     entityObserver?.disconnect();
@@ -2429,6 +2519,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     }
     if (mode !== 'entity') setMode('entity');
     syncRevealButtonsUI();
+    bootWireViewer?.setRailHidden?.(effectiveRailHiddenForCamera(activeCamera));
     postWorkerCommand({
       type: 'we2-reveal',
       mode: normalized,
@@ -2450,6 +2541,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
       writeStorage(RAIL_STORAGE_KEY, String(railHidden));
     }
     syncRevealButtonsUI();
+    bootWireViewer?.setRailHidden?.(effectiveRailHiddenForCamera(activeCamera));
     postWorkerCommand({
       type: 'we2-rail',
       hidden: effectiveRailHiddenForCamera(activeCamera),
@@ -2497,6 +2589,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     isFrozen = Boolean(on);
     shell.dataset.frozen = isFrozen ? 'true' : 'false';
     digitalTwin.setFrozen(isFrozen);
+    bootWireViewer?.setFrozen?.(isFrozen);
     postWorkerCommand({ type: 'we2-pause', paused: mode !== 'entity' || isFrozen });
     if (mode === 'optical' && !opticalCadActive && opticalEyeSvg) {
       if (isFrozen) stopOpticalLoop();
@@ -2524,6 +2617,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     const key = String(sceneId || doc.documentElement.dataset.scene || '550w').toLowerCase();
     activeSceneId = key;
     activeWireColor = SCENE_WIRE_HEX[key] || SCENE_WIRE_HEX['550w'];
+    bootWireViewer?.setColor?.(activeWireColor);
     postWorkerCommand({ type: 'we2-wire-color', color: activeWireColor });
     if (wireViewer) {
       requestAnimationFrame(() => {

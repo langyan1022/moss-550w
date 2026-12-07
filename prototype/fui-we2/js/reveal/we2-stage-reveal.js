@@ -524,10 +524,10 @@ export function createWe2StageReveal({
     if (Number.isFinite(color)) wireColor = color >>> 0;
     if (typeof forceSw === 'boolean') forceSoftware = forceSw;
     awaitingHandoff = false;
-    seamlessBootPulse = Boolean(seamlessBoot) && targetMode === 'pulse';
+    seamlessBootPulse = false;
     handoffHoldSince = 0;
     activeMode = targetMode;
-    elapsed = seamlessBootPulse ? HOLD_MS : 0;
+    elapsed = seamlessBoot && targetMode === 'pulse' ? HOLD_MS : 0;
     lastFrame = undefined;
     cancelFollowup();
     if (activeMode === 'solid') {
@@ -536,6 +536,58 @@ export function createWe2StageReveal({
       emitState('wireframe', 0, {}, true);
     }
     triggerImmediateRepaint();
+  }
+
+  function exportContours() {
+    if (!lastScene || !lastCamera) return null;
+    const res = cache || ensureContourCache(lastScene, lastCamera);
+    if (!res) return null;
+    lastScene.updateMatrixWorld(true);
+    lastCamera.updateMatrixWorld(true);
+    const groups = { mount: [], arm: [], body: [], optic: [] };
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const { seg, surface } of res.lines) {
+      const arr = seg.geometry?.getAttribute?.('position')?.array;
+      const m = seg.matrixWorld?.elements;
+      if (!arr || !m) continue;
+      const bucket = groups[surface] || groups.body;
+      for (let i = 0; i + 5 < arr.length; i += 6) {
+        for (let k = 0; k < 2; k += 1) {
+          const x = arr[i + k * 3], y = arr[i + k * 3 + 1], z = arr[i + k * 3 + 2];
+          const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
+          const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
+          const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+          if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+          if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+          if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+          bucket.push(wx, wy, wz);
+        }
+      }
+    }
+    let lensWorld = [0, 0, 0];
+    const rail = lastScene.getObjectByName('550W translation axis');
+    if (rail) {
+      rail.traverse((mesh) => {
+        if (mesh.isMesh && mesh.userData?.coatedWindow) {
+          if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+          const c = mesh.geometry.boundingSphere.center.clone().applyMatrix4(mesh.matrixWorld);
+          lensWorld = [c.x, c.y, c.z];
+        }
+      });
+    }
+    return {
+      fov: lastCamera.fov,
+      near: lastCamera.near,
+      far: lastCamera.far,
+      mountTop: lastCamera.userData?.mountTop ?? null,
+      mountAnchor: lastCamera.userData?.mountAnchor ?? null,
+      viewMatrix: Array.from(lastCamera.matrixWorldInverse.elements),
+      lensWorld,
+      min: [minX, minY, minZ],
+      max: [maxX, maxY, maxZ],
+      groups,
+    };
   }
 
   function setRailHidden(hidden, { explicit = true } = {}) {
@@ -687,6 +739,7 @@ export function createWe2StageReveal({
     render,
     setRevealMode,
     releaseHandoff,
+    exportContours,
     setRailHidden,
     setWireColor,
     setPaused,
