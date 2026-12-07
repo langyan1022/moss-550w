@@ -1028,7 +1028,7 @@ export function createDialogueView(rootEl, {
         showComposerWindowRead({ title: uia?.window_title || '当前前景窗口', text, ttlSec: 120 });
       } else {
         onToast?.('前景窗口暂无可读文本，将通过指令发起授权窗读。', 'focus');
-        void submitText('读取当前窗口文字');
+        void submitText('读取当前窗口文字', { ignoreAttachment: true });
       }
     } catch (err) {
       onToast?.(err?.message || '窗口读取失败', 'alert');
@@ -1054,7 +1054,7 @@ export function createDialogueView(rootEl, {
     const prompt = goal
       ? `帮我回复：“${excerpt}”\n回复要求：${goal}`
       : `帮我回复：“${excerpt}”`;
-    void submitText(prompt);
+    void submitText(prompt, { ignoreAttachment: true });
   });
   winReadCancelBtn?.addEventListener('click', clearComposerWindowRead);
 
@@ -2075,7 +2075,8 @@ export function createDialogueView(rootEl, {
       speakBtn.textContent = '朗读';
       speakBtn.addEventListener('click', () => {
         const emoId = typeof turn.emotion === 'object' ? String(turn.emotion?.id || '') : String(turn.emotion || '');
-        onSpeak?.(replyText, { turnId: turn.id, emotion: emoId });
+        const category = String(turn.narration?.category || turn.emotion?.voice_category || 'reply');
+        onSpeak?.(replyText, { turnId: turn.id, emotion: emoId, category });
       });
 
       actionsEl.append(copyBtn, speakBtn);
@@ -2104,7 +2105,7 @@ export function createDialogueView(rootEl, {
         retryBtn.type = 'button';
         retryBtn.className = 'we2-key we2-moss-key-sm';
         retryBtn.textContent = '重试';
-        retryBtn.addEventListener('click', () => { void submitText(turn.user); });
+        retryBtn.addEventListener('click', () => { void submitText(turn.user, { ignoreAttachment: true }); });
         actionsEl.append(retryBtn);
       }
 
@@ -2383,13 +2384,15 @@ export function createDialogueView(rootEl, {
     syncComposerControls();
   }
 
-  async function submitText(rawText) {
+  async function submitText(rawText, opts = {}) {
+    const ignoreAttachment = Boolean(opts?.ignoreAttachment);
     const text = String(rawText ?? inputEl?.value ?? '').trim();
-    if (!text && !pendingAttachment) return;
+    const attachCopy = ignoreAttachment ? null : pendingAttachment;
+    if (!text && !attachCopy) return;
     if (sending) return;
 
     // Intercept slash commands when no attachment is queued
-    if (!pendingAttachment && text.startsWith('/')) {
+    if (!attachCopy && text.startsWith('/')) {
       const [rawCmd, ...rest] = text.split(/\s+/);
       const matched = SLASH_COMMANDS.find((c) => c.cmd === rawCmd.toLowerCase());
       if (matched) {
@@ -2405,7 +2408,6 @@ export function createDialogueView(rootEl, {
 
     sending = true;
     syncComposerControls();
-    const attachCopy = pendingAttachment;
     try {
       if (attachCopy) {
         if (typeof api?.attachFile === 'function') {

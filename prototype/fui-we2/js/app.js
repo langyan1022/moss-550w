@@ -640,9 +640,15 @@ api = createWe2Api({
         if (voiceDuplex?.isMeetingMuted?.()) {
           modals?.showToast?.('当前处于静音状态，MOSS 已跳过自动播报 — 点击顶部「静音」或按 Ctrl+Shift+M 恢复。', 'signal');
         } else if (typeof telemetryVox?.speakBatch === 'function') {
-          void telemetryVox.speakBatch(last.reply, { emotion: last.emotion?.id || '' });
+          void telemetryVox.speakBatch(last.reply, {
+            emotion: last.emotion?.id || '',
+            category: last.narration?.category || last.emotion?.voice_category || 'reply',
+          });
         } else {
-          void telemetryVox.speak(last.reply, { emotion: last.emotion?.id || '' });
+          void telemetryVox.speak(last.reply, {
+            emotion: last.emotion?.id || '',
+            category: last.narration?.category || last.emotion?.voice_category || 'reply',
+          });
         }
       }
     }

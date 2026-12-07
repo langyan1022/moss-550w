@@ -16,7 +16,7 @@ import re
 from typing import Any, Sequence
 
 from cognitive_utils import redact_secrets
-from semantic_intent import SemanticSimilarity
+from semantic_intent import SemanticSimilarity, is_semantic_story_request
 
 EMOTION_FAMILIES: tuple[dict[str, str], ...] = (
     {"id": "core", "label_zh": "核心 / 理性", "label_en": "CORE / RATIONAL", "state": "data"},
@@ -419,11 +419,19 @@ def analyze_turn_emotion(
         intensity = 0.40 + min(0.55, top_score * 0.52)
 
     entry = EMOTION_CATALOG[primary_id]
+    voice_category = entry["voice_category"]
+    if (
+        st != "error"
+        and len(r_clean) >= 45
+        and primary_id not in ("urgent", "alert", "amused", "sarcastic")
+        and is_semantic_story_request(u_raw)
+    ):
+        voice_category = "verse-warm" if entry["warm_voice"] else "verse"
     return {
         "id": entry["id"], "code": entry["code"], "family": entry["family"],
         "label_zh": entry["label_zh"], "label_en": entry["label_en"], "state": entry["state"],
         "intensity": round(max(0.35, min(0.98, float(intensity))), 2),
-        "voice_category": entry["voice_category"], "speed_scale": entry["speed_scale"],
+        "voice_category": voice_category, "speed_scale": entry["speed_scale"],
         "warm_voice": entry["warm_voice"], "vocal_cue": entry["vocal_cue"],
         "streaming_style": entry["streaming_style"], "benben_mood": entry["benben_mood"],
         "secondary": secondary,

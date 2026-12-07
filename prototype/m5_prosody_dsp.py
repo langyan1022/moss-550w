@@ -38,7 +38,7 @@ _M5_EMOTION_PROFILES: dict[str, tuple[str, float, float, float, float, float]] =
     "curious": ("happy", 1.03, 0.94, 0.9, 0.12, 0.95), "surprised": ("happy", 1.06, 0.86, 1.5, 0.18, 0.92),
     "awe": ("somber", 0.94, 1.22, -0.2, -0.02, 1.26), "somber": ("somber", 0.92, 1.26, -1.0, -0.06, 1.20),
     "alert": ("urgent", 1.04, 0.84, 1.6, 0.18, 0.82), "urgent": ("urgent", 1.07, 0.78, 2.4, 0.24, 0.74),
-    "story": ("story", 0.96, 1.14, 0.5, 0.04, 1.12),
+    "story": ("story", 0.95, 1.14, 0.5, 0.04, 1.12),
 }
 
 _CONTROL_TOKENS: tuple[str, ...] = (
@@ -93,9 +93,8 @@ def clamp_speech_speed(value: float | int | None, *, default: float = DEFAULT_M5
 def resolve_m5_emotion_profile(emotion: str | None = None, category: str = "reply") -> dict[str, float | str]:
     """Map any of MOSS's 18 emotions + category onto a canonical M5 neural bucket and acoustic profile."""
     key, cat = str(emotion or "").strip().lower(), str(category or "reply").strip().lower()
-    row = _M5_EMOTION_PROFILES.get(key) or _M5_EMOTION_PROFILES[
-        "story" if cat in ("verse", "verse-warm") else ("warm" if cat == "warm" else "calm")
-    ]
+    is_story_cat = cat in ("verse", "verse-warm") and key in ("", "calm", "focused", "analytical", "warm")
+    row = _M5_EMOTION_PROFILES["story"] if is_story_cat else (_M5_EMOTION_PROFILES.get(key) or _M5_EMOTION_PROFILES["warm" if cat == "warm" else "calm"])
     return {"bucket": row[0], "speed_scale": row[1], "pause_scale": row[2], "gain_db": row[3], "tilt": row[4], "room_scale": row[5]}
 
 
@@ -103,7 +102,8 @@ def resolve_m5_speed(category: str = "reply", user_speed: float | None = None, e
     """Compute effective M5 WSOLA rate combining user speed (default 1.00x), base calibration, category, and emotion."""
     base = DEFAULT_M5_USER_SPEED if user_speed is None else clamp_speech_speed(user_speed)
     cat_key, emo_key = str(category or "reply").strip().lower(), str(emotion or "").strip().lower()
-    mult = _M5_EMOTION_PROFILES[emo_key][1] if emo_key in _M5_EMOTION_PROFILES else _M5_CATEGORY_MULTIPLIERS.get(cat_key, 1.00)
+    is_story_cat = cat_key in ("verse", "verse-warm") and emo_key in ("calm", "focused", "analytical", "warm")
+    mult = _M5_EMOTION_PROFILES["story"][1] if is_story_cat else (_M5_EMOTION_PROFILES[emo_key][1] if emo_key in _M5_EMOTION_PROFILES else _M5_CATEGORY_MULTIPLIERS.get(cat_key, 1.00))
     return round(max(0.68, min(MAX_SPEECH_SPEED, base * _M5_BASE_CADENCE_SCALE * mult)), 3)
 
 

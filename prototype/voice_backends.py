@@ -328,14 +328,16 @@ class SpeechBackendRegistry:
     def _resolve_policy(self, text, category, streaming_url, profiles_fn, *, mode="auto", excluded=(), signals=None) -> str:
         cpu = self._cpu_onnx_status()
         cloud_opt_in = mode == "auto" and os.environ.get("MOSS_AUTO_CLOUD_TTS") == "1"
-        short_limit = 600 if (cpu.get("model_type") == "m5" and category not in AUTO_READING_CATEGORIES) else AUTO_SHORT_REPLY_MAX_CHARS
+        m5_ready = bool(cpu["ok"] and cpu.get("model_type") == "m5" and "cpu_onnx" not in excluded)
+        short_limit = 600 if m5_ready else AUTO_SHORT_REPLY_MAX_CHARS
         decision = select_speech_engine(
-            text=text, mode=mode, short_char_limit=short_limit, background=category in AUTO_READING_CATEGORIES,
+            text=text, mode=mode, short_char_limit=short_limit,
+            background=(category in AUTO_READING_CATEGORIES) and not m5_ready,
             cpu_tts_available=cpu["ok"] and "cpu_onnx" not in excluded, cpu_model_type=cpu.get("model_type"),
             streaming_available=bool(streaming_url) and "streaming_local" not in excluded,
             cloud_available=cloud_opt_in and "cloud_tts" not in excluded and _cloud_aliyun_ready(profiles_fn)[0],
             omnivoice_available=not {"omnivoice", "omnivoice_cpu"}.intersection(excluded),
-            prefer_short_backend=category == "reply", allow_omnivoice_cpu=True,
+            prefer_short_backend=(category == "reply") or m5_ready, allow_omnivoice_cpu=True,
             **(signals or {}),
         )["engine"]
         return "streaming_local" if decision == "streaming" else decision
@@ -373,7 +375,8 @@ class SpeechBackendRegistry:
             engine = self._ensure_cpu_engine(cfg)
             spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
             eff_speed = resolve_m5_speed(category, user_speed, emotion=emotion) if cfg.model_type == "m5" else speed
-            kw = {"speed": eff_speed, **({"emotion": emotion} if cfg.model_type == "m5" and emotion else {})}
+            m5_emo = "story" if (category in ("verse", "verse-warm") and str(emotion or "").strip().lower() in ("", "calm", "focused", "analytical", "warm")) else emotion
+            kw = {"speed": eff_speed, **({"emotion": m5_emo} if cfg.model_type == "m5" and m5_emo else {})}
             return asyncio.to_thread(engine.synthesize, spoken, **kw)
         return await self._cpu_admission.run(submit, disconnected)
 
@@ -387,12 +390,13 @@ class SpeechBackendRegistry:
             await self.ensure_gpu_exclusive("cpu_onnx")
         spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
         eff_speed = resolve_m5_speed(category, user_speed, emotion=emotion)
+        m5_emo = "story" if (category in ("verse", "verse-warm") and str(emotion or "").strip().lower() in ("", "calm", "focused", "analytical", "warm")) else emotion
         async with self._cpu_admission._lock:
             if disconnected is not None and disconnected():
                 raise ConnectionAbortedError()
             engine = self._ensure_cpu_engine(self._effective_cpu_config())
             async for chunk in stream_engine_pcm16_async(
-                engine, spoken, speed=eff_speed, emotion=emotion, disconnected=disconnected,
+                engine, spoken, speed=eff_speed, emotion=m5_emo, disconnected=disconnected,
             ):
                 yield chunk
 

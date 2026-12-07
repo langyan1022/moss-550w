@@ -208,6 +208,15 @@ def test_analyze_turn_emotion() -> None:
     exp_res = analyze_turn_emotion("普通消息", "[emo:awe] 普通回复")
     _check(exp_res["id"] == "awe" and exp_res["intensity"] >= 0.75, f"Explicit inline tag ignored: {exp_res}")
 
+    # BGE 512d narrative storytelling turn promotes verse voice_category without affecting factual bios or short errors
+    story_res = analyze_turn_emotion(
+        "睡前哄我听一段寓言吧",
+        "寒夜里一只迷路的信鸽落在旧驿站的屋檐下，守夜人往窗台撒了一把小米，点亮了煤油灯。天亮时鸽子重新起飞，驿站从此每晚留着那盏小灯。",
+    )
+    _check(story_res["voice_category"] in ("verse", "verse-warm"), f"Story turn should promote verse voice_category: {story_res}")
+    short_err_res = analyze_turn_emotion("再讲一个故事", "这次没能保存长期记忆，请再试一次。")
+    _check(short_err_res["voice_category"] == "reply", f"Short failure must stay reply category: {short_err_res}")
+
 
 def test_resolve_voice_prosody() -> None:
     # Baseline when emotion=None
@@ -568,7 +577,7 @@ console.log('NODE_EARLY_EMO_OK');
             self.captured = None
 
         async def _render_routed_segments(
-            self, texts, segments, category, disconnected, cached_only, timings, room_amount, prosody,
+            self, texts, segments, category, disconnected, cached_only, timings, room_amount, prosody, *, user_speed=None,
         ):
             self.captured = {"texts": list(texts), "segments": list(segments), "prosody": dict(prosody)}
             return [b"wav"] * len(segments), "capture"

@@ -290,7 +290,9 @@ export function speechDelivery(turn) {
     return finish({category:"warm", text}, "warm");
   const request = /^(?:请|你能|能不能|可以)?(?:轻轻)?(笑一(?:声|下)|叹(?:一)?口气)(?:吗|吧)?[。？！!?]?$/u.exec(user);
   const exp = request ? (request[1].startsWith("笑") ? "laugh" : "sigh") : undefined;
-  return finish({category:"reply", text, expression:exp}, exp === "laugh" ? "amused" : exp === "sigh" ? "somber" : undefined);
+  const emoCat = turn?.emotion?.voice_category;
+  const fallbackCat = !exp && (emoCat === "verse" || emoCat === "verse-warm") ? emoCat : "reply";
+  return finish({category:fallbackCat, text, expression:exp}, exp === "laugh" ? "amused" : exp === "sigh" ? "somber" : undefined);
 }
 
 export function conversationSpeech(turn, history) {

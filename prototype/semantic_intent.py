@@ -125,6 +125,20 @@ _CREATIVE_USER_REQUESTS = (
     "讲一个笑话、冷笑话或幽默段子。",
     "写一首诗或一段虚构的文学短篇。",
 )
+_STORY_REQUEST_ANCHORS = (
+    "给我讲一个故事、童话或寓言。",
+    "编一段虚构的微小说或睡前短篇故事给我听。",
+    "来一个科幻、悬疑或温暖的小故事。",
+    "Tell me a short story, fable, or bedtime tale.",
+)
+_STORY_REQUEST_CONTRAST = (
+    "讲一个搞笑的冷笑话或幽默段子逗我开心。",
+    "介绍一下某个人物、历史典故或百科常识。",
+    "解释一个技术原理、科学概念或报错原因。",
+    "帮我查询新闻、天气、日程、文件或执行任务。",
+    "日常问候寒暄，或向你倾诉情绪。",
+    "Tell me a funny joke or explain a factual topic.",
+)
 _ACTION_REPORT = (
     "我已经替你完成了这项操作，系统已经执行并生效。",
     "已按你的要求帮你设好提醒、修改日程、保存便签、控制设备或启动播放。",
@@ -344,6 +358,19 @@ def is_semantic_emotion_vent(text: str) -> bool:
                     return False
             return True
     return False
+
+
+def is_semantic_story_request(text: str) -> bool:
+    """Detect storytelling/fable/bedtime-tale requests using BGE 512d semantic margin."""
+    plain = _clean(text)
+    if not plain:
+        return False
+    score = SemanticSimilarity(plain)
+    if not score.neural:
+        return False
+    story = score.best(_STORY_REQUEST_ANCHORS)
+    contrast = score.best(_STORY_REQUEST_CONTRAST)
+    return story >= 0.58 and (story - contrast) >= 0.045
 
 
 def is_semantic_farewell(text: str) -> bool:
