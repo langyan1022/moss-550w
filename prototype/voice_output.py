@@ -614,7 +614,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
                     # A guarded OmniVoice request can still render on CPU if ONNX fails.
                     target = "omnivoice_cpu"
                     continue
-                if active != "auto":
+                if active != "auto" or (target == "cpu_onnx" and self.backends.cpu_onnx_m5_ready()):
                     raise
                 excluded.add(target)
                 target = self.backends.resolve_backend_for(full_text, category, excluded=excluded)

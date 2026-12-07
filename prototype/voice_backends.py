@@ -328,16 +328,18 @@ class SpeechBackendRegistry:
     def _resolve_policy(self, text, category, streaming_url, profiles_fn, *, mode="auto", excluded=(), signals=None) -> str:
         cpu = self._cpu_onnx_status()
         cloud_opt_in = mode == "auto" and os.environ.get("MOSS_AUTO_CLOUD_TTS") == "1"
-        m5_ready = bool(cpu["ok"] and cpu.get("model_type") == "m5" and "cpu_onnx" not in excluded)
+        m5_configured = bool(cpu["ok"] and cpu.get("model_type") == "m5")
+        m5_ready = m5_configured and "cpu_onnx" not in excluded
         short_limit = 600 if m5_ready else AUTO_SHORT_REPLY_MAX_CHARS
+        omni_ok = not (mode == "auto" and m5_configured) and not {"omnivoice", "omnivoice_cpu"}.intersection(excluded)
         decision = select_speech_engine(
             text=text, mode=mode, short_char_limit=short_limit,
             background=(category in AUTO_READING_CATEGORIES) and not m5_ready,
             cpu_tts_available=cpu["ok"] and "cpu_onnx" not in excluded, cpu_model_type=cpu.get("model_type"),
             streaming_available=bool(streaming_url) and "streaming_local" not in excluded,
             cloud_available=cloud_opt_in and "cloud_tts" not in excluded and _cloud_aliyun_ready(profiles_fn)[0],
-            omnivoice_available=not {"omnivoice", "omnivoice_cpu"}.intersection(excluded),
-            prefer_short_backend=(category == "reply") or m5_ready, allow_omnivoice_cpu=True,
+            omnivoice_available=omni_ok,
+            prefer_short_backend=(category == "reply") or m5_ready, allow_omnivoice_cpu=omni_ok,
             **(signals or {}),
         )["engine"]
         return "streaming_local" if decision == "streaming" else decision
@@ -359,6 +361,12 @@ class SpeechBackendRegistry:
             self._cpu_engine, self._cpu_config = CpuOnnxTtsEngine(config), config
         return self._cpu_engine
 
+    @staticmethod
+    def _m5_emotion(category: str, emotion: str | None) -> str | None:
+        if category in ("verse", "verse-warm") and str(emotion or "").strip().lower() in ("", "calm", "focused", "analytical", "warm"):
+            return "story"
+        return emotion
+
     async def synthesize_cpu_onnx(self, text, *, category, speed, permit_zipvoice=True, disconnected=None,
                                   require_two_step_matcha=False, user_speed: float | None = None,
                                   emotion: str | None = None) -> bytes:
@@ -366,8 +374,9 @@ class SpeechBackendRegistry:
         if config.model_type == "m5" and config.device == "cuda":
             await self.ensure_gpu_exclusive("cpu_onnx")
 
-        def submit():
+        def submit(force_cpu: bool = False):
             cfg = self._effective_cpu_config()
+            cfg = replace(cfg, device="cpu") if (force_cpu and cfg.model_type == "m5") else cfg
             if require_two_step_matcha and (self.active != "cpu_onnx" or not self._is_two_step_matcha(cfg)):
                 raise CpuOnnxTtsError("cpu_onnx_route_changed", "两步 Matcha 已不可用。")
             if cfg.model_type == "zipvoice" and not permit_zipvoice:
@@ -375,10 +384,16 @@ class SpeechBackendRegistry:
             engine = self._ensure_cpu_engine(cfg)
             spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
             eff_speed = resolve_m5_speed(category, user_speed, emotion=emotion) if cfg.model_type == "m5" else speed
-            m5_emo = "story" if (category in ("verse", "verse-warm") and str(emotion or "").strip().lower() in ("", "calm", "focused", "analytical", "warm")) else emotion
+            m5_emo = self._m5_emotion(category, emotion)
             kw = {"speed": eff_speed, **({"emotion": m5_emo} if cfg.model_type == "m5" and m5_emo else {})}
             return asyncio.to_thread(engine.synthesize, spoken, **kw)
-        return await self._cpu_admission.run(submit, disconnected)
+        try:
+            return await self._cpu_admission.run(submit, disconnected)
+        except (RuntimeError, OSError):
+            if config.model_type == "m5" and config.device == "cuda":
+                await asyncio.to_thread(self.release_cpu_engine)
+                return await self._cpu_admission.run(lambda: submit(force_cpu=True), disconnected)
+            raise
 
     async def stream_cpu_onnx(self, text: str, *, category: str, user_speed: float | None = None,
                               emotion: str | None = None, disconnected=None):
@@ -389,16 +404,22 @@ class SpeechBackendRegistry:
         if config.device == "cuda":
             await self.ensure_gpu_exclusive("cpu_onnx")
         spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
-        eff_speed = resolve_m5_speed(category, user_speed, emotion=emotion)
-        m5_emo = "story" if (category in ("verse", "verse-warm") and str(emotion or "").strip().lower() in ("", "calm", "focused", "analytical", "warm")) else emotion
+        eff_speed, m5_emo = resolve_m5_speed(category, user_speed, emotion=emotion), self._m5_emotion(category, emotion)
         async with self._cpu_admission._lock:
             if disconnected is not None and disconnected():
                 raise ConnectionAbortedError()
-            engine = self._ensure_cpu_engine(self._effective_cpu_config())
-            async for chunk in stream_engine_pcm16_async(
-                engine, spoken, speed=eff_speed, emotion=m5_emo, disconnected=disconnected,
-            ):
-                yield chunk
+            cfg = self._effective_cpu_config()
+            for attempt_cfg in ((cfg, replace(cfg, device="cpu")) if cfg.device == "cuda" else (cfg,)):
+                emitted = False
+                try:
+                    async for chunk in stream_engine_pcm16_async(self._ensure_cpu_engine(attempt_cfg), spoken, speed=eff_speed, emotion=m5_emo, disconnected=disconnected):
+                        emitted = True
+                        yield chunk
+                    return
+                except (RuntimeError, OSError):
+                    if emitted or attempt_cfg.device != "cuda":
+                        raise
+                    await asyncio.to_thread(self.release_cpu_engine)
 
     async def switch_backend(
         self,
@@ -711,75 +732,51 @@ class SpeechBackendRegistry:
 
     @staticmethod
     async def _post_wav(
-        url: str,
-        payload: dict[str, Any],
-        *,
-        label: str,
-        timeout: float,
-        headers: dict[str, str] | None = None,
-        http_client: aiohttp.ClientSession | None = None,
+        url: str, payload: dict[str, Any], *, label: str, timeout: float,
+        headers: dict[str, str] | None = None, http_client: aiohttp.ClientSession | None = None,
     ) -> bytes:
         async def _post(session: aiohttp.ClientSession) -> bytes:
-            async with session.post(
-                url, json=payload, headers=headers, allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=timeout),
-            ) as resp:
+            async with session.post(url, json=payload, headers=headers, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
                 if resp.status >= 400:
-                    err_txt = redact_secrets((await resp.text(errors="replace"))[:200])
-                    raise RuntimeError(f"{label} 返回 HTTP {resp.status}: {err_txt}")
+                    raise RuntimeError(f"{label} 返回 HTTP {resp.status}: {redact_secrets((await resp.text(errors='replace'))[:200])}")
                 data = await resp.read()
                 if not _is_valid_wav(data):
                     raise RuntimeError(f"{label} 未返回有效 WAV 音频。")
                 return data
-
         if http_client is not None:
             return await _post(http_client)
         async with aiohttp.ClientSession(trust_env=False) as session:
             return await _post(session)
 
     async def synthesize_streaming_local(
-        self, text: str, *, category: str = "reply", speed: float = 1.0,
-        emotion: str | None = None, style: str | None = None, timeout: float = 20.0,
-        dns_timeout: float = DNS_VALIDATE_TIMEOUT_SECONDS, http_client: aiohttp.ClientSession | None = None,
+        self, text: str, *, category: str = "reply", speed: float = 1.0, emotion: str | None = None,
+        style: str | None = None, timeout: float = 20.0, dns_timeout: float = DNS_VALIDATE_TIMEOUT_SECONDS,
+        http_client: aiohttp.ClientSession | None = None,
     ) -> bytes:
         """POST adapted text to the configured streaming_local HTTP TTS server (SSRF-safe, no redirects)."""
         eff_dns_timeout = min(DNS_VALIDATE_TIMEOUT_SECONDS, max(0.05, float(dns_timeout)), max(0.05, float(timeout)))
         try:
-            target_url = await asyncio.wait_for(
-                asyncio.to_thread(validate_streaming_tts_url, self._streaming_url, resolver=self._url_resolver),
-                timeout=eff_dns_timeout,
-            )
+            target_url = await asyncio.wait_for(asyncio.to_thread(validate_streaming_tts_url, self._streaming_url, resolver=self._url_resolver), timeout=eff_dns_timeout)
         except asyncio.TimeoutError as exc:
             raise RuntimeError("流式本地 TTS 地址 DNS 解析超时。") from exc
         if not target_url:
             raise RuntimeError("尚未配置流式本地 TTS 服务地址。")
-        spoken = pronunciation_for_backend(text, "streaming_local", category=category)
-        payload: dict[str, Any] = {"text": spoken, "category": category, "speed": float(speed), "format": "wav"}
-        if isinstance(emotion, str) and emotion.strip():
-            payload["emotion"] = emotion.strip()
-        if isinstance(style, str) and style.strip():
-            payload["style"] = style.strip()
+        payload: dict[str, Any] = {"text": pronunciation_for_backend(text, "streaming_local", category=category), "category": category, "speed": float(speed), "format": "wav"}
+        for k, v in (("emotion", emotion), ("style", style)):
+            if isinstance(v, str) and v.strip():
+                payload[k] = v.strip()
         return await self._post_wav(target_url, payload, label="流式本地 TTS", timeout=timeout, http_client=http_client)
 
     async def synthesize_cloud_tts(
-        self, text: str, *, category: str = "reply", voice: str = "Cherry",
-        emotion: str | None = None, style: str | None = None, timeout: float = 20.0,
-        http_client: aiohttp.ClientSession | None = None,
+        self, text: str, *, category: str = "reply", voice: str = "Cherry", emotion: str | None = None,
+        style: str | None = None, timeout: float = 20.0, http_client: aiohttp.ClientSession | None = None,
     ) -> bytes:
         """Synthesize via Aliyun Token Plan qwen-audio-3.0-tts-plus (zero hardcoded secrets)."""
         cloud_ok, base_url, api_key = _cloud_aliyun_ready(self._profiles_fn)
         if not cloud_ok:
             raise RuntimeError("云端 TTS 不可用：未配置阿里云百炼凭据。")
-        spoken = pronunciation_for_backend(text, "cloud_tts", category=category)
-        endpoint = base_url.rstrip("/") + "/audio/speech"
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-        payload: dict[str, Any] = {
-            "model": DEFAULT_CLOUD_TTS_MODEL, "voice": voice, "input": spoken, "response_format": "wav",
-        }
-        if isinstance(emotion, str) and emotion.strip():
-            payload["emotion"] = emotion.strip()
-        if isinstance(style, str) and style.strip():
-            payload["style"] = style.strip()
-        return await self._post_wav(
-            endpoint, payload, label="云端 TTS", timeout=timeout, headers=headers, http_client=http_client,
-        )
+        payload: dict[str, Any] = {"model": DEFAULT_CLOUD_TTS_MODEL, "voice": voice, "input": pronunciation_for_backend(text, "cloud_tts", category=category), "response_format": "wav"}
+        for k, v in (("emotion", emotion), ("style", style)):
+            if isinstance(v, str) and v.strip():
+                payload[k] = v.strip()
+        return await self._post_wav(base_url.rstrip("/") + "/audio/speech", payload, label="云端 TTS", timeout=timeout, headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, http_client=http_client)

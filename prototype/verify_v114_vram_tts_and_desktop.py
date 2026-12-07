@@ -648,6 +648,47 @@ def verify_m5_zero_prefix(root: Path) -> None:
     p3 = proc.finish()
     total_p = sum(len(x) for x in (p1, p2, p3))
     assert 17000 <= total_p <= 23000, total_p
+    # Verify M5 auto mode never silently falls back to OmniVoice AND degrades M5 CUDA init failure -> M5 CPU (0 VRAM)
+    m5_reg = SpeechBackendRegistry(root / "m5-auto-no-omni")
+    m5_reg._active = "auto"
+    m5_dir = root / "fake-m5-bundle"
+    m5_dir.mkdir(parents=True, exist_ok=True)
+    for req_f in ("manifest.json", "codec_cached.json", "tokenizer.json", "text_embeddings.npy",
+                  "backbone.onnx", "depth_frame.onnx", "codec_decoder_cached.onnx"):
+        (m5_dir / req_f).write_text("{}" if req_f.endswith(".json") else "x", encoding="utf-8")
+    (m5_dir / "manifest.json").write_text(json.dumps({
+        "format_version": 1, "codebooks": 16, "audio_vocab": 2051, "sample_rate": 24000, "hop_length": 1920,
+    }), encoding="utf-8")
+    (root / "m5-auto-no-omni").mkdir(parents=True, exist_ok=True)
+    (root / "m5-auto-no-omni" / "cpu-onnx-tts.json").write_text(json.dumps({
+        "model_type": "m5", "model_dir": str(m5_dir), "device": "cuda", "num_threads": 2,
+    }), encoding="utf-8")
+    with patch("cpu_onnx_tts_engine.find_spec", return_value=object()):
+        assert m5_reg.resolve_backend_for("你好世界", "reply") == "cpu_onnx"
+        assert m5_reg.resolve_backend_for("你好世界", "verse") == "cpu_onnx"
+        assert m5_reg.resolve_backend_for("你好世界", "reply", excluded={"cpu_onnx"}) != "omnivoice"
+        seen_devices = []
+
+        class _FakeM5Engine:
+            def __init__(self, cfg):
+                self.cfg = cfg
+
+            def release(self):
+                pass
+
+        async def _fake_stream(engine, spoken, *, speed=1.0, emotion=None, disconnected=None):
+            seen_devices.append(engine.cfg.device)
+            if engine.cfg.device == "cuda":
+                raise RuntimeError("simulated missing cuDNN")
+            yield b"\x00\x00" * 400
+
+        async def _check_cuda_to_cpu_fallback():
+            with patch("voice_backends.CpuOnnxTtsEngine", _FakeM5Engine), \
+                 patch("voice_backends.stream_engine_pcm16_async", _fake_stream):
+                chunks = [c async for c in m5_reg.stream_cpu_onnx("测试自动回退。", category="reply")]
+            assert seen_devices == ["cuda", "cpu"] and len(chunks) == 1, (seen_devices, len(chunks))
+
+        asyncio.run(_check_cuda_to_cpu_fallback())
     print("  [OK] M5 zero-prefix CPU ONNX discovery, control-token sanitization, streaming split, and probe")
 
 
