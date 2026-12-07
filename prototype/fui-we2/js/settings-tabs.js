@@ -42,6 +42,9 @@ const OLED_KEY = 'moss-fui.oled-preset';
 const BADGE_KEY = 'moss-fui.badge.v1';
 const CITY_KEY = 'moss-fui.city.v1';
 const SPATIAL_KEY = 'moss-fui.voice-spatial';
+const SPEECH_SPEED_KEY = 'moss.speech.speed';
+const DEFAULT_SPEECH_SPEED = 1.05;
+const SPEECH_SPEED_PRESETS = [0.85, 0.95, 1.0, 1.05, 1.15, 1.25];
 const DEFAULT_LEXICON_MODEL = 'omnivoice';
 
 const VALID_TABS = ['display', 'voice', 'providers', 'media', 'geo', 'badge', 'system'];
@@ -266,9 +269,15 @@ export function createSettingsTabsController({
   // Voice caches
   let audioDevices = { mics: [], speakers: [], selectedMic: '', selectedSpeaker: '' };
   let voiceSpatialPct = 100;
+  let voiceSpeed = DEFAULT_SPEECH_SPEED;
   try {
     const sv = Number(localStorage.getItem(SPATIAL_KEY));
     if (Number.isFinite(sv) && sv >= 0 && sv <= 100) voiceSpatialPct = Math.round(sv);
+    const spRaw = localStorage.getItem(SPEECH_SPEED_KEY);
+    const sp = Number(spRaw);
+    if (spRaw !== null && spRaw !== '' && Number.isFinite(sp) && sp >= 0.85 && sp <= 1.25) {
+      voiceSpeed = Math.round(sp * 20) / 20;
+    }
   } catch { /* ignore */ }
   let voiceBackends = null;
   let vramRouting = null;
@@ -689,6 +698,13 @@ export function createSettingsTabsController({
             <strong class="we2-voice-spatial-val" id="we2-v-spatial-val">${voiceSpatialPct}%</strong>
             <button type="button" class="we2-key we2-moss-key-xs" id="we2-v-spatial-reset">${localized('恢复 100%', 'RESET')}</button>
             <button type="button" class="we2-key we2-moss-key-xs" id="we2-v-mute-btn" aria-pressed="${String(isMuted)}">${isMuted ? localized('已静音', 'MUTED') : localized('播报开启', 'LIVE')}</button>
+          </div>
+          <div class="we2-voice-spatial-bar">
+            <span class="we2-label">${localized('MOSS 语速节拍 · SPEECH RATE', 'SPEECH RATE')}</span>
+            <input class="we2-range" id="we2-v-speed" type="range" min="0.85" max="1.25" step="0.05" value="${voiceSpeed.toFixed(2)}">
+            <strong class="we2-voice-spatial-val" id="we2-v-speed-val">${voiceSpeed.toFixed(2)}x</strong>
+            ${SPEECH_SPEED_PRESETS.map((v) => `<button type="button" class="we2-key we2-moss-key-xs" data-v-speed-preset="${v.toFixed(2)}" aria-pressed="${String(Math.abs(voiceSpeed - v) < 0.01)}">${v.toFixed(2)}x</button>`).join('')}
+            <button type="button" class="we2-key we2-moss-key-xs" data-tone="ueg" id="we2-v-speed-audition">${localized('试听语速', 'PREVIEW')}</button>
           </div>
         </section>
 
@@ -1423,6 +1439,33 @@ export function createSettingsTabsController({
       try { localStorage.setItem(SPATIAL_KEY, '100'); } catch { /* ignore */ }
       render();
     });
+    const speedInput = mountEl.querySelector('#we2-v-speed');
+    const speedValEl = mountEl.querySelector('#we2-v-speed-val');
+    const applyVoiceSpeed = (nextRaw, rerender = false) => {
+      const n = Number(nextRaw);
+      voiceSpeed = Number.isFinite(n) ? Math.max(0.85, Math.min(1.25, Math.round(n * 20) / 20)) : DEFAULT_SPEECH_SPEED;
+      if (speedValEl) speedValEl.textContent = `${voiceSpeed.toFixed(2)}x`;
+      if (speedInput) speedInput.value = voiceSpeed.toFixed(2);
+      try { localStorage.setItem(SPEECH_SPEED_KEY, String(voiceSpeed)); } catch { /* ignore */ }
+      window.dispatchEvent(new CustomEvent('moss-speech-speed-changed', { detail: { speed: voiceSpeed } }));
+      if (rerender) render();
+    };
+    speedInput?.addEventListener('input', (ev) => applyVoiceSpeed(ev.target.value, false));
+    mountEl.querySelectorAll('[data-v-speed-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => applyVoiceSpeed(btn.dataset.vSpeedPreset, true));
+    });
+    mountEl.querySelector('#we2-v-speed-audition')?.addEventListener('click', async () => {
+      stopAudition();
+      const phrase = localized(
+        '550W 语音通道已校准，当前语速与韵律断句测试正常，随时待命。',
+        '550W voice channel calibrated. Speech cadence and phrasing nominal.',
+      );
+      if (typeof telemetryVox?.speak === 'function') {
+        telemetryVox.prepareOutput?.();
+        void telemetryVox.speak(phrase, { category: 'reply', speed: voiceSpeed, explicit: true });
+        toast(localized(`正在以 ${voiceSpeed.toFixed(2)}x 试听语速`, `Previewing ${voiceSpeed.toFixed(2)}x speech rate`), 'ok');
+      }
+    });
     mountEl.querySelector('#we2-v-mute-btn')?.addEventListener('click', () => {
       onAction?.({ type: 'toggle-mute' });
       render();
@@ -1442,7 +1485,7 @@ export function createSettingsTabsController({
       stage?.setEmotionResonance?.(item);
       try {
         const phrase = localized('550W 在线，当前情感声学共鸣测试正常。', '550W online. Emotion resonance nominal.');
-        const blob = await api?.speakText?.(phrase, { category: item.voice_category || 'reply', emotion: item.id });
+        const blob = await api?.speakText?.(phrase, { category: item.voice_category || 'reply', emotion: item.id, speed: voiceSpeed });
         if (blob instanceof Blob && blob.size > 0) {
           auditionUrl = URL.createObjectURL(blob);
           auditionAudio = new Audio(auditionUrl);

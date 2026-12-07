@@ -13,6 +13,7 @@ import aiohttp
 
 from device_status import GIB, memory_sample
 from emotion_tags import resolve_voice_prosody, strip_emotion_markup
+from m5_prosody_dsp import clamp_speech_speed, resolve_m5_speed
 from voice import pronunciation as _pronunciation
 from voice.pronunciation import apply_pronunciations, inspect_pronunciations
 from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
@@ -527,7 +528,8 @@ class MossSpeech(OmniVoiceWorkerMixin):
                 self.lines.popitem(last=False)
 
     async def _render_backend_segments(self, target_backend, segments, category, prosody, room_amount,
-                                       disconnected, permit_zipvoice, *, require_two_step_matcha=False):
+                                       disconnected, permit_zipvoice, *, require_two_step_matcha=False,
+                                       user_speed: float | None = None):
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
             raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
         if self.closing or disconnected():
@@ -537,6 +539,8 @@ class MossSpeech(OmniVoiceWorkerMixin):
         style = prosody["streaming_style"] or None
         emo_kw = {"emotion": prosody["emotion_id"], "style": style} if prosody["emotion_id"] else {}
         cpu_kw = {"require_two_step_matcha": True} if require_two_step_matcha else {}
+        if user_speed is not None:
+            cpu_kw["user_speed"] = user_speed
         waves = []
         for segment in segments:
             if self.closing or disconnected():
@@ -559,7 +563,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
         return waves
 
     async def _render_routed_segments(self, texts, segments, category, disconnected,
-                                     cached_only, timings, room_amount, prosody):
+                                     cached_only, timings, room_amount, prosody, *, user_speed: float | None = None):
         full_text = "".join(segments)
         target = self.backends.resolve_backend_for(full_text, category)
         active = self.backends.active
@@ -576,6 +580,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
                             return [None], "cached"
                         waves = await self._render_backend_segments(
                             target, segments, category, prosody, room_amount, disconnected, permit_zipvoice,
+                            user_speed=user_speed,
                         )
                         return waves, target
                     device = "cpu" if target == "omnivoice_cpu" else "auto"
@@ -610,7 +615,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
         raise RuntimeError("当前没有可用的语音引擎。")
 
     async def render(self, text, disconnected, category="reply", cached_only=False, *, timings=None, room_amount=100,
-                     emotion: str | None = None, require_two_step_matcha=False):
+                     emotion: str | None = None, require_two_step_matcha=False, speed: float | None = None):
         started = perf_counter()
         if isinstance(text, str):
             stripped_text, inline_tag = strip_emotion_markup(text)
@@ -622,14 +627,20 @@ class MossSpeech(OmniVoiceWorkerMixin):
         prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
             raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
+        try:
+            user_speed = None if speed is None else clamp_speech_speed(speed)
+        except ValueError as exc:
+            raise SpeechInputError(str(exc)) from exc
         if require_two_step_matcha:
             mode = "cpu_onnx"
             data = await self._render_backend_segments(
-                mode, (cleaned,), category, prosody, room_amount, disconnected, False, require_two_step_matcha=True,
+                mode, (cleaned,), category, prosody, room_amount, disconnected, False,
+                require_two_step_matcha=True, user_speed=user_speed,
             )
         else:
             data, mode = await self._render_routed_segments(
                 (text,), (cleaned,), category, disconnected, cached_only, timings, room_amount, prosody,
+                user_speed=user_speed,
             )
         if timings is not None:
             elapsed = (perf_counter() - started) * 1000
@@ -638,7 +649,8 @@ class MossSpeech(OmniVoiceWorkerMixin):
                 timings["cache"] = elapsed
         return data[0]
 
-    async def render_stream(self, text, disconnected, category="reply", *, room_amount=100, emotion: str | None = None):
+    async def render_stream(self, text, disconnected, category="reply", *, room_amount=100,
+                            emotion: str | None = None, speed: float | None = None):
         """Stream 24 kHz mono PCM16 chunks when routed to a streaming-capable M5 engine."""
         if isinstance(text, str):
             stripped_text, inline_tag = strip_emotion_markup(text)
@@ -649,18 +661,28 @@ class MossSpeech(OmniVoiceWorkerMixin):
         cleaned, _ = self._prepare_spoken_input(text, category)
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
             raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
+        try:
+            user_speed = None if speed is None else clamp_speech_speed(speed)
+        except ValueError as exc:
+            raise SpeechInputError(str(exc)) from exc
         target = self.backends.resolve_backend_for(cleaned, category)
         if target != "cpu_onnx" or not self.backends.cpu_onnx_m5_ready():
             raise LookupError("stream_unavailable")
         self._last_rendered_backend = "cpu_onnx"
+        self._last_stream_speed = resolve_m5_speed(category, user_speed)
         async for chunk in self.backends.stream_cpu_onnx(
-            cleaned, category=category, disconnected=lambda: self.closing or disconnected(),
+            cleaned, category=category, user_speed=user_speed, disconnected=lambda: self.closing or disconnected(),
         ):
             yield chunk
 
-    async def render_batch(self, texts, disconnected, category="reply", *, room_amount=100, emotion: str | None = None):
+    async def render_batch(self, texts, disconnected, category="reply", *, room_amount=100,
+                           emotion: str | None = None, speed: float | None = None):
         if category not in ("reply", "warm", "verse", "verse-warm"):
             raise SpeechInputError("成组播报支持 reply、warm、verse 和 verse-warm")
+        try:
+            user_speed = None if speed is None else clamp_speech_speed(speed)
+        except ValueError as exc:
+            raise SpeechInputError(str(exc)) from exc
         cleaned_texts = []
         if isinstance(texts, list):
             for item in texts:
@@ -679,7 +701,8 @@ class MossSpeech(OmniVoiceWorkerMixin):
             raise SpeechInputError("需要两个非空文本段，每段最多 160 个字符，合计最多 240 个字符")
         prosody = resolve_voice_prosody(category, emotion, SPEECH_RATES[category])
         return await self._render_routed_segments(
-            cleaned_texts, [text.strip() for text in cleaned_texts], category, disconnected, False, None, room_amount, prosody,
+            cleaned_texts, [text.strip() for text in cleaned_texts], category, disconnected, False, None, room_amount,
+            prosody, user_speed=user_speed,
         )
 
     async def _render_many(self, texts, category, disconnected, cached_only, timings=None, *, room_amount=100,

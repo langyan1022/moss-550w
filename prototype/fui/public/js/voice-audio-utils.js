@@ -10,6 +10,29 @@ import {
 import { safeUuid } from './safe-web.js';
 
 export const SPEECH_ROOM_KEY = 'moss.speech.space.percent';
+export const SPEECH_SPEED_KEY = 'moss.speech.speed';
+export const DEFAULT_SPEECH_SPEED = 1.05;
+
+export function clampSpeechSpeed(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_SPEECH_SPEED;
+  return Math.max(0.85, Math.min(1.25, Math.round(n * 20) / 20));
+}
+
+export function readSpeechSpeed() {
+  try {
+    const raw = localStorage.getItem(SPEECH_SPEED_KEY);
+    return raw === null || raw === '' ? DEFAULT_SPEECH_SPEED : clampSpeechSpeed(raw);
+  } catch {
+    return DEFAULT_SPEECH_SPEED;
+  }
+}
+
+export function writeSpeechSpeed(value) {
+  const clamped = clampSpeechSpeed(value);
+  try { localStorage.setItem(SPEECH_SPEED_KEY, String(clamped)); } catch { /* ignore */ }
+  return clamped;
+}
 
 export function encodePcmWav(chunks, sampleRate) {
   const total = chunks.reduce((sum, c) => sum + c.length, 0);
@@ -283,7 +306,9 @@ export function buildActiveMicInfo(track = null, meta = null, micDeviceId = '') 
 }
 
 export function voiceBody(fields, space) {
-  return JSON.stringify(space === 100 ? fields : { ...fields, room_amount: space });
+  const speed = fields?.speed !== undefined ? clampSpeechSpeed(fields.speed) : readSpeechSpeed();
+  const base = space === 100 ? { ...fields } : { ...fields, room_amount: space };
+  return JSON.stringify({ ...base, speed });
 }
 
 export function requestVoiceStream(text, category, signal, space, emotion = undefined) {

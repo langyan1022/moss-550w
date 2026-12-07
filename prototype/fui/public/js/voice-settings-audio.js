@@ -1,10 +1,11 @@
 import { buildGreetingSpeech } from './badge.js';
 import { t } from './i18n.js';
+import { DEFAULT_SPEECH_SPEED, readSpeechSpeed, writeSpeechSpeed } from './voice-audio-utils.js';
 
 export function createVoiceSettingsAudio({ doc, api, badge, opening, hudPopups, isWorking, els, getVoice }) {
   const {
     badgeGreetingLineEl, badgeSpeakBtnEl, roomSlider, roomValue, roomPreview,
-    roomStatus, roomResetBtn, settingsDialog,
+    roomStatus, roomResetBtn, speedSlider, speedValue, speedResetBtn, settingsDialog,
   } = els;
   let badgeVoiceAttempt = 0;
   let greetingPlan = null;
@@ -121,8 +122,25 @@ export function createVoiceSettingsAudio({ doc, api, badge, opening, hudPopups, 
       syncSpeechRoom();
     }
 
+    function syncSpeechSpeed() {
+      if (!speedSlider || !speedValue) return;
+      const spd = readSpeechSpeed();
+      speedSlider.value = spd.toFixed(2);
+      speedSlider.setAttribute('aria-valuetext', `${spd.toFixed(2)}x`);
+      speedValue.value = `${spd.toFixed(2)}x`;
+    }
+
+    function changeSpeechSpeed(value) {
+      stopRoomAudition();
+      const spd = writeSpeechSpeed(value);
+      syncSpeechSpeed();
+      window.dispatchEvent(new CustomEvent('moss-speech-speed-changed', { detail: { speed: spd } }));
+    }
+
     roomSlider?.addEventListener('input', () => changeSpeechRoom(roomSlider.valueAsNumber));
     roomResetBtn?.addEventListener('click', () => changeSpeechRoom(100));
+    speedSlider?.addEventListener('input', () => changeSpeechSpeed(speedSlider.valueAsNumber));
+    speedResetBtn?.addEventListener('click', () => changeSpeechSpeed(DEFAULT_SPEECH_SPEED));
     if (settingsDialog) {
       settingsDialog.addEventListener('close', () => {
         stopRoomAudition();
@@ -155,6 +173,7 @@ export function createVoiceSettingsAudio({ doc, api, badge, opening, hudPopups, 
       if (roomStatus) roomStatus.value = t(key);
     });
     syncSpeechRoom();
+    syncSpeechSpeed();
   }
 
   return { bindRoomControls, pauseActiveGreeting, pauseGreetingPreparation, prepareGreetingAfterSettings, speakBadgeGreeting };

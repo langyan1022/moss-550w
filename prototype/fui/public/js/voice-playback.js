@@ -323,7 +323,7 @@ export function createVoicePlayback(deps) {
 
             if (!started) {
               started = true;
-              startedClock = tts.ctx.currentTime + 0.04;
+              startedClock = tts.ctx.currentTime + 0.05;
               nextPlayAt = startedClock;
               for (const mediaNode of getActiveMediaNodes()) if (!mediaNode.paused) duckMusic(mediaNode);
               tts.spokenText = caption;

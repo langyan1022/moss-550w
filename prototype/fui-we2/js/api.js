@@ -1734,6 +1734,11 @@ export function createWe2Api({
   }
 
   function normalizeSpeakArgs(textOrOpts, opts = {}) {
+    const parseSpeed = (raw) => {
+      if (raw === null || raw === undefined || raw === '') return undefined;
+      const n = Number(raw);
+      return Number.isFinite(n) ? Math.max(0.75, Math.min(1.35, Math.round(n * 100) / 100)) : undefined;
+    };
     if (textOrOpts && typeof textOrOpts === 'object') {
       return {
         clean: String(textOrOpts.text ?? textOrOpts.spoken ?? '').trim(),
@@ -1742,6 +1747,7 @@ export function createWe2Api({
           ? Math.max(0, Math.min(150, Math.round(Number(textOrOpts.room_amount ?? opts.room_amount))))
           : 100,
         emotion: String(textOrOpts.emotion ?? opts.emotion ?? '').trim(),
+        speed: parseSpeed(textOrOpts.speed ?? opts.speed),
         signal: textOrOpts.signal || opts.signal,
       };
     }
@@ -1752,12 +1758,13 @@ export function createWe2Api({
         ? Math.max(0, Math.min(150, Math.round(Number(opts.room_amount))))
         : 100,
       emotion: String(opts.emotion || '').trim(),
+      speed: parseSpeed(opts.speed),
       signal: opts.signal,
     };
   }
 
   async function speakText(textOrOpts, opts = {}) {
-    const { clean, category, room_amount, emotion, signal } = normalizeSpeakArgs(textOrOpts, opts);
+    const { clean, category, room_amount, emotion, speed, signal } = normalizeSpeakArgs(textOrOpts, opts);
     if (!clean) throw new Error('播报文本不能为空。');
     if (mode === 'simulated') {
       return buildSimulatedWavBlob(0.7);
@@ -1768,6 +1775,7 @@ export function createWe2Api({
       category,
       room_amount,
       ...(emotion ? { emotion } : {}),
+      ...(speed !== undefined ? { speed } : {}),
     };
     const resp = await fetch('/api/speak', {
       method: 'POST',
@@ -1786,13 +1794,14 @@ export function createWe2Api({
   }
 
   async function speakStream(textOrOpts, opts = {}) {
-    const { clean, category, room_amount, emotion, signal } = normalizeSpeakArgs(textOrOpts, opts);
+    const { clean, category, room_amount, emotion, speed, signal } = normalizeSpeakArgs(textOrOpts, opts);
     if (!clean || mode !== 'live') return null;
     const body = {
       text: clean,
       category,
       room_amount,
       ...(emotion ? { emotion } : {}),
+      ...(speed !== undefined ? { speed } : {}),
     };
     const resp = await fetch('/api/speak-stream', {
       method: 'POST',
@@ -1843,6 +1852,7 @@ export function createWe2Api({
         category,
         room_amount: roomAmount,
         ...(opts.emotion ? { emotion: opts.emotion } : {}),
+        ...(Number.isFinite(Number(opts.speed)) ? { speed: Math.max(0.75, Math.min(1.35, Math.round(Number(opts.speed) * 100) / 100)) } : {}),
       };
       try {
         const resp = await fetch('/api/speak-batch', {

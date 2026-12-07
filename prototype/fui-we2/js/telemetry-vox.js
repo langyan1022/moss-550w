@@ -11,6 +11,7 @@
  *  - 100% hardware release: track.stop() + AudioContext.close() on stop, error, destroy, and pagehide.
  */
 import { segs } from '../vendor/we2/we2.js';
+import { speechSegments } from '/static/speech-delivery.js?v=v5-erhua';
 import { escapeHtml, isTrustedBilibiliUrl } from './markdown.js';
 import { renderLeftGeoHtml } from './weather-geo-we2.js';
 import {
@@ -24,6 +25,8 @@ const SEG_COUNT = 20;
 const MIC_SEG_COUNT = 16;
 const AUTOSPEAK_KEY = 'moss.we2.autospeak';
 const SPEAKER_KEY = 'moss-fui.speaker';
+const SPEECH_SPEED_KEY = 'moss.speech.speed';
+const DEFAULT_SPEECH_SPEED = 1.05;
 const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
 const SPEEDS = [1, 1.25, 1.5, 2, 0.75];
 const SLEEP_STEPS = [0, 15, 30, 60];
@@ -52,6 +55,21 @@ function stripMicPrefix(label) {
 
 function readSpeakerId() {
   try { return String(localStorage.getItem(SPEAKER_KEY) || '').trim(); } catch { return ''; }
+}
+
+function clampSpeechSpeed(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_SPEECH_SPEED;
+  return Math.max(0.85, Math.min(1.25, Math.round(n * 20) / 20));
+}
+
+function readSpeechSpeed() {
+  try {
+    const raw = localStorage.getItem(SPEECH_SPEED_KEY);
+    return raw === null || raw === '' ? DEFAULT_SPEECH_SPEED : clampSpeechSpeed(raw);
+  } catch {
+    return DEFAULT_SPEECH_SPEED;
+  }
 }
 
 function makePlayId() {
@@ -230,15 +248,24 @@ function splitLongPiece(piece, maxLen = 120) {
   return out.filter(Boolean);
 }
 
-function splitSpeechSentences(text, maxLen = 120) {
-  const clean = stripEmoTags(text).replace(/\s+/g, ' ').trim();
+function splitSpeechSentences(text, maxLen = 120, category = 'reply') {
+  const clean = stripEmoTags(text).trim();
   if (!clean) return [];
-  const raw = clean.split(/(?<=[。！？!?；;\n])/u).map((s) => s.trim()).filter(Boolean);
-  const bounded = (raw.length ? raw : [clean]).flatMap((part) => splitLongPiece(part, maxLen));
+  try {
+    const delivered = speechSegments(clean, category)
+      .map((item) => String(item?.spoken || item?.caption || '').trim())
+      .filter(Boolean);
+    if (delivered.length) {
+      return delivered.flatMap((part) => splitLongPiece(part, maxLen));
+    }
+  } catch { /* fallback to regex split */ }
+  const normalized = clean.replace(/\s+/g, ' ').trim();
+  const raw = normalized.split(/(?<=[。！？!?；;\n])/u).map((s) => s.trim()).filter(Boolean);
+  const bounded = (raw.length ? raw : [normalized]).flatMap((part) => splitLongPiece(part, maxLen));
   const merged = [];
   for (const part of bounded) {
-    if (merged.length && merged[merged.length - 1].length + part.length + 1 <= 80) {
-      merged[merged.length - 1] += ` ${part}`;
+    if (merged.length && merged[merged.length - 1].length + part.length <= 80) {
+      merged[merged.length - 1] += part;
     } else {
       merged.push(part);
     }
@@ -1707,7 +1734,7 @@ export function createTelemetryVox({
         }
         if (!started) {
           started = true;
-          startedClock = ctx.currentTime + 0.03;
+          startedClock = ctx.currentTime + 0.05;
           nextPlayAt = startedClock;
           pump(performance.now());
         }
@@ -1778,7 +1805,9 @@ export function createTelemetryVox({
         return 'muted';
       }
     }
-    const segs = rawSegs.flatMap((s) => splitSpeechSentences(typeof s === 'string' ? s : (s?.spoken || s?.text || '')));
+    const category = opts.category || 'reply';
+    const speed = opts.speed !== undefined ? clampSpeechSpeed(opts.speed) : readSpeechSpeed();
+    const segs = rawSegs.flatMap((s) => splitSpeechSentences(typeof s === 'string' ? s : (s?.spoken || s?.text || ''), 120, category));
     if (!segs.length) return 'empty';
     if (opts.optional && !autoSpeak) return 'disabled';
 
@@ -1789,8 +1818,8 @@ export function createTelemetryVox({
       mediaEl.pause();
     }
 
-    const category = opts.category || 'reply';
-    const fullText = segs.join(' ');
+    const fullText = segs.join('');
+    const reqOpts = { ...opts, category, speed };
     speaking = true;
     currentVoxText = fullText;
     currentVoxProgress = 0;
@@ -1832,7 +1861,7 @@ export function createTelemetryVox({
         if (useStream) {
           let streamRes = 'fallback';
           try {
-            streamRes = await playStreamedSegment(seg, fullText, opts, myAbort, i, segs.length);
+            streamRes = await playStreamedSegment(seg, fullText, reqOpts, myAbort, i, segs.length);
           } catch (err) {
             if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
             logEvent(`VOX stream fallback: ${err?.message || 'error'}`, 'warn', 'VOX');
@@ -1852,7 +1881,7 @@ export function createTelemetryVox({
           runCaptionSweep();
           return 'simulated';
         }
-        const blob = await api.speakText(seg, { ...opts, category, signal: myAbort.signal });
+        const blob = await api.speakText(seg, { ...reqOpts, signal: myAbort.signal });
         if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
         if (!(blob instanceof Blob) || blob.size <= 0) {
           runCaptionSweep();
@@ -2704,6 +2733,13 @@ export function createTelemetryVox({
     toggleMic,
     setAutoSpeak,
     getAutoSpeak: () => autoSpeak,
+    getSpeechSpeed: readSpeechSpeed,
+    setSpeechSpeed(nextSpeed) {
+      const clamped = clampSpeechSpeed(nextSpeed);
+      try { localStorage.setItem(SPEECH_SPEED_KEY, String(clamped)); } catch { /* ignore */ }
+      window.dispatchEvent(new CustomEvent('moss-speech-speed-changed', { detail: { speed: clamped } }));
+      return clamped;
+    },
     setMeetingMute,
     setMediaSink,
     pushAudioFrame,

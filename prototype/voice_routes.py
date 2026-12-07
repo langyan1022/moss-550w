@@ -381,7 +381,12 @@ def install_voice_routes(
             room = {"room_amount": room_amount} if room_amount != 100 else {}
             raw_emotion = body.get("emotion")
             emotion = normalize_emotion_id(raw_emotion) if isinstance(raw_emotion, str) else None
-            extra = {**room, **({"emotion": emotion} if emotion else {})}
+            raw_speed = body.get("speed")
+            extra = {
+                **room,
+                **({"emotion": emotion} if emotion else {}),
+                **({"speed": raw_speed} if raw_speed is not None else {}),
+            }
             scoped_turn = body.get("local_matcha_turn")
             session_is_current = None
             if scoped_turn is not None:
@@ -472,9 +477,11 @@ def install_voice_routes(
                 raise SpeechInputError("空间感需为 0 至 150 的整数百分比")
             raw_emotion = body.get("emotion")
             emotion = normalize_emotion_id(raw_emotion) if isinstance(raw_emotion, str) else None
+            raw_speed = body.get("speed")
             disconnected = lambda: transport is None or transport.is_closing()
             stream_iter = speech.render_stream(
-                body.get("text"), disconnected, category=category, room_amount=room_amount, emotion=emotion,
+                body.get("text"), disconnected, category=category, room_amount=room_amount,
+                emotion=emotion, speed=raw_speed,
             )
             first_chunk = await stream_iter.__anext__()
             headers = {
@@ -485,6 +492,7 @@ def install_voice_routes(
                 "X-MOSS-Sample-Rate": "24000",
                 "X-MOSS-Channels": "1",
                 "X-MOSS-Stream-Format": "pcm_s16le",
+                "X-MOSS-Speed": f"{getattr(speech, '_last_stream_speed', 1.05):.2f}",
             }
             if emotion:
                 headers["X-MOSS-Emotion"] = emotion

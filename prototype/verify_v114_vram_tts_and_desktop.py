@@ -602,6 +602,49 @@ def verify_m5_zero_prefix(root: Path) -> None:
     we2_vox = (ROOT / "fui-we2" / "js" / "telemetry-vox.js").read_text(encoding="utf-8")
     assert "/api/speak-stream" in we2_api and "speakStream" in we2_api, "WE2 api.js must expose speakStream"
     assert "playStreamedSegment" in we2_vox and "splitLongPiece" in we2_vox, "WE2 telemetry-vox.js must stream and bound segments"
+    assert "speech-delivery.js" in we2_vox and "moss.speech.speed" in we2_vox, "WE2 must reuse speech-delivery.js and wire speech speed"
+
+    # Verify m5_prosody_dsp normalization, balanced single-clause splitting, speed scaling, and streaming WSOLA
+    from m5_prosody_dsp import (
+        M5ClauseStreamProcessor,
+        StreamingWsola,
+        clamp_speech_speed,
+        normalize_m5_spoken_text,
+        resolve_m5_speed,
+        split_m5_prosodic_units,
+    )
+
+    norm_film = normalize_m5_spoken_text("按本机知识库的《流浪地球2》工程档案，550W当前GPU显存正常。 下一句。")
+    assert "流浪地球二" in norm_film and "《" not in norm_film and "。 " not in norm_film and " GPU " in norm_film, norm_film
+    ark = (
+        "船坞主体是贯通缆束通道加中央支座，外面围着三圈开放格构固定同心环架，"
+        "四座外伸双轨作业栈桥供工人和机械臂干活，外缘还有设备平台、轨上往返检修滑台和端部喇叭校验座。"
+    )
+    ark_units = split_m5_prosodic_units(ark)
+    assert len(ark_units) == 4 and all(len(u) <= 36 for u, _ in ark_units), ark_units
+    assert any("设备平台、轨上往返检修滑台" in u for u, _ in ark_units), ark_units  # never breaks enumeration 、
+    assert resolve_m5_speed("reply", None) == 1.05
+    assert resolve_m5_speed("verse", 1.05) < resolve_m5_speed("warm", 1.05) < resolve_m5_speed("reply", 1.05)
+    assert clamp_speech_speed(1.15) == 1.15
+    try:
+        clamp_speech_speed(2.5)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Out-of-range speech speed must raise ValueError")
+    t_ax = np.arange(24000, dtype=np.float32) / 24000.0
+    sine = (0.3 * np.sin(2.0 * np.pi * 220.0 * t_ax)).astype(np.float32)
+    wsola = StreamingWsola(1.20, sample_rate=24000)
+    out_chunks = [wsola.process(sine[i : i + 4800]) for i in range(0, len(sine), 4800)]
+    out_chunks.append(wsola.process(np.empty(0, dtype=np.float32), final=True))
+    stretched = np.concatenate([c for c in out_chunks if c.size])
+    assert 0.78 <= len(stretched) / len(sine) <= 0.90 and np.isfinite(stretched).all(), len(stretched)
+    proc = M5ClauseStreamProcessor(speed=1.05, sample_rate=24000)
+    p1 = proc.push(sine[:12000])
+    p2 = proc.push(sine[12000:])
+    p3 = proc.finish()
+    total_p = sum(len(x) for x in (p1, p2, p3))
+    assert 17000 <= total_p <= 23000, total_p
     print("  [OK] M5 zero-prefix CPU ONNX discovery, control-token sanitization, streaming split, and probe")
 
 
