@@ -402,7 +402,7 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
             ms = (perf_counter() - started) * 1000
             status = getattr(response, "status", 200)
             extra = ""
-            if path in {"/api/speak", "/api/speak-batch"}:
+            if path in {"/api/speak", "/api/speak-batch", "/api/speak-stream"}:
                 st = response.headers.get("Server-Timing", "")
                 extra = f" [{st}]" if st else ""
             backend_log.emit(f"{request.method} {path} {status} ({ms:.0f}ms){extra}",

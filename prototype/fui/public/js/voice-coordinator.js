@@ -44,6 +44,7 @@ export function createVoiceCoordinator({
   let backendsProbed = false;
   let backendsFetching = false;
   let voiceBackend = 'omnivoice';
+  let cpuStreamingCapable = false;
   let residentGpuBackend = null;
   let smartTurnReady = false;
   let realtimeEpoch = 0;
@@ -337,6 +338,7 @@ export function createVoiceCoordinator({
         reason: String(rt.reason || ''),
       };
       backendsProbed = true;
+      syncStreamCapability(data?.backends);
     } catch {
       realtimeInfo = { available: false, model: '', host: '', reason: '' };
     } finally {
@@ -421,6 +423,7 @@ export function createVoiceCoordinator({
         syncLiveBtn();
       }
       emitVoiceTelemetry();
+      syncStreamCapability(data?.backends);
       window.dispatchEvent(new CustomEvent('moss-voice-backend-changed', { detail: data }));
       telemetry.addLog({
         time: Date.now(),
@@ -437,6 +440,14 @@ export function createVoiceCoordinator({
     }
   }
 
+  function syncStreamCapability(backendsList = null) {
+    if (Array.isArray(backendsList)) {
+      const cpuEntry = backendsList.find((b) => b?.id === 'cpu_onnx');
+      cpuStreamingCapable = Boolean(cpuEntry?.available && cpuEntry?.streaming);
+    }
+    voice.setStreamSpeechReady?.(cpuStreamingCapable && ['auto', 'cpu_onnx'].includes(voiceBackend));
+  }
+
   function syncBackendFromState(vb) {
     if (!vb || typeof vb !== 'object') return;
     const nextActive = String(vb.active || voiceBackend || 'omnivoice').trim().toLowerCase() || 'omnivoice';
@@ -450,6 +461,7 @@ export function createVoiceCoordinator({
     voiceBackend = nextActive;
     residentGpuBackend = nextGpu;
     smartTurnReady = Boolean(nextSmartTurn);
+    syncStreamCapability(vb.backends);
     if (!changed) return;
     emitVoiceTelemetry();
     window.dispatchEvent(new CustomEvent('moss-voice-backend-changed', {
@@ -473,6 +485,7 @@ export function createVoiceCoordinator({
     if (typeof detail.active === 'string' && detail.active.trim()) {
       voiceBackend = detail.active.trim().toLowerCase();
     }
+    syncStreamCapability(detail.backends);
     if ('resident_gpu_backend' in detail) {
       residentGpuBackend = detail.resident_gpu_backend ? String(detail.resident_gpu_backend).trim().toLowerCase() : null;
     }

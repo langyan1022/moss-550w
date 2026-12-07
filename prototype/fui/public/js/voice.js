@@ -95,6 +95,7 @@ export function createVoiceEngine({
   let lastImportRequest = -Infinity;
   let speechPrepare = false;
   let speechSessionWarm = false;
+  let streamSpeechReady = false;
   let currentModelId = null;
   let draftChat = null;
   let draftBusy = false;
@@ -568,6 +569,7 @@ export function createVoiceEngine({
     getMode,
     getTtsEnabled: () => ttsEnabled,
     getRoomAmount: () => roomAmount,
+    isStreamSpeechReady: () => streamSpeechReady,
     isMicActive: () => micActive,
     canStartOptionalSpeech,
     getActiveMediaNodes: activeMediaNodes,
@@ -622,7 +624,7 @@ export function createVoiceEngine({
       discardPrepared();
       return;
     }
-    if (tts.prepared?.id === turn.id || !ttsEnabled || getMode?.() !== 'live' ||
+    if (streamSpeechReady || tts.prepared?.id === turn.id || !ttsEnabled || getMode?.() !== 'live' ||
         turn.narration || explicitRecitation(turn.user)) return;
     if (!tts.ctx && !tts.openingOutput) return;
     const reading = turn.source === 'context' ? turn.local_overview_speech_lead : null;
@@ -829,5 +831,6 @@ export function createVoiceEngine({
     getMicDevice: () => micDeviceId,
     setWakeEnabled(on) { wakeEnabled = Boolean(on); },
     setBargeInEnabled(on) { bargeInEnabled = Boolean(on); },
+    setStreamSpeechReady(on) { streamSpeechReady = Boolean(on); },
   };
 }

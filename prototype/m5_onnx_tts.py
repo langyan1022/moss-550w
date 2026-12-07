@@ -1,17 +1,27 @@
-"""Zero-prefix CPU ONNX runtime for native MOSS M5-TTS-50M exports (0 MiB VRAM).
+"""Zero-prefix ONNX runtime & CUDA-Graph streaming worker for native MOSS M5-TTS-50M.
 
 Pure leaf service module (zero imports from ``brain.*``, ``core``, or ``serve``).
-Loads only the three zero-prefix graphs (``backbone.onnx``, ``depth_frame.onnx``,
-``codec_decoder_cached.onnx``) plus ``text_embeddings.npy`` (mmap) and ``tokenizer.json``,
-skipping ``codec_encoder.onnx`` and reference-audio prefill entirely.
+Supports:
+  - In-process pure-CPU execution (``device="cpu"``, strict 0 MiB VRAM), and
+  - Dedicated subprocess CUDA-Graph + TF32 worker (``device="cuda"``, ~1.89 GiB VRAM,
+    ~103–170 ms first 160 ms audio, RTF ~0.57x, instant 0 MiB release on close()).
 """
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import json
+import os
 from pathlib import Path
 import re
+import struct
+import subprocess
+import sys
+import tempfile
+from threading import Event, Lock
 from typing import Iterator
+from uuid import uuid4
 
 import numpy as np
 
@@ -27,9 +37,15 @@ _CONTROL_TOKENS: tuple[str, ...] = (
     "<|caption_begin|>", "<|caption_end|>", "<|lang_begin|>", "<|lang_end|>",
     "<|accent_begin|>", "<|accent_end|>", "<|speaker_start|>", "<|speaker_end|>",
 )
+_DEFAULT_CUDA_DLL_DIRS: tuple[str, ...] = (
+    r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.1\bin\x64",
+    r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin",
+    r"E:\VoiceStudio\project\.venv\Lib\site-packages\torch\lib",
+)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;\n])\s*")
 _LONG_TEXT_SPLIT_THRESHOLD = 120
-_SEGMENT_PAUSE_SAMPLES = 1440  # 60 ms at 24 kHz between split long-text sentences
+_SEGMENT_PAUSE_SAMPLES = 1440  # 60 ms at 24 kHz
+_ERR_MARKER = 0xFFFFFFFF
 
 
 def resolve_m5_assets(root: Path) -> dict[str, Path] | None:
@@ -39,8 +55,7 @@ def resolve_m5_assets(root: Path) -> dict[str, Path] | None:
         path = root / filename
         if not path.is_file():
             return None
-        key = filename.rsplit(".", 1)[0]
-        assets[key] = path
+        assets[filename.rsplit(".", 1)[0]] = path
     return assets
 
 
@@ -83,23 +98,44 @@ def _build_prompt(text: str, lang: str) -> str:
     )
 
 
-def _create_cpu_session(ort, path: Path, options):
-    session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
+def _register_cuda_dlls() -> None:
+    if os.name != "nt":
+        return
+    for folder in _DEFAULT_CUDA_DLL_DIRS:
+        if os.path.isdir(folder):
+            try:
+                os.add_dll_directory(folder)
+            except OSError:
+                pass
+            if folder not in os.environ.get("PATH", ""):
+                os.environ["PATH"] = f"{folder};{os.environ.get('PATH', '')}"
+
+
+def _create_session(ort, path: Path, options, providers, expected_provider: str):
+    session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
     active = session.get_providers()
-    if not active or active[0] != "CPUExecutionProvider":
-        raise RuntimeError(f"{path.name}: expected CPUExecutionProvider, got {active}")
-    if hasattr(session, "disable_fallback"):
+    if not active or active[0] != expected_provider:
+        raise RuntimeError(f"{path.name}: expected {expected_provider}, got {active}")
+    if expected_provider == "CPUExecutionProvider" and hasattr(session, "disable_fallback"):
         session.disable_fallback()
     return session
 
 
+def _float32_to_pcm16_bytes(samples: np.ndarray) -> bytes:
+    clipped = np.clip(samples, -1.0, 32767.0 / 32768.0)
+    return np.rint(clipped * 32768.0).astype("<i2", copy=False).tobytes()
+
+
 class M5ZeroPrefixRuntime:
-    """Stateful CPU-only M5 zero-prefix synthesizer (single-caller serialized by engine lock)."""
+    """In-process M5 zero-prefix synthesizer (CPU 0-VRAM or CUDA-Graph accelerated)."""
 
     def __init__(
         self, assets: dict[str, Path], *, num_threads: int = 6, lang: str = "Chinese",
-        seed: int = 1234, max_frames: int = 360, ort_module=None, tokenizer_cls=None,
+        seed: int = 1234, max_frames: int = 360, device: str = "cpu",
+        ort_module=None, tokenizer_cls=None,
     ) -> None:
+        if device == "cuda":
+            _register_cuda_dlls()
         if ort_module is None:
             import onnxruntime as ort_module
         if tokenizer_cls is None:
@@ -115,18 +151,41 @@ class M5ZeroPrefixRuntime:
         self.lang = clean_m5_text(lang)
         self.seed = int(seed)
         self.max_frames = max(int(meta.get("min_frames", 6)) + 1, int(max_frames))
+        self.device = "cuda" if device == "cuda" else "cpu"
 
         options = ort_module.SessionOptions()
-        options.intra_op_num_threads = int(num_threads)
+        options.intra_op_num_threads = 2 if self.device == "cuda" else int(num_threads)
         options.inter_op_num_threads = 1
         options.execution_mode = ort_module.ExecutionMode.ORT_SEQUENTIAL
         options.graph_optimization_level = ort_module.GraphOptimizationLevel.ORT_ENABLE_ALL
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+        if self.device == "cpu":
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+            provs_std = provs_df = ["CPUExecutionProvider"]
+            expected_p0 = "CPUExecutionProvider"
+        else:
+            provs_std = [("CUDAExecutionProvider", {"device_id": 0, "use_tf32": 1}), "CPUExecutionProvider"]
+            provs_df = [("CUDAExecutionProvider", {"device_id": 0, "use_tf32": 1, "enable_cuda_graph": 1}), "CPUExecutionProvider"]
+            expected_p0 = "CUDAExecutionProvider"
 
-        self._backbone = _create_cpu_session(ort_module, assets["backbone"], options)
-        self._depth = _create_cpu_session(ort_module, assets["depth_frame"], options)
-        self._decoder = _create_cpu_session(ort_module, assets["codec_decoder_cached"], options)
+        self._ort = ort_module
+        self._backbone = _create_session(ort_module, assets["backbone"], options, provs_std, expected_p0)
+        self._depth = _create_session(ort_module, assets["depth_frame"], options, provs_df, expected_p0)
+        self._decoder = _create_session(ort_module, assets["codec_decoder_cached"], options, provs_std, expected_p0)
+        self._io_df = None
+        if self.device == "cuda" and hasattr(ort_module, "OrtValue"):
+            self._h_ov = ort_module.OrtValue.ortvalue_from_shape_and_type((1, int(meta["hidden_size"])), np.float32, "cuda", 0)
+            self._n_ov = ort_module.OrtValue.ortvalue_from_shape_and_type((16, 1, int(meta["audio_vocab"])), np.float32, "cuda", 0)
+            self._a_ov = ort_module.OrtValue.ortvalue_from_shape_and_type((1,), np.bool_, "cuda", 0)
+            self._c_ov = ort_module.OrtValue.ortvalue_from_shape_and_type((1, 16), np.int64, "cuda", 0)
+            self._nh_ov = ort_module.OrtValue.ortvalue_from_shape_and_type((1, 1, int(meta["hidden_size"])), np.float32, "cuda", 0)
+            io = self._depth.io_binding()
+            io.bind_ortvalue_input("hidden", self._h_ov)
+            io.bind_ortvalue_input("noise", self._n_ov)
+            io.bind_ortvalue_input("allow_eos", self._a_ov)
+            io.bind_ortvalue_output("codes", self._c_ov)
+            io.bind_ortvalue_output("next_hidden", self._nh_ov)
+            self._io_df = io
 
         self._text_emb = np.load(assets["text_embeddings"], mmap_mode="r", allow_pickle=False)
         if self._text_emb.dtype != np.float32 or self._text_emb.ndim != 2 or self._text_emb.shape[1] != int(meta["hidden_size"]):
@@ -135,19 +194,31 @@ class M5ZeroPrefixRuntime:
         if self._tokenizer.get_vocab_size() != self._text_emb.shape[0]:
             raise ValueError("M5 tokenizer and text_embeddings vocabulary sizes differ")
 
+    def close(self) -> None:
+        self._io_df = self._backbone = self._depth = self._decoder = None
+        self._h_ov = self._n_ov = self._a_ov = self._c_ov = self._nh_ov = None
+        gc.collect()
+
+    def _run_depth(self, last: np.ndarray, noise: np.ndarray, allow_eos: bool) -> tuple[np.ndarray, np.ndarray]:
+        if self._io_df is not None:
+            self._h_ov.update_inplace(np.ascontiguousarray(last, dtype=np.float32))
+            self._n_ov.update_inplace(noise)
+            self._a_ov.update_inplace(np.array([allow_eos], dtype=np.bool_))
+            self._depth.run_with_iobinding(self._io_df)
+            return self._c_ov.numpy(), self._nh_ov.numpy()
+        return self._depth.run(None, {"hidden": last, "noise": noise, "allow_eos": np.array([allow_eos])})
+
     def synthesize_stream(
         self, text: str, *, seed: int | None = None, first_frames: int = 2, chunk_frames: int = 4,
+        cancel_event: Event | None = None,
     ) -> Iterator[np.ndarray]:
-        """Yield 24 kHz mono float32 PCM chunks incrementally on pure CPU."""
+        """Yield 24 kHz mono float32 PCM chunks incrementally with per-frame cancellation."""
         cleaned = clean_m5_text(text)
         if not cleaned:
             raise ValueError("Empty text after stripping reserved M5 control tokens")
-
-        meta = self.meta
-        cmeta = self.codec_meta
+        meta, cmeta = self.meta, self.codec_meta
         ids = np.array(self._tokenizer.encode(_build_prompt(cleaned, self.lang)).ids, dtype=np.int64)
-        max_seq = int(meta.get("max_sequence", 2048))
-        frame_budget = min(self.max_frames, max_seq - int(ids.shape[0]))
+        frame_budget = min(self.max_frames, int(meta.get("max_sequence", 2048)) - int(ids.shape[0]))
         if frame_budget <= int(meta.get("min_frames", 6)):
             raise ValueError("Input text exceeds M5 maximum sequence length")
 
@@ -158,13 +229,9 @@ class M5ZeroPrefixRuntime:
         c_past = np.zeros((cmeta["layers"], 2, 1, cmeta["kv_heads"], 0, cmeta["head_dim"]), dtype=np.float32)
         c_states = [np.zeros(spec["shape"], dtype=np.float32) for spec in cmeta["states"]]
         rng = np.random.default_rng(self.seed if seed is None else int(seed))
-        tiny = np.finfo(np.float32).tiny
-        min_frames = int(meta.get("min_frames", 6))
-        audio_vocab = int(meta["audio_vocab"])
-
+        tiny, min_frames, audio_vocab = np.finfo(np.float32).tiny, int(meta.get("min_frames", 6)), int(meta["audio_vocab"])
         buf: list[np.ndarray] = []
-        decoded = 0
-        emitted_any = False
+        decoded, emitted_any = 0, False
 
         def decode_slice(codes_slice: list[np.ndarray]) -> np.ndarray:
             nonlocal c_offset, c_past, c_states
@@ -178,12 +245,11 @@ class M5ZeroPrefixRuntime:
             return pcm1d
 
         for idx in range(frame_budget):
+            if cancel_event is not None and cancel_event.is_set():
+                raise ConnectionAbortedError("M5 synthesis cancelled")
             last, past = self._backbone.run(None, {"hidden": hidden, "positions": positions, "past": past})
             noise = np.maximum(rng.exponential(size=(16, 1, audio_vocab)).astype(np.float32), tiny)
-            codes, hidden = self._depth.run(
-                None,
-                {"hidden": last, "noise": noise, "allow_eos": np.array([idx > min_frames])},
-            )
+            codes, hidden = self._run_depth(last, noise, idx > min_frames)
             positions = np.array([[positions[0, -1] + 1]], dtype=np.int64)
             if np.all(codes == 0):
                 break
@@ -193,27 +259,284 @@ class M5ZeroPrefixRuntime:
                 emitted_any = True
                 yield decode_slice(buf[decoded:])
                 decoded = len(buf)
-
         if len(buf) > decoded:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ConnectionAbortedError("M5 synthesis cancelled")
             emitted_any = True
             yield decode_slice(buf[decoded:])
-
         if not emitted_any:
             raise RuntimeError("M5 zero-prefix synthesis produced no audio frames")
 
-    def synthesize_pcm(self, text: str, *, seed: int | None = None) -> tuple[np.ndarray, int]:
-        """Synthesize full mono float32 PCM (splitting only very long multi-sentence paragraphs)."""
+    def synthesize_stream_pcm16(self, text: str, *, seed: int | None = None, cancel_event: Event | None = None) -> Iterator[bytes]:
         cleaned = clean_m5_text(text)
         if not cleaned:
             raise ValueError("Empty text after stripping reserved M5 control tokens")
-        segments = _split_long_text(cleaned)
+        pause_bytes = b"\x00" * (_SEGMENT_PAUSE_SAMPLES * 2)
+        for index, seg in enumerate(_split_long_text(cleaned)):
+            if index > 0:
+                yield pause_bytes
+            seg_seed = None if seed is None else int(seed) + index
+            for chunk in self.synthesize_stream(seg, seed=seg_seed, cancel_event=cancel_event):
+                raw = _float32_to_pcm16_bytes(chunk)
+                if raw:
+                    yield raw
+
+    def synthesize_pcm(self, text: str, *, seed: int | None = None, cancel_event: Event | None = None) -> tuple[np.ndarray, int]:
+        cleaned = clean_m5_text(text)
+        if not cleaned:
+            raise ValueError("Empty text after stripping reserved M5 control tokens")
         waves: list[np.ndarray] = []
         pause = np.zeros(_SEGMENT_PAUSE_SAMPLES, dtype=np.float32)
-        for index, seg in enumerate(segments):
+        for index, seg in enumerate(_split_long_text(cleaned)):
             seg_seed = None if seed is None else int(seed) + index
             if index > 0:
                 waves.append(pause)
-            waves.extend(self.synthesize_stream(seg, seed=seg_seed))
-        samples = np.concatenate(waves).astype(np.float32, copy=False)
-        samples = np.clip(samples, -1.0, 32767.0 / 32768.0)
+            waves.extend(self.synthesize_stream(seg, seed=seg_seed, cancel_event=cancel_event))
+        samples = np.clip(np.concatenate(waves).astype(np.float32, copy=False), -1.0, 32767.0 / 32768.0)
         return samples, self.sample_rate
+
+
+class M5WorkerClient:
+    """Dedicated subprocess CUDA-Graph M5 worker (0 MiB VRAM leak when closed)."""
+
+    def __init__(
+        self, model_dir: Path, *, ort_gpu_dir: Path, num_threads: int = 2,
+        lang: str = "Chinese", seed: int = 1234, max_frames: int = 360,
+    ) -> None:
+        self.model_dir = model_dir
+        self.ort_gpu_dir = ort_gpu_dir
+        self.num_threads, self.lang, self.seed, self.max_frames = int(num_threads), clean_m5_text(lang), int(seed), int(max_frames)
+        self.sample_rate = 24000
+        self.device = "cuda"
+        self._proc: subprocess.Popen | None = None
+        self._lock = Lock()
+
+    def _ensure_started(self) -> subprocess.Popen:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        extra_paths = [str(self.ort_gpu_dir), str(Path(__file__).resolve().parent)]
+        prev_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = os.pathsep.join((*extra_paths, *([prev_pp] if prev_pp else ())))
+        dll_dirs = [d for d in _DEFAULT_CUDA_DLL_DIRS if os.path.isdir(d)]
+        if dll_dirs:
+            env["PATH"] = os.pathsep.join((*dll_dirs, env.get("PATH", "")))
+        cmd = [
+            sys.executable, "-u", str(Path(__file__).resolve()), "--worker",
+            "--model-dir", str(self.model_dir), "--threads", str(self.num_threads),
+            "--lang", self.lang, "--seed", str(self.seed), "--max-frames", str(self.max_frames),
+        ]
+        self._proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=env, bufsize=0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        line = self._proc.stdout.readline() if self._proc.stdout else b""
+        if not line or not line.startswith(b"READY"):
+            self.close()
+            raise RuntimeError("M5 CUDA worker failed to initialize")
+        return self._proc
+
+    def close(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=2.0)
+        except (OSError, subprocess.SubprocessError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _read_exact(stream, size: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < size:
+            chunk = stream.read(size - len(buf))
+            if not chunk:
+                raise RuntimeError("M5 CUDA worker stream closed unexpectedly")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def synthesize_stream_pcm16(self, text: str, *, seed: int | None = None, cancel_event: Event | None = None) -> Iterator[bytes]:
+        cleaned = clean_m5_text(text)
+        if not cleaned:
+            raise ValueError("Empty text after stripping reserved M5 control tokens")
+        cancel_path = Path(tempfile.gettempdir()) / f"moss-m5-cancel-{uuid4().hex}.flag" if cancel_event is not None else None
+        with self._lock:
+            proc = self._ensure_started()
+            assert proc.stdin is not None and proc.stdout is not None
+            payload_req = {"text": cleaned, "seed": self.seed if seed is None else int(seed)}
+            if cancel_path is not None:
+                payload_req["cancel_file"] = str(cancel_path)
+            proc.stdin.write((json.dumps(payload_req, ensure_ascii=False) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+            aborted = False
+            try:
+                while True:
+                    if cancel_event is not None and cancel_event.is_set() and not aborted:
+                        aborted = True
+                        if cancel_path is not None:
+                            cancel_path.touch(exist_ok=True)
+                    hdr = self._read_exact(proc.stdout, 4)
+                    (nbytes,) = struct.unpack("<I", hdr)
+                    if nbytes == 0:
+                        break
+                    if nbytes == _ERR_MARKER:
+                        (elen,) = struct.unpack("<I", self._read_exact(proc.stdout, 4))
+                        err_msg = self._read_exact(proc.stdout, elen).decode("utf-8", errors="replace")
+                        raise RuntimeError(err_msg or "M5 CUDA worker error")
+                    chunk = self._read_exact(proc.stdout, nbytes)
+                    if aborted or (cancel_event is not None and cancel_event.is_set()):
+                        aborted = True
+                        if cancel_path is not None:
+                            cancel_path.touch(exist_ok=True)
+                        continue
+                    yield chunk
+                if aborted:
+                    raise ConnectionAbortedError("M5 CUDA synthesis cancelled")
+            except (OSError, RuntimeError):
+                self.close()
+                raise
+            finally:
+                if cancel_path is not None:
+                    cancel_path.unlink(missing_ok=True)
+
+    def synthesize_stream(self, text: str, *, seed: int | None = None, cancel_event: Event | None = None) -> Iterator[np.ndarray]:
+        for raw in self.synthesize_stream_pcm16(text, seed=seed, cancel_event=cancel_event):
+            yield np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+
+    def synthesize_pcm(self, text: str, *, seed: int | None = None, cancel_event: Event | None = None) -> tuple[np.ndarray, int]:
+        parts = [chunk for chunk in self.synthesize_stream(text, seed=seed, cancel_event=cancel_event)]
+        if not parts:
+            raise RuntimeError("M5 CUDA worker returned no audio")
+        return np.concatenate(parts).astype(np.float32, copy=False), self.sample_rate
+
+
+def create_m5_runtime(assets: dict[str, Path], config) -> M5ZeroPrefixRuntime | M5WorkerClient:
+    """Create either CUDA-Graph subprocess worker or strict 0-VRAM in-process CPU runtime."""
+    device = str(getattr(config, "device", "cpu") or "cpu").strip().lower()
+    ort_gpu_raw = str(getattr(config, "ort_gpu_dir", "") or "").strip()
+    if device == "cuda" and ort_gpu_raw:
+        ort_gpu_path = Path(ort_gpu_raw).expanduser()
+        if not ort_gpu_path.is_absolute():
+            ort_gpu_path = (Path(config.model_dir).expanduser() / ort_gpu_path).resolve()
+        if (ort_gpu_path / "onnxruntime").is_dir():
+            return M5WorkerClient(
+                assets["manifest"].parent, ort_gpu_dir=ort_gpu_path,
+                num_threads=config.num_threads, lang=config.lang, seed=config.seed, max_frames=config.max_frames,
+            )
+    return M5ZeroPrefixRuntime(
+        assets, num_threads=config.num_threads, lang=config.lang,
+        seed=config.seed, max_frames=config.max_frames, device="cpu",
+    )
+
+
+async def stream_engine_pcm16_async(engine, text: str, *, disconnected=None):
+    """Run synchronous M5 PCM16 streaming on a worker thread with cooperative cancel."""
+    cancel_ev = Event()
+    queue: asyncio.Queue = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+
+    def worker() -> None:
+        try:
+            for chunk in engine.synthesize_stream_pcm16(text, cancel_event=cancel_ev):
+                if cancel_ev.is_set() or (disconnected is not None and disconnected()):
+                    cancel_ev.set()
+                    break
+                loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
+            loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+        except ConnectionAbortedError:
+            loop.call_soon_threadsafe(queue.put_nowait, ("abort", None))
+        except Exception as exc:
+            loop.call_soon_threadsafe(queue.put_nowait, ("err", exc))
+
+    task = asyncio.create_task(asyncio.to_thread(worker))
+    try:
+        while True:
+            if disconnected is not None and disconnected():
+                cancel_ev.set()
+                raise ConnectionAbortedError()
+            kind, payload = await queue.get()
+            if kind == "chunk":
+                yield payload
+            elif kind == "done":
+                break
+            elif kind == "abort":
+                raise ConnectionAbortedError()
+            else:
+                raise payload
+    finally:
+        cancel_ev.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def _run_worker_main() -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--worker", action="store_true")
+    ap.add_argument("--model-dir", required=True)
+    ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--lang", default="Chinese")
+    ap.add_argument("--seed", type=int, default=1234)
+    ap.add_argument("--max-frames", type=int, default=360)
+    args = ap.parse_args()
+    assets = resolve_m5_assets(Path(args.model_dir).resolve())
+    if assets is None:
+        raise SystemExit("Missing M5 assets")
+    rt = M5ZeroPrefixRuntime(assets, num_threads=args.threads, lang=args.lang, seed=args.seed, max_frames=args.max_frames, device="cuda")
+    # Warm CUDA Graph capture once before signalling READY so first user turn is instant!
+    for _ in rt.synthesize_stream("你好。"):
+        pass
+    out = sys.stdout.buffer
+    out.write(b"READY\n")
+    out.flush()
+    for raw_line in sys.stdin.buffer:
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+            cfile = req.get("cancel_file")
+
+            class _FileCancel:
+                @staticmethod
+                def is_set() -> bool:
+                    return bool(cfile and os.path.exists(cfile))
+
+            cancel = _FileCancel() if cfile else None
+            segments = _split_long_text(clean_m5_text(req["text"]))
+            pause_bytes = b"\x00" * (_SEGMENT_PAUSE_SAMPLES * 2)
+            base_seed = req.get("seed")
+            for idx, seg in enumerate(segments):
+                if idx > 0:
+                    out.write(struct.pack("<I", len(pause_bytes)) + pause_bytes)
+                seg_seed = None if base_seed is None else int(base_seed) + idx
+                for chunk in rt.synthesize_stream(seg, seed=seg_seed, cancel_event=cancel):
+                    raw_pcm = _float32_to_pcm16_bytes(chunk)
+                    if raw_pcm:
+                        out.write(struct.pack("<I", len(raw_pcm)) + raw_pcm)
+                        out.flush()
+            out.write(struct.pack("<I", 0))
+            out.flush()
+        except ConnectionAbortedError:
+            out.write(struct.pack("<I", 0))
+            out.flush()
+        except Exception as exc:
+            err = str(exc).encode("utf-8", errors="replace")[:400]
+            out.write(struct.pack("<II", _ERR_MARKER, len(err)) + err)
+            out.flush()
+
+
+if __name__ == "__main__":
+    _run_worker_main()

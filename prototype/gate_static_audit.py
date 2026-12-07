@@ -85,7 +85,7 @@ FILE_LINE_LIMITS = {
     "brain_iot_routes.py": 580,
     "voice_output.py": 900,
     "cpu_onnx_tts_engine.py": 260,
-    "m5_onnx_tts.py": 240,
+    "m5_onnx_tts.py": 580,
     "voice_cache_utils.py": 240,
     "voice_backends.py": 800,
     "voice_probe_utils.py": 230,

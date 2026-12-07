@@ -457,6 +457,64 @@ def install_voice_routes(
         except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
             return web.json_response({"error": str(exc) or "本机语音合成超时"}, status=503)
 
+    async def speak_stream(request):
+        """Stream 24 kHz mono PCM16 chunks incrementally for low-latency M5 playback."""
+        try:
+            body = await request.json()
+            transport = request.transport
+            if not isinstance(body, dict):
+                raise SpeechInputError("需要播报文本")
+            category = body.get("category", "reply")
+            if not isinstance(category, str) or category not in SPEECH_RATES:
+                return web.json_response({"error": "未知播报语气"}, status=400)
+            room_amount = body.get("room_amount", 100)
+            if type(room_amount) is not int or not 0 <= room_amount <= 150:
+                raise SpeechInputError("空间感需为 0 至 150 的整数百分比")
+            raw_emotion = body.get("emotion")
+            emotion = normalize_emotion_id(raw_emotion) if isinstance(raw_emotion, str) else None
+            disconnected = lambda: transport is None or transport.is_closing()
+            stream_iter = speech.render_stream(
+                body.get("text"), disconnected, category=category, room_amount=room_amount, emotion=emotion,
+            )
+            first_chunk = await stream_iter.__anext__()
+            headers = {
+                "Cache-Control": "no-store",
+                "Content-Type": "application/octet-stream",
+                "X-MOSS-Voice": "CPU-ONNX",
+                "X-MOSS-Delivery": category,
+                "X-MOSS-Sample-Rate": "24000",
+                "X-MOSS-Channels": "1",
+                "X-MOSS-Stream-Format": "pcm_s16le",
+            }
+            if emotion:
+                headers["X-MOSS-Emotion"] = emotion
+            resp = web.StreamResponse(status=200, headers=headers)
+            await resp.prepare(request)
+            await resp.write(first_chunk)
+            try:
+                async for chunk in stream_iter:
+                    if disconnected():
+                        break
+                    await resp.write(chunk)
+            except (ConnectionResetError, ConnectionAbortedError, aiohttp.ClientConnectionError):
+                pass
+            finally:
+                await stream_iter.aclose()
+            with_eof = not disconnected()
+            if with_eof:
+                await resp.write_eof()
+            return resp
+        except LookupError:
+            return web.json_response({"error": "当前语音引擎不支持流式分块输出", "code": "stream_unavailable"}, status=409)
+        except (SpeechInputError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except (ConnectionAbortedError, StopAsyncIteration):
+            return web.Response(status=204)
+        except CpuOnnxTtsError as exc:
+            return web.json_response({**exc.as_dict(), "error": str(exc)}, status=503)
+        except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
+            return web.json_response({"error": str(exc) or "流式语音合成失败"}, status=503)
+
     pronunciation_lock = asyncio.Lock()
 
     def _resolve_identity(request) -> dict:
@@ -727,6 +785,7 @@ def install_voice_routes(
         web.get("/ws/voice", voice_ws),
         web.get("/ws/realtime-duplex", realtime_duplex_ws),
         web.post("/api/speak", speak),
+        web.post("/api/speak-stream", speak_stream),
         web.post("/api/speak-batch", speak),
         web.post("/api/prepare-speech", prepare_speech),
         web.get("/api/voice/emotions", get_voice_emotions),

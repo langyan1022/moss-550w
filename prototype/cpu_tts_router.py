@@ -40,7 +40,12 @@ def read_cpu_onnx_config(data_dir: Path) -> CpuOnnxTtsConfig:
         reference_audio = (path.parent / reference).resolve() if reference else None
         rules = config.pop("rule_fsts", "")
         rule_fsts = ",".join(str((path.parent / rule.strip()).resolve()) for rule in rules.split(",") if rule.strip())
-        return CpuOnnxTtsConfig(model_dir=model_dir, reference_audio=reference_audio, rule_fsts=rule_fsts, **config)
+        ort_gpu = config.pop("ort_gpu_dir", "")
+        ort_gpu_dir = str((path.parent / ort_gpu).resolve()) if isinstance(ort_gpu, str) and ort_gpu.strip() else ""
+        return CpuOnnxTtsConfig(
+            model_dir=model_dir, reference_audio=reference_audio, rule_fsts=rule_fsts,
+            ort_gpu_dir=ort_gpu_dir, **config,
+        )
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
         raise CpuOnnxTtsError("invalid_cpu_onnx_config", "CPU ONNX TTS 配置无效。") from exc
 

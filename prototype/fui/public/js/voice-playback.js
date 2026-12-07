@@ -17,6 +17,7 @@ import {
   prefetchSlot,
   quietEdges,
   requestVoice,
+  requestVoiceStream,
   resolvePreparedLead,
   timedCaptions,
   waitForPause,
@@ -25,7 +26,7 @@ import {
 export function createVoicePlayback(deps) {
   const {
     tts, outputEpoch, greetingCache, getMode, getTtsEnabled, getRoomAmount,
-    isMicActive, canStartOptionalSpeech, getActiveMediaNodes, openSpeechOutput,
+    isStreamSpeechReady, isMicActive, canStartOptionalSpeech, getActiveMediaNodes, openSpeechOutput,
     interruptSpeech, emitSpeech, onSpeechState, onSpeechFrame, onCaption, onCaptionMeta, onStatus,
   } = deps;
 
@@ -207,6 +208,216 @@ export function createVoicePlayback(deps) {
         } else {
           queue.push(prefetchSlot(prepareOne(index)));
         }
+      }
+
+      async function playStreamedSentence(index) {
+        const { spoken, caption } = sentences[index];
+        const voiceText = index === 0 && !isVerseCategory(category) ? expressiveText(spoken, expression, emotion) : spoken;
+        const resp = await requestVoiceStream(voiceText, category, controller.signal, space, emotion);
+        if (resp.status === 409) {
+          await resp.body?.cancel();
+          return false;
+        }
+        if (!resp.ok || resp.status === 204 || resp.headers.get('X-MOSS-Stream-Format') !== 'pcm_s16le' || !resp.body) {
+          await resp.body?.cancel();
+          return false;
+        }
+        const sampleRate = Math.max(8000, Number(resp.headers.get('X-MOSS-Sample-Rate')) || 24000);
+        const sentence = index + 1;
+        const count = sentences.length;
+        const activeSources = new Set();
+        let carryByte = null;
+        let nextPlayAt = 0;
+        let startedClock = 0;
+        let started = false;
+        let streamDone = false;
+        let finished = false;
+        let resolvePlay;
+        const playDone = new Promise((resolve) => { resolvePlay = resolve; });
+
+        const cleanupViz = () => {
+          cancelAnimationFrame(tts.raf);
+          tts.raf = 0;
+          tts.source = null;
+          tts.speakerRmsAt = performance.now();
+          onSpeechFrame?.(null);
+        };
+        const stopAllSources = () => {
+          for (const node of activeSources) {
+            try { node.stop(); } catch { /* ignore */ }
+            try { node.disconnect(); } catch { /* ignore */ }
+          }
+          activeSources.clear();
+          cleanupViz();
+          if (!finished) { finished = true; resolvePlay(); }
+        };
+        const maybeFinish = () => {
+          if (streamDone && activeSources.size === 0 && !finished) {
+            finished = true;
+            cleanupViz();
+            resolvePlay();
+          }
+        };
+        controller.signal.addEventListener('abort', stopAllSources, { once: true });
+
+        const freq = new Uint8Array(tts.analyser.frequencyBinCount);
+        const time = new Float32Array(tts.analyser.fftSize);
+        let lastFrameAt = 0;
+        let lastProgAt = 0;
+        const pumpStream = (now) => {
+          if (finished || !tts.active || !tts.analyser) return;
+          if (!document.hidden && now - lastFrameAt >= 42) {
+            lastFrameAt = now;
+            tts.analyser.getByteFrequencyData(freq);
+            tts.analyser.getFloatTimeDomainData(time);
+            if (!tts.paused) {
+              let energy = 0;
+              for (let i = 0; i < time.length; i += 1) energy += time[i] * time[i];
+              const rms = Math.sqrt(energy / time.length);
+              tts.speakerRms = rms > tts.speakerRms ? tts.speakerRms * 0.45 + rms * 0.55 : tts.speakerRms * 0.8 + rms * 0.2;
+              tts.speakerRmsAt = now;
+              const recent = tts.recentSpoken.at(-1);
+              if (recent?.text === caption) recent.at = now;
+            }
+            onSpeechFrame?.({ freq, time, sampleRate: tts.ctx.sampleRate });
+          }
+          if (started && now - lastProgAt >= 120) {
+            lastProgAt = now;
+            const elapsed = Math.max(0, tts.ctx.currentTime - startedClock);
+            const total = Math.max(0.25, nextPlayAt - startedClock);
+            const progress = Math.min(0.99, elapsed / total);
+            const meta = { text: caption, progress, cueIndex: index, cueCount: count, category };
+            onCaptionMeta?.(meta);
+          }
+          tts.raf = requestAnimationFrame(pumpStream); // fui-lint-ignore: R15 active only while streamed TTS is playing
+        };
+
+        const reader = resp.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) {
+              stopAllSources();
+              return true;
+            }
+            if (done) break;
+            if (!value?.byteLength) continue;
+            let bytes = value;
+            if (carryByte !== null) {
+              const merged = new Uint8Array(1 + value.byteLength);
+              merged[0] = carryByte;
+              merged.set(value, 1);
+              bytes = merged;
+              carryByte = null;
+            }
+            if (bytes.byteLength % 2 === 1) {
+              carryByte = bytes[bytes.byteLength - 1];
+              bytes = bytes.subarray(0, bytes.byteLength - 1);
+            }
+            const sampleCount = bytes.byteLength >> 1;
+            if (!sampleCount) continue;
+            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const audioBuf = tts.ctx.createBuffer(1, sampleCount, sampleRate);
+            const ch = audioBuf.getChannelData(0);
+            for (let i = 0; i < sampleCount; i += 1) ch[i] = view.getInt16(i * 2, true) / 32768;
+
+            if (!started) {
+              started = true;
+              startedClock = tts.ctx.currentTime + 0.04;
+              nextPlayAt = startedClock;
+              for (const mediaNode of getActiveMediaNodes()) if (!mediaNode.paused) duckMusic(mediaNode);
+              tts.spokenText = caption;
+              tts.recentSpoken.push({ text: caption, at: performance.now() });
+              if (tts.recentSpoken.length > 8) tts.recentSpoken.shift();
+              const activeEmo = emotionMeta || (emotion ? { id: emotion } : null);
+              onSpeechState?.({ active: true, turnId: id, ...(activeEmo ? { emotion: activeEmo } : {}) });
+              onStatus?.('voice.speaking', emotion ? String(emotion) : '');
+              const startMeta = { text: caption, progress: 0, cueIndex: index, cueCount: count, category };
+              onCaption?.(caption);
+              onCaptionMeta?.(startMeta);
+              emitSpeech('start', {
+                id, text: caption, category, sentence, count, seconds: audioBuf.duration, shortCue: false,
+                ...(emotion ? { emotion } : {}), epoch: myEpoch, statement: isStatementSpeech(caption),
+                position: 0, progress: 0, cueIndex: index, cueCount: count, caption,
+              });
+              pumpStream(performance.now());
+            }
+
+            const src = tts.ctx.createBufferSource();
+            src.buffer = audioBuf;
+            src.connect(tts.analyser);
+            const startAt = Math.max(tts.ctx.currentTime + 0.012, nextPlayAt);
+            activeSources.add(src);
+            tts.source = src;
+            src.onended = () => {
+              try { src.disconnect(); } catch { /* ignore */ }
+              activeSources.delete(src);
+              maybeFinish();
+            };
+            src.start(startAt);
+            nextPlayAt = startAt + audioBuf.duration;
+            tts.audioEnd = nextPlayAt;
+          }
+          streamDone = true;
+          maybeFinish();
+          await playDone;
+          audioEnd = nextPlayAt || tts.ctx.currentTime;
+          return started;
+        } finally {
+          controller.signal.removeEventListener('abort', stopAllSources);
+          try { await reader.cancel(); } catch { /* ignore */ }
+        }
+      }
+
+      const useDirectStream = Boolean(
+        isStreamSpeechReady?.() && !incremental && !useGreetingCache && !lead && category !== 'media' && !isVerseCategory(category),
+      );
+      if (useDirectStream) {
+        let fallbackIdx = -1;
+        for (let index = 0; index < sentences.length; index++) {
+          if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
+          const pauseBefore = sentences[index]?.pauseBefore;
+          if (pauseBefore) {
+            await pauseIfNeeded(pauseBefore);
+            if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
+          }
+          const ok = await playStreamedSentence(index);
+          if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
+          if (!ok) { fallbackIdx = index; break; }
+        }
+        if (fallbackIdx < 0) {
+          if (plan?.finalPause) {
+            await pauseIfNeeded(plan.finalPause);
+            if (controller.signal.aborted) return 'stopped';
+          }
+          emitSpeech('end', { id });
+          outcome = true;
+          return outcome;
+        }
+        fillQueue(fallbackIdx, 0);
+        for (let index = fallbackIdx; index < sentences.length; index++) {
+          const sentence = index + 1;
+          const count = sentences.length;
+          const next = queue.shift();
+          await next.done;
+          if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
+          if (next.error) throw next.error;
+          const { audio, caption, shortCue } = next.value;
+          fillQueue(index + 1, audio.duration);
+          const src = tts.ctx.createBufferSource();
+          src.buffer = audio;
+          src.connect(tts.analyser);
+          tts.source = src;
+          await new Promise((resolve) => {
+            src.onended = () => resolve();
+            controller.signal.addEventListener('abort', () => { try { src.stop(); } catch { /* ignore */ } resolve(); }, { once: true });
+            onCaption?.(caption);
+            src.start();
+          });
+        }
+        emitSpeech('end', { id });
+        outcome = true;
+        return outcome;
       }
 
       fillQueue(0, 0);

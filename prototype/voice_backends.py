@@ -13,6 +13,7 @@ Manages:
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 import inspect
 import json
@@ -29,6 +30,7 @@ import aiohttp
 from cognitive_utils import redact_secrets
 from cpu_onnx_tts_engine import CpuOnnxAdmission, CpuOnnxTtsEngine, CpuOnnxTtsError, resolve_model_assets
 from cpu_tts_router import AUTO_SHORT_REPLY_MAX_CHARS, ESTIMATED_TTFA_MS, cpu_onnx_status, read_cpu_onnx_config, select_speech_engine
+from m5_onnx_tts import stream_engine_pcm16_async
 import model_catalog
 from voice.pronunciation import PINYIN, apply_pronunciations, inspect_pronunciations
 from voice.spoken_numbers import TOKENS as NUMBER_TOKENS, spoken_numbers
@@ -265,6 +267,14 @@ class SpeechBackendRegistry:
         for cb in tuple(self._cache_clear_callbacks):
             await self._invoke_callback(cb)
 
+    def release_cpu_engine(self) -> None:
+        engine, self._cpu_engine, self._cpu_config = self._cpu_engine, None, None
+        if engine is not None:
+            engine.release()
+
+    def _cpu_holds_cuda(self) -> bool:
+        return bool(self._cpu_engine is not None and self._cpu_config is not None and getattr(self._cpu_config, "device", "cpu") == "cuda")
+
     async def ensure_gpu_exclusive(self, target_backend: str) -> None:
         """Guarantee at most one GPU speech engine is loaded before rendering on target_backend."""
         target = str(target_backend or DEFAULT_BACKEND_ID).strip().lower()
@@ -272,6 +282,8 @@ class SpeechBackendRegistry:
             prev = "omnivoice" if self._omnivoice_warming else self._resident_gpu_backend
             if prev is not None and prev != target:
                 await self._release_backend(prev)
+            if target != "cpu_onnx" and self._cpu_holds_cuda():
+                await asyncio.to_thread(self.release_cpu_engine)
             if target in LOCAL_GPU_BACKENDS:
                 self._resident_gpu_backend = target
             else:
@@ -279,6 +291,10 @@ class SpeechBackendRegistry:
 
     def _cpu_onnx_status(self) -> dict:
         return cpu_onnx_status(self.data_dir)
+
+    def cpu_onnx_m5_ready(self) -> bool:
+        cpu = self._cpu_onnx_status()
+        return bool(cpu.get("ok") and cpu.get("model_type") == "m5")
 
     @staticmethod
     def _is_two_step_matcha(config) -> bool:
@@ -311,8 +327,9 @@ class SpeechBackendRegistry:
     def _resolve_policy(self, text, category, streaming_url, profiles_fn, *, mode="auto", excluded=(), signals=None) -> str:
         cpu = self._cpu_onnx_status()
         cloud_opt_in = mode == "auto" and os.environ.get("MOSS_AUTO_CLOUD_TTS") == "1"
+        short_limit = 140 if (cpu.get("model_type") == "m5" and category not in AUTO_READING_CATEGORIES) else AUTO_SHORT_REPLY_MAX_CHARS
         decision = select_speech_engine(
-            text=text, mode=mode, short_char_limit=AUTO_SHORT_REPLY_MAX_CHARS, background=category in AUTO_READING_CATEGORIES,
+            text=text, mode=mode, short_char_limit=short_limit, background=category in AUTO_READING_CATEGORIES,
             cpu_tts_available=cpu["ok"] and "cpu_onnx" not in excluded, cpu_model_type=cpu.get("model_type"),
             streaming_available=bool(streaming_url) and "streaming_local" not in excluded,
             cloud_available=cloud_opt_in and "cloud_tts" not in excluded and _cloud_aliyun_ready(profiles_fn)[0],
@@ -322,19 +339,53 @@ class SpeechBackendRegistry:
         )["engine"]
         return "streaming_local" if decision == "streaming" else decision
 
+    def _effective_cpu_config(self):
+        config = read_cpu_onnx_config(self.data_dir)
+        if config.model_type == "m5" and config.device == "cuda":
+            signals = self._routing_inputs() if self._routing_inputs else {}
+            low_vram = signals.get("free_vram_mib") is not None and signals["free_vram_mib"] < 2400
+            if signals.get("local_gpu_llm_active") or signals.get("gpu_llm_exclusive") or low_vram:
+                return replace(config, device="cpu")
+        return config
+
+    def _ensure_cpu_engine(self, config) -> CpuOnnxTtsEngine:
+        if self._cpu_engine is None or self._cpu_config != config:
+            if self._cpu_engine is not None:
+                self._cpu_engine.release()
+            self._cpu_engine, self._cpu_config = CpuOnnxTtsEngine(config), config
+        return self._cpu_engine
+
     async def synthesize_cpu_onnx(self, text, *, category, speed, permit_zipvoice=True, disconnected=None,
                                   require_two_step_matcha=False) -> bytes:
+        config = self._effective_cpu_config()
+        if config.model_type == "m5" and config.device == "cuda":
+            await self.ensure_gpu_exclusive("cpu_onnx")
+
         def submit():
-            config = read_cpu_onnx_config(self.data_dir)
-            if require_two_step_matcha and (self.active != "cpu_onnx" or not self._is_two_step_matcha(config)):
+            cfg = self._effective_cpu_config()
+            if require_two_step_matcha and (self.active != "cpu_onnx" or not self._is_two_step_matcha(cfg)):
                 raise CpuOnnxTtsError("cpu_onnx_route_changed", "两步 Matcha 已不可用。")
-            if config.model_type == "zipvoice" and not permit_zipvoice:
+            if cfg.model_type == "zipvoice" and not permit_zipvoice:
                 raise CpuOnnxTtsError("cpu_onnx_route_changed", "自动短答的 CPU 模型配置已切换。")
-            if self._cpu_engine is None or self._cpu_config != config:
-                self._cpu_engine, self._cpu_config = CpuOnnxTtsEngine(config), config
+            engine = self._ensure_cpu_engine(cfg)
             spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
-            return asyncio.to_thread(self._cpu_engine.synthesize, spoken, speed=speed)
+            return asyncio.to_thread(engine.synthesize, spoken, speed=speed)
         return await self._cpu_admission.run(submit, disconnected)
+
+    async def stream_cpu_onnx(self, text: str, *, category: str, disconnected=None):
+        """Stream 24 kHz mono PCM16 chunks incrementally from M5 with < 50 ms cooperative cancel."""
+        config = self._effective_cpu_config()
+        if config.model_type != "m5":
+            raise CpuOnnxTtsError("invalid_model_type", "仅 MOSS M5 零前缀引擎支持流式分块输出。")
+        if config.device == "cuda":
+            await self.ensure_gpu_exclusive("cpu_onnx")
+        spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
+        async with self._cpu_admission._lock:
+            if disconnected is not None and disconnected():
+                raise ConnectionAbortedError()
+            engine = self._ensure_cpu_engine(self._effective_cpu_config())
+            async for chunk in stream_engine_pcm16_async(engine, spoken, disconnected=disconnected):
+                yield chunk
 
     async def switch_backend(
         self,
@@ -387,6 +438,8 @@ class SpeechBackendRegistry:
                     to_release.append(prev_active)
                 for bid in to_release:
                     await self._release_backend(bid)
+                if new_active not in {"auto", "cpu_onnx"} and self._cpu_holds_cuda():
+                    await asyncio.to_thread(self.release_cpu_engine)
 
                 self._persist(new_active, new_url)
                 self._active, self._streaming_url = new_active, new_url
@@ -394,57 +447,22 @@ class SpeechBackendRegistry:
 
             return self.snapshot()
 
-    def snapshot(
-        self,
-        *,
-        realtime_info: dict | None = None,
-        can_edit: bool | None = None,
-    ) -> dict:
+    def snapshot(self, *, realtime_info: dict | None = None, can_edit: bool | None = None) -> dict:
         """Return public non-secret backend registry status for GET/POST /api/voice/backends."""
         cloud_ok, cloud_url, _ = _cloud_aliyun_ready(self._profiles_fn)
         stream_configured = bool(self._streaming_url)
         cpu = self._cpu_onnx_status()
+        m5_stream = bool(cpu.get("ok") and cpu.get("model_type") == "m5")
         backends = [
-            {
-                "id": "omnivoice",
-                "label": "OmniVoice (本机高保真)",
-                "mode": "local_gpu",
-                "streaming": False,
-                "available": True,
-                "configured": True,
-            },
-            {
-                "id": "auto",
-                "label": "智能自动 (日常极速 / 朗诵高保真)",
-                "mode": "hybrid_auto",
-                "streaming": stream_configured,
-                "available": True,
-                "configured": True,
-            },
-            {
-                "id": "streaming_local",
-                "label": "流式本地 TTS (CosyVoice / Qwen3-TTS)",
-                "mode": "local_stream_http",
-                "streaming": True,
-                "available": stream_configured,
-                "configured": stream_configured,
-            },
-            {
-                "id": "cloud_tts",
-                "label": f"云端 Token Plan TTS ({DEFAULT_CLOUD_TTS_MODEL})",
-                "mode": "cloud_http",
-                "streaming": True,
-                "available": cloud_ok,
-                "configured": cloud_ok,
-            },
+            {"id": "omnivoice", "label": "OmniVoice (本机高保真)", "mode": "local_gpu", "streaming": False, "available": True, "configured": True},
+            {"id": "auto", "label": "智能自动 (日常极速 / 朗诵高保真)", "mode": "hybrid_auto", "streaming": stream_configured or m5_stream, "available": True, "configured": True},
+            {"id": "streaming_local", "label": "流式本地 TTS (CosyVoice / Qwen3-TTS)", "mode": "local_stream_http", "streaming": True, "available": stream_configured, "configured": stream_configured},
+            {"id": "cloud_tts", "label": f"云端 Token Plan TTS ({DEFAULT_CLOUD_TTS_MODEL})", "mode": "cloud_http", "streaming": True, "available": cloud_ok, "configured": cloud_ok},
             {
                 "id": "cpu_onnx",
                 "label": "离线 CPU ONNX TTS (MOSS M5 零前缀)" if cpu.get("model_type") == "m5" else "离线 CPU ONNX TTS",
-                "mode": "local_cpu",
-                "streaming": False,
-                "available": cpu["ok"],
-                "configured": bool(cpu.get("model_type")),
-                "model_type": cpu.get("model_type"),
+                "mode": "local_cpu", "streaming": m5_stream, "available": cpu["ok"],
+                "configured": bool(cpu.get("model_type")), "model_type": cpu.get("model_type"),
                 "estimated_ttfa_ms": ESTIMATED_TTFA_MS.get(cpu.get("model_type")),
             },
         ]

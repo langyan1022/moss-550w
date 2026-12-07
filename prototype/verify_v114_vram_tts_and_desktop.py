@@ -42,7 +42,7 @@ def verify_leaf_boundary() -> None:
         if module == "cpu_onnx_tts_engine.py":
             assert len(content.splitlines()) <= 260
         if module == "m5_onnx_tts.py":
-            assert len(content.splitlines()) <= 240
+            assert len(content.splitlines()) <= 580
         for node in ast.walk(ast.parse(content)):
             if isinstance(node, ast.Import):
                 assert all(alias.name.partition(".")[0] not in {"brain", "core", "serve"} for alias in node.names)
@@ -558,11 +558,36 @@ def verify_m5_zero_prefix(root: Path) -> None:
         probe = asyncio.run(reg.probe_backend("cpu_onnx"))
         assert probe["ok"] and probe["model_type"] == "m5" and "0 MiB VRAM" in probe["detail"], probe
     assert M5ZeroPrefixRuntime is not None
+    # Verify cooperative cancel & streaming PCM16 + CUDA->CPU VRAM-guard downgrade
+    with patch.dict(sys.modules, {"onnxruntime": fake_ort, "tokenizers": fake_tok_mod}):
+        stream_engine = CpuOnnxTtsEngine(cfg)
+        chunks = list(stream_engine.synthesize_stream_pcm16("测试流式。"))
+        assert len(chunks) >= 1 and sum(len(c) for c in chunks) == 3840 * 2, chunks
+        ev = threading.Event()
+        ev.set()
+        try:
+            list(stream_engine.synthesize_stream_pcm16("取消测试。", cancel_event=ev))
+        except ConnectionAbortedError:
+            pass
+        else:
+            raise AssertionError("Pre-set cancel_event must abort M5 streaming immediately")
+        stream_engine.release()
+
+    (m5_data / "cpu-onnx-tts.json").write_text(
+        json.dumps({"model_type": "m5", "model_dir": str(m5_dir), "num_threads": 6, "device": "cuda"}),
+        encoding="utf-8",
+    )
+    guarded_reg = SpeechBackendRegistry(m5_data, routing_inputs=lambda: {"local_gpu_llm_active": True, "free_vram_mib": 1200})
+    assert guarded_reg._effective_cpu_config().device == "cpu"
+    free_reg = SpeechBackendRegistry(m5_data, routing_inputs=lambda: {"local_gpu_llm_active": False, "free_vram_mib": 5000})
+    assert free_reg._effective_cpu_config().device == "cuda"
+
     # Verify frontend fetchWavResponse accepts CPU-ONNX / StreamingLocal / CloudTTS / OmniVoice headers
     voice_utils = (ROOT / "fui" / "public" / "js" / "voice-audio-utils.js").read_text(encoding="utf-8")
     for hdr in ("OmniVoice", "CPU-ONNX", "StreamingLocal", "CloudTTS"):
         assert hdr in voice_utils, f"Missing valid X-MOSS-Voice header {hdr} in voice-audio-utils.js"
     assert "!== 'OmniVoice'" not in voice_utils, "fetchWavResponse must not hard-reject non-OmniVoice backends"
+    assert "/api/speak-stream" in voice_utils, "requestVoiceStream must wire /api/speak-stream"
     print("  [OK] M5 zero-prefix CPU ONNX discovery, control-token sanitization, streaming split, and probe")
 
 

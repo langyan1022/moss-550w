@@ -331,6 +331,7 @@ export function createDuplexVoice(output, {
       if (on) output.prepareOutput();
       else releasePreparation();
     },
+    setStreamSpeechReady: (on) => output.setStreamSpeechReady?.(on),
     setMicDevice(id) {
       if (getMode() === 'live') {
         changeDevice?.(id);

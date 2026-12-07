@@ -286,6 +286,17 @@ export function voiceBody(fields, space) {
   return JSON.stringify(space === 100 ? fields : { ...fields, room_amount: space });
 }
 
+export function requestVoiceStream(text, category, signal, space, emotion = undefined) {
+  const body = { text, category };
+  if (emotion) body.emotion = emotion;
+  return fetch('/api/speak-stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: voiceBody(body, space),
+    signal,
+  });
+}
+
 export function requestVoice(text, category, preferCached, signal, space, emotion = undefined, localMatchaTurn = undefined) {
   const body = preferCached === undefined ? { text, category } : { text, category, prefer_cached: preferCached };
   if (emotion) body.emotion = emotion;

@@ -114,8 +114,13 @@ class MossSpeech(OmniVoiceWorkerMixin):
     def session_warm_ready(self):
         return bool(self._session_warm_ready and self.worker and self.worker.returncode is None and not self.closing)
 
+    def _skip_omnivoice_warmup(self) -> bool:
+        return self.backends.active in NON_OMNIVOICE_BACKENDS or (
+            self.backends.active == "auto" and self.backends.cpu_onnx_m5_ready()
+        )
+
     async def prepare_imports(self):
-        if self.closing or self.lock.locked() or self.backends.active in NON_OMNIVOICE_BACKENDS:
+        if self.closing or self.lock.locked() or self._skip_omnivoice_warmup():
             return
         async with self.lock:
             if self.worker and self.worker.returncode is None:
@@ -142,7 +147,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
             return False
 
     async def prepare_microphone(self, key, *, eligible, prime=True):
-        if self.backends.active in NON_OMNIVOICE_BACKENDS:
+        if self._skip_omnivoice_warmup():
             return False
         if self.session_warm_ready and eligible():
             return True
@@ -239,7 +244,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
         self._session_warm_ready = False
 
     async def prepare_session(self, key, *, eligible, ttl_seconds=SESSION_WARM_SECONDS, prime=True):
-        if self.closing or key in self._closed_sessions or not eligible() or self.backends.active in NON_OMNIVOICE_BACKENDS:
+        if self.closing or key in self._closed_sessions or not eligible() or self._skip_omnivoice_warmup():
             return False
         if (self._session_key == key and self._session_warm_ready
                 and self.worker and self.worker.returncode is None):
@@ -633,6 +638,26 @@ class MossSpeech(OmniVoiceWorkerMixin):
                 timings["cache"] = elapsed
         return data[0]
 
+    async def render_stream(self, text, disconnected, category="reply", *, room_amount=100, emotion: str | None = None):
+        """Stream 24 kHz mono PCM16 chunks when routed to a streaming-capable M5 engine."""
+        if isinstance(text, str):
+            stripped_text, inline_tag = strip_emotion_markup(text)
+            if inline_tag is not None:
+                text = stripped_text
+                if emotion is None:
+                    emotion = inline_tag
+        cleaned, _ = self._prepare_spoken_input(text, category)
+        if type(room_amount) is not int or not 0 <= room_amount <= 150:
+            raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
+        target = self.backends.resolve_backend_for(cleaned, category)
+        if target != "cpu_onnx" or not self.backends.cpu_onnx_m5_ready():
+            raise LookupError("stream_unavailable")
+        self._last_rendered_backend = "cpu_onnx"
+        async for chunk in self.backends.stream_cpu_onnx(
+            cleaned, category=category, disconnected=lambda: self.closing or disconnected(),
+        ):
+            yield chunk
+
     async def render_batch(self, texts, disconnected, category="reply", *, room_amount=100, emotion: str | None = None):
         if category not in ("reply", "warm", "verse", "verse-warm"):
             raise SpeechInputError("成组播报支持 reply、warm、verse 和 verse-warm")
@@ -801,6 +826,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
     async def close(self):
         self.closing = True
         await self._cancel_warmups(include_bg=True)
+        await asyncio.to_thread(self.backends.release_cpu_engine)
         # 先结束属于本服务的推理作业，正在等待回复的 HTTP 请求才会释放锁。
         if self.worker_group:
             self.worker_group.Close()
