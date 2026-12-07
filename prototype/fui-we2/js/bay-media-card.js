@@ -421,7 +421,7 @@ export function mountBayMediaCard(bodyEl, cardEntry, {
 
   function tickViz() {
     vizRaf = 0;
-    if (cardDestroyed || destroyed) return;
+    if (cardDestroyed || getDestroyed?.()) return;
     if (!isMotionRestricted() && !document.hidden) {
       vizPhase += getMediaSnap()?.playing ? 0.08 : 0.03;
       drawVizFrame();
@@ -436,9 +436,10 @@ export function mountBayMediaCard(bodyEl, cardEntry, {
     setMediaSnap(curSnap);
     const active = Boolean(getMediaSnap().active);
     const isBili = Boolean(getMediaSnap().isBili && getMediaSnap().biliSrc);
-    const hydratedList = Array.isArray(getHydratedMedia()?.items) ? hydratedMedia.items : [];
+    const hydrated = getHydratedMedia();
+    const hydratedList = Array.isArray(hydrated?.items) ? hydrated.items : [];
     if (cuedIdx >= hydratedList.length) cuedIdx = 0;
-    const cuedTrack = !active ? (hydratedList[cuedIdx] || getHydratedMedia()?.selected || hydratedList[0] || null) : null;
+    const cuedTrack = !active ? (hydratedList[cuedIdx] || hydrated?.selected || hydratedList[0] || null) : null;
     const cuedCount = hydratedList.length;
 
     const cardTitle = active ? (getMediaSnap().title || '声学播放舱') : (cuedTrack?.title || '550W 声学播放舱');
@@ -597,9 +598,10 @@ export function mountBayMediaCard(bodyEl, cardEntry, {
         bmQueueEl.querySelectorAll('[data-q-idx]').forEach((btn) => {
           btn.addEventListener('click', () => {
             const idx = Number(btn.dataset.qIdx);
-            if (isHydratedPreview && hydratedMedia?.media) {
-              const target = queueItems[idx] || hydratedMedia.selected;
-              telemetryVox?.showMedia?.({ ...hydratedMedia.media, selected: target, items: queueItems }, hydratedMedia.turnContext);
+            const hydrated = getHydratedMedia();
+            if (isHydratedPreview && hydrated?.media) {
+              const target = queueItems[idx] || hydrated.selected;
+              telemetryVox?.showMedia?.({ ...hydrated.media, selected: target, items: queueItems }, hydrated.turnContext);
               renderMediaDeck(telemetryVox?.getMediaSnapshot?.() || getMediaSnap());
             } else {
               telemetryVox?.selectMediaIndex?.(idx);
@@ -639,9 +641,10 @@ export function mountBayMediaCard(bodyEl, cardEntry, {
     telemetryVox?.seekMedia?.(Math.min(1, Math.max(0, (ev.clientX - rect.left) / Math.max(1, rect.width))) * dur);
   });
   bmPlayBtn?.addEventListener('click', () => {
-    if (!getMediaSnap()?.active && hydratedMedia?.media && getHydratedMedia()?.items?.length) {
-      const target = hydratedMedia.items[cuedIdx] || hydratedMedia.selected || hydratedMedia.items[0];
-      telemetryVox?.showMedia?.({ ...hydratedMedia.media, selected: target, items: hydratedMedia.items, autoplay: true }, hydratedMedia.turnContext);
+    const hydrated = getHydratedMedia();
+    if (!getMediaSnap()?.active && hydrated?.media && hydrated?.items?.length) {
+      const target = hydrated.items[cuedIdx] || hydrated.selected || hydrated.items[0];
+      telemetryVox?.showMedia?.({ ...hydrated.media, selected: target, items: hydrated.items, autoplay: true }, hydrated.turnContext);
       renderMediaDeck(telemetryVox?.getMediaSnapshot?.() || getMediaSnap());
       return;
     }
@@ -656,8 +659,9 @@ export function mountBayMediaCard(bodyEl, cardEntry, {
     telemetryVox?.stepMedia?.(-1);
   });
   bmNextBtn?.addEventListener('click', () => {
-    if (!getMediaSnap()?.active && getHydratedMedia()?.items?.length) {
-      cuedIdx = Math.min(hydratedMedia.items.length - 1, cuedIdx + 1);
+    const hydrated = getHydratedMedia();
+    if (!getMediaSnap()?.active && hydrated?.items?.length) {
+      cuedIdx = Math.min(hydrated.items.length - 1, cuedIdx + 1);
       renderMediaDeck(getMediaSnap());
       return;
     }

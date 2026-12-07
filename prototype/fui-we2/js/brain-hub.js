@@ -321,7 +321,7 @@ export function createBrainHubController(dialogEl, {
   }
 
   function drawGimbalRadar() {
-    drawGimbalRadarCanvas(gimbalCanvas, { yaw: gimbalYaw, pitch: gimbalPitch });
+    drawGimbalRadarCanvas(hwGimbalCanvas, { yaw: gimbalYaw, pitch: gimbalPitch });
   }
 
   function renderExecutiveKpiBar() {

@@ -553,6 +553,16 @@ body[data-auth-role="C"] [data-cs-only="true"] {
   white-space: nowrap;
 }
 
+@media (max-width: 1520px) {
+  .we2-moss-utilbar { gap: 6px; padding: 3px 10px; }
+  .we2-moss-utilbar__left { gap: 6px; }
+  .we2-moss-station-crumb { display: none; }
+  .we2-moss-scene-bar > button,
+  .we2-moss-layout-bar > button { padding: 2px 6px; }
+  .we2-moss-head-actions { gap: 3px; }
+  .we2-moss-key-sm { padding: 0 5px; }
+}
+
 .we2-moss-key-ghost {
   border-color: var(--we2-line-2);
   color: var(--we2-text);

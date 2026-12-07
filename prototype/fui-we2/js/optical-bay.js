@@ -527,8 +527,10 @@ export function createOpticalBay(_legacyHostEl, {
   function buildWireframeCardMount(bodyEl, cardEntry, initialEntry, { autoAnimate = true } = {}) {
     return mountBayWireframeCard(bodyEl, cardEntry, initialEntry, {
       autoAnimate,
+      getDestroyed: () => destroyed,
       isMotionRestricted,
       getWireTurnHits: () => wireTurnHits,
+      onOpenWireframe: openWireframe,
     });
   }
 

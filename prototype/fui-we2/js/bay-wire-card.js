@@ -10,8 +10,10 @@ import { catalogue, models } from '../vendor/we2/we2-wire-models.js';
 
 export function mountBayWireframeCard(bodyEl, cardEntry, initialEntry, {
   autoAnimate = true,
+  getDestroyed,
   isMotionRestricted,
   getWireTurnHits,
+  onOpenWireframe,
 } = {}) {
   let wireInstance = null;
   let wireModelObj = null;
@@ -271,7 +273,7 @@ export function mountBayWireframeCard(bodyEl, cardEntry, initialEntry, {
         const cat = catalogue.find((c) => c.id === cid);
         if (cat || hit) {
           // Spawns a sibling concurrent 3D wireframe floating card (or focuses it if already open)!
-          openWireframe(hit ? { ...cat, ...hit } : cat, { list: getWireTurnHits(), autoAnimate: true, auto: false });
+          onOpenWireframe?.(hit ? { ...cat, ...hit } : cat, { list: getWireTurnHits(), autoAnimate: true, auto: false });
         }
       });
     });
@@ -317,7 +319,7 @@ export function mountBayWireframeCard(bodyEl, cardEntry, initialEntry, {
   }
 
   function onWireRenderFrame() {
-    if (!wireInstance || cardDestroyed || destroyed) return;
+    if (!wireInstance || cardDestroyed || getDestroyed?.()) return;
     if (wirePendingSpin && wireInstance.progress >= 1) {
       wirePendingSpin = false;
       if (!isMotionRestricted()) {

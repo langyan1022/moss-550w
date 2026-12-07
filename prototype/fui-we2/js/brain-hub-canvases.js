@@ -5,7 +5,7 @@
  */
 import { EMO_FAM, FAMILIES, FAMILY_SHORT, FAMILY_VALENCE, readThemePalette } from './brain-hub-shell.js';
 
-export function drawGimbalRadarCanvas(gimbalCanvas, { yaw = 0, pitch = 0 } = {}) {
+export function drawGimbalRadarCanvas(hwGimbalCanvas, { yaw = 0, pitch = 0 } = {}) {
   if (!hwGimbalCanvas) return;
   const ctx = hwGimbalCanvas.getContext('2d');
   if (!ctx) return;

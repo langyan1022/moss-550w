@@ -931,41 +931,6 @@ export function createOpsRail(rootEl, {
     });
   }
 
-  function renderPresets() {
-    if (!presetsWrap) return;
-    const activeObj = MISSION_PRESETS.find((p) => p.id === currentPreset);
-    if (presetMetaEl) presetMetaEl.textContent = activeObj ? activeObj.code : 'MANUAL';
-    presetsWrap.replaceChildren();
-    MISSION_PRESETS.forEach((p) => {
-      const active = p.id === currentPreset;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'we2-ops-preset-row';
-      btn.setAttribute('aria-pressed', String(active));
-      btn.innerHTML = `<span class="we2-ops-preset-row__code">${escapeHtml(p.code)}</span>`
-        + `<span class="we2-ops-preset-row__lbl">${escapeHtml(p.label)}</span>`
-        + `<span class="we2-ops-preset-row__rule" aria-hidden="true"></span>`
-        + `<span class="we2-ops-preset-row__mark" aria-hidden="true">${active ? '◆' : '◇'}</span>`;
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        try {
-          const res = await api?.applyPreset?.(p.id);
-          currentPreset = String(res?.active || res?.active_preset || res?.preset_id || res?.preset?.id || p.id);
-          const resolvedMode = normalizeTacticalMode(res?.mode || res?.applied?.tactical_mode || res?.tactical_mode || res?.preset?.tactical_mode);
-          if (resolvedMode) syncTacticalMode(resolvedMode);
-          renderPresets();
-          onToast?.(`已应用预设：${p.code} ${p.label}`, 'ok');
-          onLog?.({ source: 'PRESET', text: `已激活任务预设 ${p.code} (${p.label})`, level: 'ok' });
-        } catch (err) {
-          onToast?.(err?.message || '应用预设失败', 'alert');
-        } finally {
-          btn.disabled = false;
-        }
-      });
-      presetsWrap.append(btn);
-    });
-  }
-
   function renderDigitalTwinGestures() {
     if (!twinGesturesWrap) return;
     twinGesturesWrap.replaceChildren();
