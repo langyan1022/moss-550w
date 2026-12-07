@@ -582,7 +582,7 @@ class Brain:
                         sys_prompt = _trim_system_slots(sys_prompt, rem_budget)
             messages = [{"role": "system", "content": sys_prompt}, *body_msgs]
             finish = None
-            preview = on_text if (not active_tools or stream_prose or iteration > 0) and not required and not soft_terminal_results else None
+            preview = on_text if not required and not soft_terminal_results else None
             async for choice in self._stream_once(messages, active_tools, required):
                 if self._is_cancelled():
                     raise asyncio.CancelledError("turn cancelled")

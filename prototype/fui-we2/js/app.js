@@ -685,7 +685,8 @@ api = createWe2Api({
     document.body.dataset.backend = linkState.mode || 'connecting';
     if (linkKickerEl) {
       if (linkState.mode === 'live' && linkState.online) {
-        linkKickerEl.textContent = 'LIVE · 18221';
+        const livePort = window.location?.port || (window.location?.protocol === 'https:' ? '443' : '80');
+        linkKickerEl.textContent = `LIVE · ${livePort}`;
         linkKickerEl.dataset.tone = 'ueg';
       } else if (linkState.mode === 'simulated') {
         linkKickerEl.textContent = `SIM · ${String(linkState.beatId || 'NOMINAL').toUpperCase()}`;

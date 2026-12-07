@@ -18,7 +18,11 @@ PAIR = re.compile(rf"(?<![\d.])({NUMBER})\s*[,，]\s*({NUMBER})(?![\d.])")
 DAY_LABELS = {"今天": "today", "明天": "tomorrow", "后天": "day_after_tomorrow",
               "当前": "current", "现在": "current", "三天": "three_days"}
 PLACE = re.compile(r"[\u3400-\u9fffA-Za-z][\u3400-\u9fffA-Za-z .·-]{0,46}")
-PREFIX = re.compile(r"^(?:(?:请问|请你?|帮我|麻烦你?|给我|告诉我|我想知道|我想|我在|查一查|查一下|查询|查看|查查|查|看看)\s*)+")
+PREFIX = re.compile(
+    r"^(?:(?:请问|请你?|帮我|麻烦你?|给我|告诉我|我想知道|我想|我在|"
+    r"查一查|查一下|查下|查个|查询|查看|查查|查|"
+    r"看一下|看下|看个|看看|瞅一下|瞅下|瞅瞅|问一下|问下|报一下|报下)\s*)+"
+)
 DAY = re.compile(r"(?:未来三天|这三天|大后天|大前天|今天|明天|后天|昨天|前天|现在|当前)")
 OUTSIDE_FORECAST_DAY = re.compile(r"大后天|大前天|昨天|前天|(?:下周|下星期)[一二三四五六七日天1-7]?|下个月")
 FORECAST_RANGE_REPLY = "天气服务支持今天、明天和后天的预报。"

@@ -870,6 +870,21 @@ def test_held_out_readonly_computation_and_status_replies() -> None:
         not is_semantic_action_request("帮我瞄一眼这两天日历里都排了啥事儿", "cancel_calendar_event", done_tools={"query_calendar"}),
         "Read-only calendar peek authorized destructive cancel_calendar_event",
     )
+    # Same-sentence timer refusal ("别设闹钟了") must never authorize create_timer even with a morning time in note
+    refused_timer = "算了别设闹钟了，帮我直接记张便签就行：明早八点交季度报告"
+    _check(
+        not is_semantic_action_request(refused_timer, "create_timer", done_tools={"save_note"}),
+        "Explicit timer refusal authorized create_timer",
+    )
+    _check(
+        detect_unverified_action_claim(
+            user_text=refused_timer,
+            reply_text="好，不设闹钟了，明早八点交季度报告已经帮你记进便签。",
+            available_tools=all_tools, executed_tools={"save_note"},
+            receipts=[TurnActionReceipt("save_note", True, "ok")],
+        ) is None,
+        "Negated timer confirmation falsely flagged",
+    )
     print("  [OK] held_out_readonly_computation_and_status_replies")
 
 

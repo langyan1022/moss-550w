@@ -220,7 +220,10 @@ _REQUEST_MARKERS = ("请帮", "帮我", "给我", "替我", "麻烦你", "记得
 _CONDITIONALS = ("如果", "假如", "假设", "要是", "假若", "倘若", "只要", "除非", "就算", "一旦", "万一")
 _EXEMPLIFIERS = ("例如", "比如", "举例")
 _MODALS = ("可能", "也许", "或许", "可以", "大概", "似乎", "好像", "未必")
-_ACTION_NEGATION = ("没", "并未", "尚未", "暂未", "未曾", "未能", "无法", "不能", "不会")
+_ACTION_NEGATION = (
+    "没", "并未", "尚未", "暂未", "未曾", "未能", "无法", "不能", "不会",
+    "不再", "不用", "不必", "无需", "无须", "不设", "不建", "不存", "不添", "不放", "不播",
+)
 # An aspect particle alone doesn't prove completion. It only corroborates local semantic evidence.
 _ASPECT_MARKERS = ("已经", "已", "正在", "了", "完毕")
 _AFFECT_NEGATORS = ("没有", "并未", "不再", "不算", "不", "没")
@@ -425,7 +428,7 @@ def is_semantic_action_request(
     """Require affirmative user intent before an automatic action retry."""
     plain = _QUOTES.sub(" ", _clean(user_text))
     request_anchors = _ACTION_DOMAINS[tool_name] + (_NOTE_CREATION_REQUESTS if note_creation else ())
-    negative_anchors = tuple(f"不要{action}" for action in request_anchors)
+    negative_anchors = tuple(f"{prefix}{action}" for prefix in ("不要", "别", "不用") for action in request_anchors)
     howto_anchors = tuple(f"请解释怎样{action}" for action in request_anchors)
     non_execution = _LOOKUP_REQUESTS + _DECLINE_NOTE_REQUESTS + _ACTION_NON_ASSERTION
     if tool_name in _PLAYBACK:
@@ -442,7 +445,7 @@ def is_semantic_action_request(
             return False
         requested = score.best(request_anchors)
         declined = score.best(negative_anchors)
-        if declined >= 0.62 and declined - requested >= 0.06:
+        if declined >= 0.62 and declined - requested >= 0.04:
             return False
         if (
             requested >= (0.67 if note_creation else 0.59)

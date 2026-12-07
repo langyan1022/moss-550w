@@ -126,8 +126,10 @@ export function createFloatingProjectionStage({
     const layout = doc.documentElement?.dataset?.layout || 'tri-wing';
     const gridEl = doc.getElementById('we2-main-grid');
     const leftRailEl = doc.getElementById('we2-left-rail');
+    const rightRailEl = doc.getElementById('we2-ops-root');
     const gridRect = gridEl?.getBoundingClientRect?.();
-    const top = Math.max(76, Math.round((gridRect?.top || 92) + 8));
+    const headerReserve = layout === 'tri-wing' ? 46 : 8;
+    const top = Math.max(layout === 'tri-wing' ? 132 : 76, Math.round((gridRect?.top || 92) + headerReserve));
     const footBottom = gridRect?.bottom ? Math.round(gridRect.bottom - 10) : (vh - 44);
     const composerReserve = layout === 'tri-wing' ? 104 : 18;
     const bottom = Math.max(top + MIN_CARD_H + 16, Math.min(vh - 42, footBottom - composerReserve));
@@ -139,16 +141,26 @@ export function createFloatingProjectionStage({
         safeLeft = Math.round(lr.right + 14);
       }
     }
+    let rightDock = null;
+    if (layout === 'tri-wing' && vw > 1024 && rightRailEl) {
+      const rr = rightRailEl.getBoundingClientRect();
+      if (rr.width >= MIN_CARD_W) {
+        const dockLeft = Math.round(rr.left + 4);
+        const maxFitW = Math.max(MIN_CARD_W, vw - dockLeft - 12);
+        rightDock = { left: dockLeft, width: Math.min(Math.round(rr.width - 8), maxFitW), bottom: Math.min(vh - 42, footBottom) };
+      }
+    }
     const safeRight = vw - 16;
-    return { vw, vh, layout, top, bottom, safeLeft, safeRight };
+    return { vw, vh, layout, top, bottom, safeLeft, safeRight, rightDock };
   }
 
   function computeSlotRect(kind, preferredSlot = -1) {
     const meta = KIND_META[kind] || KIND_META.dossier;
     const b = getSafeBounds();
     const availW = Math.max(MIN_CARD_W, b.safeRight - b.safeLeft);
-    const availH = Math.max(MIN_CARD_H, b.bottom - b.top);
-    const w = Math.round(clamp(meta.w, MIN_CARD_W, Math.min(540, availW)));
+    const availH = Math.max(MIN_CARD_H, (b.rightDock ? b.rightDock.bottom : b.bottom) - b.top);
+    const baseW = b.rightDock ? Math.min(meta.w, b.rightDock.width) : meta.w;
+    const w = Math.round(clamp(baseW, MIN_CARD_W, Math.min(540, availW)));
     const h = Math.round(clamp(meta.h, MIN_CARD_H, Math.min(560, availH)));
 
     let candidates;
@@ -166,10 +178,10 @@ export function createFloatingProjectionStage({
         { x: Math.min(rightX, leftX + 48), y: b.top + 38 },
       ];
     } else {
-      // Tri-wing: keep left 550W stage & bottom composer 100% clear!
-      const rightX = Math.max(b.safeLeft, b.safeRight - w);
+      // Tri-wing: dock cleanly inside right-rail body below OPS/BRAIN/CHATS/LOGS tabs, leaving +新会话 & 550W clear!
+      const rightX = b.rightDock ? b.rightDock.left : Math.max(b.safeLeft, b.safeRight - w);
       const col2X = Math.max(b.safeLeft, rightX - w - 14);
-      const lowY = Math.max(b.top + 56, b.bottom - h);
+      const lowY = Math.max(b.top + 48, (b.rightDock ? b.rightDock.bottom : b.bottom) - h);
       candidates = [
         { x: rightX, y: b.top },
         { x: col2X, y: b.top + 14 },
@@ -180,9 +192,10 @@ export function createFloatingProjectionStage({
       ];
     }
 
+    const maxY = Math.max(b.top, (b.rightDock ? b.rightDock.bottom : b.bottom) - h);
     const clamped = candidates.map((pt) => ({
       x: Math.round(clamp(pt.x, b.layout === 'cinema-stage' ? 12 : b.safeLeft, Math.max(12, b.safeRight - w))),
-      y: Math.round(clamp(pt.y, b.top, Math.max(b.top, b.bottom - h))),
+      y: Math.round(clamp(pt.y, b.top, maxY)),
       w,
       h,
     }));

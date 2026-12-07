@@ -498,6 +498,14 @@ async def answer(
                     merged_wf = merge_wireframe_items(cur_row.get("wireframes"), wf_auto)
                     if merged_wf:
                         moss._update(cur_row, wireframes=merged_wf)
+                        top_wf = merged_wf[0]
+                        wf_label = top_wf.get("title_zh") or top_wf.get("id") or "3D 线框"
+                        sag_auto_block = (
+                            f"{sag_auto_block}\n[控制台 3D 线框视图已自动就绪] 前端已为本轮同步挂载可交互 3D 线框卡片"
+                            f"（主档案：{wf_label}，共 {len(merged_wf)} 套，支持旋转、剖扫与爆炸分解）。"
+                            "无需再调用 discover_tools / list_capabilities / mcp_call_tool 寻找渲染工具，"
+                            "也不要说无法展示线框，直接基于上述档案生动讲解结构与看点即可。"
+                        ).strip()
         except Exception as exc:
             getattr(moss, "sag", None) and moss.sag._log(f"sag auto_recall failed: {exc}", level="warn")
             sag_auto_block = ""

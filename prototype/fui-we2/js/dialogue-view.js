@@ -533,6 +533,7 @@ export function createDialogueView(rootEl, {
     inputEl.style.height = 'auto';
     const next = Math.max(40, Math.min(140, inputEl.scrollHeight));
     inputEl.style.height = `${next}px`;
+    inputEl.style.overflowY = inputEl.scrollHeight > 140 ? 'auto' : 'hidden';
   }
 
   function fillComposer(text, { submit = false } = {}) {
@@ -1575,7 +1576,7 @@ export function createDialogueView(rootEl, {
     ].filter(Boolean).join(' · ');
 
     const listOrNone = (arr) => (arr.length
-      ? `<ul class="we2-trace__list">${arr.slice(0, 6).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>`
+      ? `<ul class="we2-trace__list">${arr.slice(0, 6).map((x) => `<li title="${escapeHtml(x)}">${escapeHtml(x)}</li>`).join('')}</ul>`
       : `<div class="we2-ops__item-meta">NONE</div>`);
 
     wrap.innerHTML = `
@@ -1815,12 +1816,15 @@ export function createDialogueView(rootEl, {
 
       actionsEl.append(copyBtn, speakBtn);
 
-      if (replyText.length >= 120 || /[#|`]|!\[/.test(replyText)) {
+      const hasRichDoc = replyText.length >= 260
+        || /\n\|.+\|\n|```/.test(replyText)
+        || (Array.isArray(turn.images) && turn.images.length > 0);
+      if (hasRichDoc) {
         const readBtn = document.createElement('button');
         readBtn.type = 'button';
         readBtn.className = 'we2-key we2-moss-key-sm';
-        readBtn.textContent = '档案阅览';
-        readBtn.title = '脱离聊天框，在独立图文档案舱精读';
+        readBtn.textContent = '展开精读';
+        readBtn.title = '在独立阅读浮窗里查看完整表格、代码或长文';
         readBtn.addEventListener('click', () => {
           onOpenViewer?.({
             kind: 'document',

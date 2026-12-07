@@ -218,6 +218,8 @@ def select_tools_for_turn(
         song_requested or earlier_music and (follow_play_hint or len(text) <= 28) and not vent and not conceptual
     )
     exclude = set(_AUDIO_TOOLS) if conceptual and not song_requested else set()
+    if conceptual and re.search(r"markdown|代码|函数|装饰器|算法", text, re.I) and not re.search(r"组件|卡片|面板|图表|widget", text, re.I):
+        exclude.add("render_fui_widget")
     if explicit_audio and not compound_request:
         best = search_tool_specs(text, limit=1)
         if _BILIBILI_REF.search(text) or best and best[0].name == "play_bilibili_video":

@@ -35,6 +35,32 @@ function normalizeCodeLang(raw) {
   return (clean || 'CODE').toUpperCase();
 }
 
+const CODE_TOKEN_RE = /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|@[A-Za-z_][A-Za-z0-9_.]*|\b(?:async|await|def|class|return|yield|import|from|as|if|elif|else|for|while|try|except|finally|with|raise|pass|break|continue|lambda|in|not|and|or|is|None|True|False|const|let|var|function|export|default|new|throw|catch|switch|case|type|interface|fn|pub|struct|enum|impl|match|mut|use|mod|go|defer|select|chan|func|package|SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|CREATE|TABLE|GROUP|ORDER|BY|LIMIT)\b|\b\d+(?:\.\d+)?\b)/g;
+
+function highlightCode(rawCode, lang) {
+  const src = String(rawCode ?? '');
+  if (!src || src.length > 24000 || lang === 'TEXT' || lang === 'TXT' || lang === 'PLAIN') {
+    return escapeHtml(src);
+  }
+  let out = '';
+  let last = 0;
+  CODE_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = CODE_TOKEN_RE.exec(src)) !== null) {
+    if (m.index > last) out += escapeHtml(src.slice(last, m.index));
+    const tok = m[0];
+    let cls = 'kw';
+    if (tok.startsWith('#') || tok.startsWith('//') || tok.startsWith('/*')) cls = 'cmt';
+    else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) cls = 'str';
+    else if (tok.startsWith('@')) cls = 'dec';
+    else if (/^\d/.test(tok)) cls = 'num';
+    out += `<span class="we2-tok-${cls}">${escapeHtml(tok)}</span>`;
+    last = m.index + tok.length;
+  }
+  if (last < src.length) out += escapeHtml(src.slice(last));
+  return out;
+}
+
 function matchMarkdownLinkAt(text, startIdx) {
   let idx = startIdx;
   const isImage = text[idx] === '!';
@@ -206,7 +232,7 @@ export function renderMarkdown(md) {
         + `</span>`
         + `<button type="button" class="we2-key we2-md-code__copy" data-copy-code="true">COPY</button>`
         + `</div>`
-        + `<pre class="we2-md-code__pre"><code>${escapeHtml(codeText)}</code></pre>`
+        + `<pre class="we2-md-code__pre"><code>${highlightCode(codeText, lang)}</code></pre>`
         + `</div>`,
       );
       continue;
