@@ -26,6 +26,7 @@
  */
 import { escapeHtml } from './markdown.js';
 import { getLocale, localized, setLocale } from './i18n-we2.js';
+import { getUiMotionMode, setUiMotionMode } from './we2-motion.js';
 import { renderCredentialCardHtml, renderPortraitHtml, saveBadgeConfig } from './badge-we2.js';
 import {
   buildRegionCatalog,
@@ -546,6 +547,7 @@ export function createSettingsTabsController({
       oledPreset = localStorage.getItem(OLED_KEY) || 'mono-white';
     } catch { /* ignore */ }
     const locale = getLocale();
+    const curMotion = getUiMotionMode();
 
     return `
       <div class="we2-moss-set-stack">
@@ -608,6 +610,17 @@ export function createSettingsTabsController({
               <span class="we2-label">${localized('开机显影特效 · REVEAL', 'REVEAL MODE')}</span>
               <div class="we2-seg-group">
                 ${['pulse', 'assembly', 'wire', 'solid'].map((m) => `<button type="button" data-tab-reveal="${m}" aria-pressed="${String(curReveal === m)}">${m.toUpperCase()}</button>`).join('')}
+              </div>
+            </div>
+            <div class="we2-moss-set-row">
+              <span class="we2-label">${localized('界面卡片入场动效 · UI FX', 'UI ENTRANCE FX')}</span>
+              <div class="we2-keys">
+                <div class="we2-seg-group">
+                  <button type="button" data-tab-motion="full" aria-pressed="${String(curMotion === 'full')}">${localized('全开', 'FULL')}</button>
+                  <button type="button" data-tab-motion="minimal" aria-pressed="${String(curMotion === 'minimal')}">${localized('精简', 'LITE')}</button>
+                  <button type="button" data-tab-motion="off" aria-pressed="${String(curMotion === 'off')}">${localized('关闭', 'OFF')}</button>
+                </div>
+                <button type="button" class="we2-key we2-moss-key-sm" data-tab-action="replay-motion">${localized('预览', 'TEST')}</button>
               </div>
             </div>
             <div class="we2-moss-set-row">
@@ -1385,6 +1398,15 @@ export function createSettingsTabsController({
         try { localStorage.setItem(REVEAL_KEY, mode); } catch { /* ignore */ }
         stage?.setRevealMode?.(mode);
         toast(`3D 显影模式已切换：${mode.toUpperCase()}`, 'focus');
+        render();
+      });
+    });
+    mountEl.querySelectorAll('[data-tab-motion]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = setUiMotionMode(btn.dataset.tabMotion);
+        const label = next === 'full' ? localized('全开（五层电影动效）', 'FULL (5-Layer FUI FX)') : next === 'minimal' ? localized('精简', 'LITE') : localized('关闭', 'OFF');
+        toast(`${localized('界面入场动效', 'UI Motion')}: ${label}`, 'focus');
+        if (next !== 'off') onAction?.({ type: 'replay-motion' });
         render();
       });
     });

@@ -12,6 +12,7 @@ import { createCommsDrawerController } from './comms-drawer.js';
 import { createDesktopBridge } from './desktop-bridge.js';
 import { createSettingsController } from './console-settings.js';
 import { createDialogueController } from './dialogue.js';
+import { createFuiMotion } from './fui-motion.js';
 import { createHandGestureController } from './gestures.js';
 import { createHudPopupsController } from './hud-popups.js';
 import { getLocale, initialLocale, onLocaleChange, setLocale } from './i18n.js';
@@ -759,6 +760,8 @@ const savedCity = cityPicker.getManualCity();
 if (savedCity) telemetry.setManualCity(savedCity, { fetchWeather: false });
 statusDeck.syncAuthorityDeck();
 tacticalModes.render();
+const fuiMotion = createFuiMotion();
+window.addEventListener('pagehide', () => fuiMotion.destroy());
 opening.start(false);
 if (reopenSettingsTab) {
   modals.open('settings', { tab: reopenSettingsTab });

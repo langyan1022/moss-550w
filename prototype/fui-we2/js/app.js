@@ -26,12 +26,15 @@ import { createWe2BadgeModal } from './badge-we2.js';
 import { createOpticalBay } from './optical-bay.js';
 import { createModalsController } from './modals.js';
 import { buildMossSectorData, createBulletinStack, createRadialSectorMatrix } from './radial-matrix.js';
+import { createWe2Motion } from './we2-motion.js';
 
 const {
   getScene, setScene, onSceneChange, initTheme,
   getLayout, setLayout, onLayoutChange, initLayout,
   switchToWe1, getWallHref,
 } = themeStore;
+
+let we2Motion = null;
 
 // 1. Boot theme, layout edition, locale, SVG logo masks, and Iconic Wandering Earth II Mission Chronograph
 initTheme('550w');
@@ -943,6 +946,8 @@ modals = createModalsController({
         void api?.saveUserPrefs?.({ locale: i18n.getLocale() }).catch(() => {});
       }
       modals?.showToast?.(i18n.t('toast.lang_switched'), 'focus');
+    } else if (action.type === 'replay-motion') {
+      we2Motion?.replayDemo?.();
     } else if (action.type === 'submit-prompt' && action.text) {
       if (isNarrowViewport()) setMobileView('dialogue');
       void dialogue?.submitText?.(action.text);
@@ -1632,6 +1637,7 @@ window.addEventListener('pagehide', () => {
   brainHub?.destroy?.();
   badgeModal?.destroy?.();
   modals?.destroy?.();
+  we2Motion?.destroy?.();
   destroyDesktopBridge();
 });
 
@@ -1641,6 +1647,7 @@ window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
 window.addEventListener('keydown', unlockAudioOnce, { passive: true });
 
 // 18. Start Live / Simulated Feed (GEO weather triggers once onLink enters live/simulated)
+we2Motion = createWe2Motion();
 syncVoiceControlPills();
 syncVisualFreeze();
 api.start();

@@ -227,9 +227,12 @@ export function createRadialSectorMatrix(canvas, { onSelect, onFocusChange, init
     const cx = width / 2;
     const cy = height / 2;
     const compact = width < 380;
-    const radius = compact
-      ? Math.min(height * 0.37, width * 0.25)
-      : Math.min(height * 0.385, width * 0.195);
+    const radius = Math.max(
+      20,
+      compact
+        ? Math.min(height * 0.37, width * 0.25)
+        : Math.min(height * 0.385, width * 0.195),
+    );
     const bankHeight = Math.min(height * 0.78, 132);
     const bayWidth = Math.max(0, cx - radius * 1.36 - 12);
     return {
@@ -306,11 +309,11 @@ export function createRadialSectorMatrix(canvas, { onSelect, onFocusChange, init
     arcRing(ctx, radius * 0.943, left, right, rgba(color, stopped ? 0.94 : 0.56), stopped ? 2 : 1);
   }
 
-  function renderStaticPlate(frame, dpr) {
+  function renderStaticPlate(frame, scaleX, scaleY) {
     const { width, height, cx, cy, radius, bayWidth, bankHeight, top } = frame;
     plate.width = canvas.width;
     plate.height = canvas.height;
-    pCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    pCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
     pCtx.clearRect(0, 0, width, height);
 
     pCtx.fillStyle = rgba(palette.void, 1);
@@ -421,11 +424,14 @@ export function createRadialSectorMatrix(canvas, { onSelect, onFocusChange, init
   function drawFrame() {
     if (destroyed) return;
     const rect = canvas.getBoundingClientRect();
-    const width = Math.max(220, Math.round(rect.width || 460));
-    const height = Math.max(132, Math.round(rect.height || 168));
+    if (rect.width < 4 || rect.height < 4) return;
+    const width = rect.width;
+    const height = rect.height;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const pw = Math.round(width * dpr);
-    const ph = Math.round(height * dpr);
+    const pw = Math.max(2, Math.round(width * dpr));
+    const ph = Math.max(2, Math.round(height * dpr));
+    const scaleX = pw / width;
+    const scaleY = ph / height;
     if (canvas.width !== pw || canvas.height !== ph) {
       canvas.width = pw;
       canvas.height = ph;
@@ -433,18 +439,18 @@ export function createRadialSectorMatrix(canvas, { onSelect, onFocusChange, init
 
     const frame = computeFrame(width, height);
     cachedFrame = frame;
-    const sceneKey = `${document.documentElement?.dataset?.scene || '550w'}:${pw}x${ph}:${sectors.map((s) => `${s.state}:${s.load}`).join(',')}`;
+    const sceneKey = `${document.documentElement?.dataset?.scene || '550w'}:${pw}x${ph}:${Math.round(width * 10)}x${Math.round(height * 10)}:${sectors.map((s) => `${s.state}:${s.load}`).join(',')}`;
     if (sceneKey !== cacheKey) {
       cacheKey = sceneKey;
       palette = readRgbPalette(canvas);
       numberFamily = getComputedStyle(canvas).getPropertyValue('--we2-font-num').trim() || '"DINish", monospace';
-      renderStaticPlate(frame, dpr);
+      renderStaticPlate(frame, scaleX, scaleY);
     }
 
     output.setTransform(1, 0, 0, 1, 0, 0);
     output.clearRect(0, 0, pw, ph);
     output.drawImage(plate, 0, 0);
-    output.setTransform(dpr, 0, 0, dpr, 0, 0);
+    output.setTransform(scaleX, 0, 0, scaleY, 0, 0);
 
     const { cx, cy, radius, bayWidth, rowHeight } = frame;
     const focusState = resolveFocusState();
@@ -694,6 +700,14 @@ export function createRadialSectorMatrix(canvas, { onSelect, onFocusChange, init
     else if (!frozen) startLoop();
   };
   const onScene = () => { cacheKey = ''; drawFrame(); };
+  let resizeObserver = null;
+  if (typeof ResizeObserver === 'function') {
+    resizeObserver = new ResizeObserver(() => {
+      cacheKey = '';
+      drawFrame();
+    });
+    resizeObserver.observe(canvas);
+  }
   document.documentElement.addEventListener('we2:freeze', onFreeze);
   window.addEventListener('we2:scene-change', onScene);
   startLoop();
@@ -738,6 +752,8 @@ export function createRadialSectorMatrix(canvas, { onSelect, onFocusChange, init
     destroy() {
       destroyed = true;
       if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      resizeObserver?.disconnect();
+      resizeObserver = null;
       canvas.removeEventListener('pointermove', onMove);
       canvas.removeEventListener('pointerleave', onLeave);
       canvas.removeEventListener('click', onClick);

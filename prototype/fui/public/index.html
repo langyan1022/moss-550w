@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/styles/console-settings-controls.css">
   <link rel="stylesheet" href="/styles/console-neural.css">
   <link rel="stylesheet" href="/styles/console-emotion-think.css">
+  <link rel="stylesheet" href="/styles/console-motion.css">
 </head>
 <body class="fui">
   <!-- Preserved 550W Opening Animation Splash -->
@@ -1715,6 +1716,18 @@
               </select>
             </label>
             <p class="moss-card__meta" id="set-stage-reveal-hint" data-i18n="set.stage_reveal_hint">启用三维机身时，切换样式后关闭设置即可重播。</p>
+            <div class="moss-field">
+              <span class="fui-label" id="set-motion-label" data-i18n="set.ui_motion">界面卡片入场动效</span>
+              <div class="moss-row moss-row--tight">
+                <div class="moss-seg-group moss-seg-group--3" id="set-motion-group" role="radiogroup" aria-labelledby="set-motion-label">
+                  <button class="moss-seg-btn" type="button" role="radio" data-ui-motion-pick="full" aria-checked="true" data-i18n="set.ui_motion_full">全开</button>
+                  <button class="moss-seg-btn" type="button" role="radio" data-ui-motion-pick="minimal" aria-checked="false" data-i18n="set.ui_motion_minimal">精简</button>
+                  <button class="moss-seg-btn" type="button" role="radio" data-ui-motion-pick="off" aria-checked="false" data-i18n="set.ui_motion_off">关闭</button>
+                </div>
+                <button class="fui-btn" id="set-motion-replay" type="button" data-i18n="set.ui_motion_test">预览动效</button>
+              </div>
+              <p class="moss-card__meta" data-i18n="set.ui_motion_hint">弹窗数码方块解包、面板四角准星扫绘、总线通电错峰与字符解码。</p>
+            </div>
             <label class="moss-check"><input id="set-gesture" type="checkbox"><span data-i18n="set.gesture_cam">开启手势切换机位（本机摄像头）</span></label>
             <output id="set-gesture-status" class="moss-card__meta" role="status" data-i18n="gesture.idle">开启后用本机摄像头识别手势。</output>
             <p class="moss-card__meta" data-i18n="gesture.legend">☝下机位 · ✌上机位 · 🤟滑轨 · 🖐姿态 · 🤏缩放 · ✊复位 (Alt+G)</p>

@@ -5960,6 +5960,7 @@ html[data-frozen="true"] .we2-float-card__scan {
   display: block;
   width: 100%;
   height: 152px;
+  flex-shrink: 0;
 }
 
 .we2-radial-foot {
