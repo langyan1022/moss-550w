@@ -239,6 +239,7 @@ export function createOpsRail(rootEl, {
 
   rootEl.innerHTML = `
     <div class="we2-ops">
+      <div class="we2-ops__resizer" data-ops-resizer role="separator" aria-orientation="vertical" aria-label="侧向拖拽调整右侧面板宽度（双击复位默认宽度）" title="向左拖拽拉宽 · 双击复位默认宽度"></div>
       <div class="we2-ops__tabs" role="tablist" aria-label="运维与光学检视页签">
         <button type="button" class="we2-ops__tab" role="tab" data-ops-tab="ops" aria-selected="true"><span class="we2-ops__tab-code">OPS</span><span class="we2-ops__tab-zh" data-i18n="rail.ops">核心</span></button>
         <button type="button" class="we2-ops__tab we2-ops__tab--bay" role="tab" data-ops-tab="bay" aria-selected="false" title="独立北弧光学检视舱：媒体 · 影像 · 图文 · 3D 线框">

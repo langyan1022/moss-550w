@@ -13,18 +13,78 @@
  */
 import { createModelContourPositions } from './stage-reveal-lines.js';
 import { createLensPulse } from './stage-reveal-pulse.js';
-import { createAssemblyPowerUp } from './stage-reveal-assembly.js';
 
-const HOLD_MS = 480;
+const HOLD_MS = 650;
 const SWEEP_MS = 2300;
 const ASSEMBLY_MS = 2800;
 const MAX_FRAME_MS = 120;
-const FOLLOWUP_FRAME_MS = 47;
-const MAX_FOLLOWUP_PAINT_MS = 30;
+const FOLLOWUP_FRAME_MS = 33;
+const MAX_FOLLOWUP_PAINT_MS = 180;
 const LINE_BUDGET = 26000;
 const OPTICS_GROUPS = new Set(['front-outer-ring', 'front-inner-ring', 'fixed-optical-center']);
 const DEFAULT_WIRE_COLOR = 0x7bc9e8;
 const VALID_MODES = new Set(['solid', 'wire', 'pulse', 'assembly']);
+const ASSEMBLY_STEPS = [
+  { id: 'mount', end: 0.22, color: 0x90ebff },
+  { id: 'arm', end: 0.48, color: 0x55baff },
+  { id: 'body', end: 0.78, color: 0x9ceaff },
+  { id: 'optic', end: 0.98, color: 0xff784e },
+];
+
+function createZeroCompileAssembly(drawables, wires) {
+  const groups = ASSEMBLY_STEPS.map((step, index) => {
+    const wire = wires.get(step.id);
+    const objects = drawables.filter((entry) => entry.surface === step.id);
+    if (!wire || !objects.length) return null;
+    return {
+      ...step,
+      start: ASSEMBLY_STEPS[index - 1]?.end ?? 0,
+      wire,
+      baseColor: wire.color.clone(),
+      glow: wire.color.clone().setHex(step.color),
+      baseOpacity: wire.opacity,
+      objects,
+    };
+  }).filter(Boolean);
+
+  function setBaseColor(hex) {
+    if (!Number.isFinite(hex)) return;
+    for (const group of groups) group.baseColor.setHex(hex);
+  }
+
+  function draw(renderFn, progress) {
+    const step = groups.find((group) => progress < group.end) ?? groups.at(-1);
+    let partProgress = 0;
+    try {
+      for (const group of groups) {
+        const local = Math.min(1, Math.max(0, (progress - group.start) / Math.max(0.001, group.end - group.start)));
+        if (group === step) partProgress = local;
+        if (local <= 0) {
+          group.wire.opacity = group.baseOpacity * 0.72;
+          group.wire.color.copy(group.baseColor);
+          for (const { mesh } of group.objects) mesh.layers.mask = 0;
+        } else if (local < 0.52) {
+          const charge = local / 0.52;
+          group.wire.opacity = Math.min(0.96, group.baseOpacity + 0.55 * charge);
+          group.wire.color.copy(group.baseColor).lerp(group.glow, 0.35 + 0.65 * charge);
+          for (const { mesh } of group.objects) mesh.layers.mask = 0;
+        } else if (local < 1) {
+          const dissolve = (local - 0.52) / 0.48;
+          group.wire.opacity = 0.94 * (1 - dissolve * dissolve);
+          group.wire.color.copy(group.glow);
+        } else {
+          group.wire.opacity = 0;
+        }
+      }
+      renderFn();
+    } finally {
+      for (const { mesh, layers } of drawables) mesh.layers.mask = layers;
+    }
+    return { part: step?.id || 'optic', partProgress };
+  }
+
+  return { draw, setBaseColor, dispose() {} };
+}
 
 function contourSurface(mesh, rail) {
   for (let node = mesh; node && node !== rail; node = node.parent) {
@@ -119,29 +179,37 @@ function buildContourCache(model, wireColor) {
   if (!(span.x > 0 && span.y > 0 && totalWeight > 0)) return null;
 
   const wires = new Map();
+  const assemblyWires = new Map();
   const lines = [];
+  let wireSetMode = 'pulse';
+
+  function makeWireMaterial(surface) {
+    const opacity = surface === 'optic' ? 0.62 : 0.32;
+    return new Material({
+      color: wireColor,
+      fog: false,
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+      opacity,
+    });
+  }
 
   function wireFor(surface) {
     if (!wires.has(surface)) {
-      const opacity = surface === 'optic' ? 0.62 : 0.32;
-      const wire = new Material({
-        color: wireColor,
-        fog: false,
-        toneMapped: false,
-        transparent: true,
-        depthWrite: false,
-        opacity,
-      });
-      wires.set(surface, wire);
+      wires.set(surface, makeWireMaterial(surface));
+    }
+    if (!assemblyWires.has(surface)) {
+      assemblyWires.set(surface, makeWireMaterial(surface));
     }
     return wires.get(surface);
   }
 
-  function makeLineSegments(positions, mat) {
+  function makeLineSegments(positions, mat, surface) {
     const geometry = new Geometry().setAttribute('position', new Attribute(positions, 3));
     const segs = new Object3D();
     Object.assign(segs, { isLine: true, isLineSegments: true, geometry, material: mat });
-    lines.push(segs);
+    lines.push({ seg: segs, surface });
     return segs;
   }
 
@@ -151,13 +219,15 @@ function buildContourCache(model, wireColor) {
   function dispose() {
     pulse?.dispose();
     assembly?.dispose();
-    for (const seg of lines) {
+    for (const { seg } of lines) {
       seg.removeFromParent();
       seg.geometry.dispose();
     }
     lines.length = 0;
     for (const mat of wires.values()) mat.dispose();
     wires.clear();
+    for (const mat of assemblyWires.values()) mat.dispose();
+    assemblyWires.clear();
   }
 
   try {
@@ -174,7 +244,7 @@ function buildContourCache(model, wireColor) {
       const depth = { axis: 2, start: part.depthFrom + part.depthSpan / 6, step: part.depthSpan / 3, count: 3 };
       const outline = createModelContourPositions(part.mesh.geometry, part.matrix, optic ? [depth, ...grids] : grids, limit);
       if (!outline.length) continue;
-      const segs = makeLineSegments(outline, wireFor(part.surface));
+      const segs = makeLineSegments(outline, wireFor(part.surface), part.surface);
       segs.layers.mask = part.mesh.layers.mask;
       segs.renderOrder = 10;
       segs.visible = false;
@@ -187,20 +257,33 @@ function buildContourCache(model, wireColor) {
     }
 
     pulse = createLensPulse(lens, lensCenter, low, high, wireColor);
-    assembly = createAssemblyPowerUp(drawables, wires);
+    assembly = createZeroCompileAssembly(drawables, assemblyWires);
 
     function setLinesVisible(visible) {
-      for (const seg of lines) seg.visible = visible;
+      for (const { seg } of lines) seg.visible = visible;
+    }
+
+    function setWireMaterialSet(setMode) {
+      const nextSet = setMode === 'assembly' ? 'assembly' : 'pulse';
+      if (wireSetMode === nextSet) return;
+      wireSetMode = nextSet;
+      const map = nextSet === 'assembly' ? assemblyWires : wires;
+      for (const { seg, surface } of lines) {
+        const mat = map.get(surface);
+        if (mat) seg.material = mat;
+      }
     }
 
     function setWireStyle(colorHex, mode) {
       const hex = Number.isFinite(colorHex) ? (colorHex >>> 0) : DEFAULT_WIRE_COLOR;
-      for (const [surface, mat] of wires.entries()) {
-        mat.color.setHex(hex);
-        if (mode === 'wire') {
-          mat.opacity = surface === 'optic' ? 0.86 : 0.48;
-        } else {
-          mat.opacity = surface === 'optic' ? 0.62 : 0.32;
+      for (const map of [wires, assemblyWires]) {
+        for (const [surface, mat] of map.entries()) {
+          mat.color.setHex(hex);
+          if (mode === 'wire') {
+            mat.opacity = surface === 'optic' ? 0.88 : 0.50;
+          } else {
+            mat.opacity = surface === 'optic' ? 0.80 : 0.44;
+          }
         }
       }
       pulse.setTintColor(hex);
@@ -213,6 +296,13 @@ function buildContourCache(model, wireColor) {
       for (const solidMat of materials) pulse.apply(solidMat, false);
     }
 
+    function setSolidPassthrough(camera) {
+      // Keep pulse shaders attached so SOLID/WIRE/PULSE/ASSEM switch in 0ms without D3D11 recompilation stalls.
+      if (pulse.isAttached && camera) {
+        pulse.update(camera, 5, 0);
+      }
+    }
+
     function detachPulse() {
       if (!pulse.isAttached) return;
       pulse.detach();
@@ -222,12 +312,15 @@ function buildContourCache(model, wireColor) {
       lineCount,
       drawables,
       wires,
+      assemblyWires,
       lines,
       pulse,
       assembly,
       setLinesVisible,
+      setWireMaterialSet,
       setWireStyle,
       attachPulse,
+      setSolidPassthrough,
       detachPulse,
       dispose,
     };
@@ -286,8 +379,8 @@ export function createWe2StageReveal({
   let lastScene = null;
   let lastCamera = null;
 
-  // While waiting for seamless boot handoff, keep running even while <main data-opening> holds startupSweep!
-  const canPlay = () => !paused && status?.visible !== false && (!status?.opening || seamlessBootPulse);
+  // When holdUntilHandoff is false, <main data-opening> only holds moss-view.js startupSweep while our reveal plays.
+  const canPlay = () => !paused && status?.visible !== false && !awaitingHandoff;
 
   function cancelFollowup() {
     if (followup !== undefined) {
@@ -358,7 +451,7 @@ export function createWe2StageReveal({
     seamlessBootPulse = false;
     lastFrame = undefined;
     if (cache) {
-      cache.detachPulse();
+      cache.setSolidPassthrough(lastCamera);
       cache.setLinesVisible(false);
     }
     emitState('solid', 1, reason ? { reason } : {}, true);
@@ -366,11 +459,19 @@ export function createWe2StageReveal({
 
   function triggerImmediateRepaint() {
     if (paused || !lastNext || !lastRenderer || !lastScene || !lastCamera) return;
-    try {
-      if (lastRenderer.getContext?.()?.isContextLost?.()) return;
-      render(lastNext, lastRenderer, lastScene, lastCamera, false);
-    } catch {
-      // Next native frame will recover.
+    const paint = () => {
+      if (paused || !lastNext || !lastRenderer || !lastScene || !lastCamera) return;
+      try {
+        if (lastRenderer.getContext?.()?.isContextLost?.()) return;
+        render(lastNext, lastRenderer, lastScene, lastCamera, false);
+      } catch {
+        // Next native frame will recover.
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(paint);
+    } else {
+      paint();
     }
   }
 
@@ -395,17 +496,19 @@ export function createWe2StageReveal({
 
     if (activeMode === 'solid') {
       if (cache) {
-        cache.detachPulse();
+        cache.setSolidPassthrough(lastCamera);
         cache.setLinesVisible(false);
       }
       emitState('solid', 1, { reason: 'user' }, true);
     } else if (cache) {
       cache.setWireStyle(wireColor, activeMode);
-      if (activeMode === 'pulse') {
+      cache.attachPulse();
+      if (activeMode === 'pulse' || activeMode === 'wire') {
+        cache.setWireMaterialSet('pulse');
         cache.setLinesVisible(true);
-        cache.attachPulse();
       } else {
-        cache.detachPulse();
+        cache.setSolidPassthrough(lastCamera);
+        cache.setWireMaterialSet('assembly');
         cache.setLinesVisible(true);
       }
       emitState('wireframe', 0, {}, true);
@@ -464,6 +567,10 @@ export function createWe2StageReveal({
   }
 
   function render(next, renderer, scene, camera, nativeFrame = true) {
+    // Pass through auxiliary scenes (e.g. H50 OLED texture / PMREM) untouched
+    if (!scene?.getObjectByName?.('550W translation axis')) {
+      return next(scene, camera);
+    }
     lastNext = next;
     lastRenderer = renderer;
     lastScene = scene;
@@ -482,7 +589,7 @@ export function createWe2StageReveal({
 
     if (activeMode === 'solid') {
       if (cache) {
-        cache.detachPulse();
+        cache.setSolidPassthrough(camera);
         cache.setLinesVisible(false);
       }
       applyRailVisibility(1);
@@ -499,17 +606,14 @@ export function createWe2StageReveal({
       }
 
       if (activeMode === 'wire') {
-        res.detachPulse();
+        res.attachPulse();
+        res.setWireMaterialSet('pulse');
         res.setWireStyle(wireColor, 'wire');
         res.setLinesVisible(true);
+        res.pulse.update(camera, 0, 0);
         applyRailVisibility(0);
-        try {
-          for (const entry of res.drawables) entry.mesh.layers.mask = 0;
-          next(scene, camera);
-        } finally {
-          for (const entry of res.drawables) entry.mesh.layers.mask = entry.layers;
-        }
-        emitState('wireframe', 0, {}, lastPhase !== 'wireframe');
+        next(scene, camera);
+        if (lastPhase !== 'wireframe') emitState('wireframe', 0, {}, true);
         return;
       }
 
@@ -537,12 +641,15 @@ export function createWe2StageReveal({
         let sample = {};
         const charge = awaitingHandoff ? 0.38 : (elapsed / HOLD_MS);
         if (activeMode === 'pulse') {
-          res.setWireStyle(wireColor, 'pulse');
           res.attachPulse();
+          res.setWireMaterialSet('pulse');
+          res.setWireStyle(wireColor, 'pulse');
           sample = { pulse: res.pulse.update(camera, progress, charge) };
           next(scene, camera);
         } else {
-          res.detachPulse();
+          res.attachPulse();
+          res.setSolidPassthrough(camera);
+          res.setWireMaterialSet('assembly');
           res.setWireStyle(wireColor, 'assembly');
           sample = { assembly: res.assembly.draw(() => next(scene, camera), progress) };
         }
@@ -550,7 +657,7 @@ export function createWe2StageReveal({
         lastFrame = (!awaitingHandoff && playing) ? (lastFrame === undefined ? paintedAt : now) : undefined;
         emitState(progress > 0 ? 'sweep' : 'wireframe', progress, sample);
         const cost = paintedAt - now;
-        if (!awaitingHandoff && nativeFrame && playing && !firstVoice && cost < MAX_FOLLOWUP_PAINT_MS) {
+        if (!awaitingHandoff && playing && !firstVoice && cost < MAX_FOLLOWUP_PAINT_MS) {
           followup = setTimeout(() => {
             if (paused || awaitingHandoff || activeMode === 'solid' || activeMode === 'wire' || firstVoice || !canPlay()) return;
             if (renderer.getContext?.()?.isContextLost?.()) {
@@ -564,6 +671,8 @@ export function createWe2StageReveal({
       }
 
       enterSolid('completed');
+      res.setSolidPassthrough(camera);
+      res.setLinesVisible(false);
       applyRailVisibility(1);
       return next(scene, camera);
     } catch (error) {

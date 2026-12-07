@@ -127,7 +127,7 @@ try {
     onState,
     initialMode: 'pulse',
     initialRailHidden: false,
-    holdUntilHandoff: true,
+    holdUntilHandoff: false,
   });
 
   if (typeof CustomEvent !== 'function') {

@@ -19,7 +19,6 @@
 import { digits } from '../vendor/we2/we2.js';
 import { Wire } from '../vendor/we2/we2-wire.js';
 import { catalogue, models } from '../vendor/we2/we2-wire-models.js';
-import { createBootHologramWire } from './boot-hologram-wire.js';
 import {
   createInfinityCameraState,
   disposeGpuRenderer,
@@ -518,6 +517,7 @@ function injectStageStyles(doc) {
     }
     .we2-stage-canvas {
       position: absolute; inset: 0; display: block; width: 100%; height: 100%;
+      z-index: 2;
       --we2-ink: var(--we2-ueg);
       --we2-wire-accent: var(--we2-ueg);
       opacity: 1;
@@ -527,21 +527,6 @@ function injectStageStyles(doc) {
       opacity: 0;
       pointer-events: none;
     }
-    .we2-stage-boot-wire {
-      position: absolute; inset: 0; display: block; width: 100%; height: 100%;
-      --we2-ink: var(--we2-ink);
-      --we2-wire-accent: var(--we2-ueg);
-      --we2-wire-section: var(--we2-ueg);
-      opacity: 1;
-      transition: opacity 280ms var(--we2-ease);
-      z-index: 2;
-      pointer-events: none;
-    }
-    .we2-stage-boot-wire[data-fade-out="true"] {
-      opacity: 0;
-      pointer-events: none;
-    }
-    .we2-stage-boot-wire[hidden] { display: none; }
     .we2-stage-ruler-top {
       position: absolute; top: 0; left: 16px; right: 16px; height: 8px;
       pointer-events: none; z-index: 3; opacity: 0.48;
@@ -557,6 +542,7 @@ function injectStageStyles(doc) {
     .we2-stage-neural-canvas:active { cursor: grabbing; }
     .we2-stage-wire-hud {
       position: absolute; top: var(--we2-s2); left: var(--we2-s3); right: var(--we2-s3);
+      z-index: 5;
       display: flex; align-items: center; justify-content: space-between; gap: var(--we2-s2);
       pointer-events: none; min-width: 0;
       font-family: var(--we2-font-code); font-size: 10px; color: var(--we2-dim);
@@ -580,6 +566,7 @@ function injectStageStyles(doc) {
     .we2-stage-emo-chip[hidden] { display: none; }
     .we2-stage-entity-load {
       position: absolute; left: var(--we2-s3); bottom: var(--we2-s2); right: var(--we2-s3);
+      z-index: 6;
       display: flex; align-items: center; gap: var(--we2-s2);
       padding: 4px 8px; border: 1px solid var(--we2-line-2); background: var(--we2-base);
       font-family: var(--we2-font-code); font-size: var(--we2-t-micro); color: var(--we2-dim);
@@ -598,6 +585,7 @@ function injectStageStyles(doc) {
     }
     .we2-stage-entity-layer .camera-overlay {
       position: absolute; left: var(--we2-s3); bottom: var(--we2-s2);
+      z-index: 5;
       display: inline-flex; align-items: center; gap: 6px;
       padding: 2px 6px; border: 1px solid var(--we2-signal); background: var(--we2-void);
       font-family: var(--we2-font-code); font-size: 10px; color: var(--we2-signal);
@@ -610,6 +598,7 @@ function injectStageStyles(doc) {
     .we2-stage-entity-layer .camera-overlay .check-indicator { color: var(--we2-signal); }
     .we2-stage-gesture-hud {
       position: absolute; right: var(--we2-s2); bottom: var(--we2-s2);
+      z-index: 7;
       width: 144px; border: 1px solid var(--we2-line-3); background: var(--we2-base);
       display: flex; flex-direction: column;
     }
@@ -906,7 +895,6 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
   let lastOptics = { yaw: 0, pitch: 0, x: 0.445, y: 0.497, grip: null };
   let neuralPrewarmCancel = null;
   let openingLockOwned = false;
-  let seamlessWaveInFlight = false;
 
   function setOpeningStartupLock(locked) {
     const mainEl = entityCanvas?.closest?.('main') || doc.querySelector('main');
@@ -920,10 +908,8 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     }
   }
 
-  // Progressive real-GLB looping CAD boot wireframe (224KB exact silhouette -> 1:1 in-place handoff)
-  let bootWireViewer = null;
-  let bootWireFadeTimer = 0;
-  let bootHandoffCompleted = false;
+  // Direct real-GLB 26K contour wireframe reveal (zero fake JSON draft overlay)
+  let openingUnlockTimer = 0;
   let opticalRaf = 0;
   let opticalPointer = { active: false, nx: 0, ny: 0 };
   let opticalGaze = { x: 0, y: 0, tx: 0, ty: 0, nextShift: 0 };
@@ -1073,14 +1059,13 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
         <span>EL <b data-gimbal-el>+0°</b></span>
         <span data-gimbal-cam>MAIN</span>
       </div>
-      <canvas class="we2-stage-canvas" data-entity-canvas data-boot-hidden="true" aria-label="550W WebGL 实机三维视景"></canvas>
-      <canvas class="we2-stage-boot-wire" data-boot-wire-canvas aria-label="550W 全息线框渐进构建预览"></canvas>
+      <canvas class="we2-stage-canvas" data-entity-canvas aria-label="550W WebGL 实机三维视景"></canvas>
       <div class="we2-stage-wire-hud">
         <span class="we2-stage-hud-left">
-          <span data-entity-badge>550W · HOLOGRAM</span>
+          <span data-entity-badge>550W · WIRE 26K</span>
           <span class="we2-stage-emo-chip" data-stage-emotion hidden></span>
         </span>
-        <span data-entity-pose>线框构建中 · 后台装载 550W 实体…</span>
+        <span data-entity-pose>正在载入 550W 三维精密线框…</span>
       </div>
       <div class="camera-overlay" aria-hidden="true" hidden>
         <span class="check-indicator" hidden>机构自检</span>
@@ -1170,7 +1155,6 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
   const stageTagEl = topbar.querySelector('[data-stage-tag]');
   const modeBtns = [...topbar.querySelectorAll('[data-stage-mode]')];
   let entityCanvas = entityLayer.querySelector('[data-entity-canvas]');
-  const bootWireCanvas = entityLayer.querySelector('[data-boot-wire-canvas]');
   const entityBadgeEl = entityLayer.querySelector('[data-entity-badge]');
   const emotionChipEl = entityLayer.querySelector('[data-stage-emotion]');
   const entityPoseEl = entityLayer.querySelector('[data-entity-pose]');
@@ -1258,13 +1242,12 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
       hidden: effectiveRailHiddenForCamera(activeCamera),
       explicit: userExplicitRail,
     });
-    const shouldHold = Boolean(bootWireViewer && !bootHandoffCompleted);
     postWorkerCommand({
       type: 'we2-reveal',
       mode: activeRevealMode,
       color: activeWireColor,
       forceSoftware: false,
-      hold: shouldHold,
+      hold: false,
     });
     postWorkerCommand({
       type: 'we2-pause',
@@ -1284,21 +1267,8 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
         if (typeof data.railHidden === 'boolean' && userExplicitRail) {
           railHidden = data.railHidden;
         }
-        // Drive 1:1 synchronized radial cutout on bootWireViewer during seamless boot shockwave!
-        if (seamlessWaveInFlight && bootWireViewer) {
-          const prog = activeRevealPhase === 'solid' ? 1 : Number(data.progress || 0);
-          bootWireViewer.setRevealCutout(prog, { x: lastOptics.x, y: lastOptics.y });
-          if (activeRevealPhase === 'solid' || prog >= 0.995) {
-            seamlessWaveInFlight = false;
-            if (bootWireCanvas) bootWireCanvas.dataset.fadeOut = 'true';
-            if (bootWireFadeTimer) clearTimeout(bootWireFadeTimer);
-            bootWireFadeTimer = setTimeout(() => {
-              bootWireFadeTimer = 0;
-              stopBootWirePreview();
-              setOpeningStartupLock(false); // Wake 550W solid entity with its living self-check head turn!
-            }, 260);
-          }
-        } else if (activeRevealPhase === 'solid' && openingLockOwned) {
+        if (activeRevealPhase === 'solid' && openingLockOwned) {
+          clearOpeningUnlockTimer();
           setOpeningStartupLock(false);
         }
         syncRevealButtonsUI();
@@ -1363,102 +1333,24 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     }
   }
 
-  function stopBootWirePreview() {
-    if (bootWireFadeTimer) {
-      clearTimeout(bootWireFadeTimer);
-      bootWireFadeTimer = 0;
-    }
-    if (bootWireViewer) {
-      try { bootWireViewer.destroy(); } catch { /* ignore */ }
-      bootWireViewer = null;
-    }
-    if (bootWireCanvas) {
-      bootWireCanvas.hidden = true;
-      bootWireCanvas.dataset.fadeOut = 'false';
+  function clearOpeningUnlockTimer() {
+    if (openingUnlockTimer) {
+      clearTimeout(openingUnlockTimer);
+      openingUnlockTimer = 0;
     }
   }
 
-  function startBootWirePreview() {
-    stopBootWirePreview();
-    bootHandoffCompleted = false;
-    if (!bootWireCanvas || destroyed) return;
-    bootWireCanvas.hidden = false;
-    bootWireCanvas.dataset.fadeOut = 'false';
-    if (entityCanvas) entityCanvas.dataset.bootHidden = 'true';
-    try {
-      bootWireViewer = createBootHologramWire(bootWireCanvas, {
-        frozen: isFrozen,
-        reduced: reducedQuery.matches,
-      });
-      if (entityBadgeEl) entityBadgeEl.textContent = '550W · HOLO DRAFT';
-      if (entityPoseEl) entityPoseEl.textContent = 'CAD 线框 · 后台装载 550W';
-    } catch {
-      stopBootWirePreview();
-      if (entityCanvas) entityCanvas.dataset.bootHidden = 'false';
-    }
-  }
-
-  function performBootHandoff() {
-    if (destroyed || bootHandoffCompleted) return;
-    bootHandoffCompleted = true;
-    const useSeamlessWave = Boolean(bootWireViewer && bootRevealMode === 'pulse' && !reducedQuery.matches && !isFrozen);
-    if (entityCanvas) entityCanvas.dataset.bootHidden = 'false';
-
-    if (useSeamlessWave) {
-      // Keep pixel-aligned CAD wireframe ON TOP while worker solid expands inside the exact same radial shockwave!
-      seamlessWaveInFlight = true;
-      bootWireViewer.setRevealCutout(0, { x: lastOptics.x, y: lastOptics.y });
-      postWorkerCommand({
-        type: 'we2-boot-handoff',
-        mode: 'pulse',
-        color: activeWireColor,
-        forceSoftware: false,
-        seamlessBoot: true,
-      });
-      // Safety fallback in case software renderer jumps directly to solid
-      if (bootWireFadeTimer) clearTimeout(bootWireFadeTimer);
-      bootWireFadeTimer = setTimeout(() => {
-        if (!seamlessWaveInFlight) return;
-        seamlessWaveInFlight = false;
-        if (bootWireCanvas) bootWireCanvas.dataset.fadeOut = 'true';
-        setTimeout(() => {
-          stopBootWirePreview();
-          setOpeningStartupLock(false);
-        }, 280);
-      }, 3600);
-      return;
-    }
-
-    if (bootWireCanvas && !bootWireCanvas.hidden) {
-      bootWireCanvas.dataset.fadeOut = 'true';
-    }
-    postWorkerCommand({
-      type: 'we2-boot-handoff',
-      mode: bootRevealMode,
-      color: activeWireColor,
-      forceSoftware: false,
-      seamlessBoot: false,
-    });
-    if (bootWireFadeTimer) clearTimeout(bootWireFadeTimer);
-    bootWireFadeTimer = setTimeout(() => {
-      bootWireFadeTimer = 0;
-      stopBootWirePreview();
-      setOpeningStartupLock(false);
-    }, 420);
-  }
-
-  function scheduleBootHandoffWhenReady() {
-    if (destroyed || bootHandoffCompleted) return;
-    if (!bootWireViewer || reducedQuery.matches || isFrozen) {
-      performBootHandoff();
-      return;
-    }
-    bootWireViewer.requestHandoff(() => performBootHandoff());
+  function scheduleOpeningUnlockSafety() {
+    clearOpeningUnlockTimer();
+    openingUnlockTimer = setTimeout(() => {
+      openingUnlockTimer = 0;
+      if (openingLockOwned) setOpeningStartupLock(false);
+    }, 5200);
   }
 
   function showEntityFallback(reasonText) {
-    stopBootWirePreview();
-    if (entityCanvas) entityCanvas.dataset.bootHidden = 'false';
+    clearOpeningUnlockTimer();
+    setOpeningStartupLock(false);
     if (entityLoadEl) entityLoadEl.hidden = true;
     if (entityFallbackMsgEl) entityFallbackMsgEl.textContent = reasonText;
     if (entityFallbackEl) entityFallbackEl.hidden = false;
@@ -1582,8 +1474,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     resetEntityCanvasIfTransferred();
 
     if (entityLoadEl) entityLoadEl.hidden = false;
-    setOpeningStartupLock(true); // Hold 550W dead-still at AZ 0° EL 0° until wireframe->solid completes!
-    startBootWirePreview();
+    setOpeningStartupLock(true); // Hold 550W dead-still at AZ 0° EL 0° until real 26K contour wireframe->solid completes!
     pendingCamera = activeCamera === 'interview' ? null : activeCamera;
 
     const applyPendingCamera = () => {
@@ -1611,7 +1502,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
         applyPendingCamera();
         dispatchEntitySignal(currentPhase);
         syncWorkerInitialConfig();
-        scheduleBootHandoffWhenReady();
+        scheduleOpeningUnlockSafety();
         if (currentLiveOps?.hardware_frame) digitalTwin.update(currentLiveOps.hardware_frame);
         scheduleNeuralPrewarm();
         logStage('550W 3D entity ready (zero-reload cached)', 'ok');
@@ -2537,11 +2428,6 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
       writeStorage(REVEAL_STORAGE_KEY, normalized);
     }
     if (mode !== 'entity') setMode('entity');
-    if (!bootHandoffCompleted && entityCanvas?.dataset?.ready === 'true') {
-      bootHandoffCompleted = true;
-      stopBootWirePreview();
-      entityCanvas.dataset.bootHidden = 'false';
-    }
     syncRevealButtonsUI();
     postWorkerCommand({
       type: 'we2-reveal',
@@ -2550,6 +2436,10 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
       forceSoftware: Boolean(forceSoftware),
       hold: false,
     });
+    if (entityCanvas?.dataset?.ready === 'true') {
+      // Nudge moss-render.js native composer loop so WIRE/SOLID/PULSE/ASSEM presents on the very next frame
+      entityCanvas.dispatchEvent(new CustomEvent('moss-palm-drag', { detail: { dx: 0.001, dy: 0 } }));
+    }
     logStage(`550W reveal mode → ${normalized.toUpperCase()}`, 'info');
   }
 
@@ -2608,9 +2498,6 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     shell.dataset.frozen = isFrozen ? 'true' : 'false';
     digitalTwin.setFrozen(isFrozen);
     postWorkerCommand({ type: 'we2-pause', paused: mode !== 'entity' || isFrozen });
-    if (bootWireViewer) {
-      bootWireViewer.setFrozen(isFrozen);
-    }
     if (mode === 'optical' && !opticalCadActive && opticalEyeSvg) {
       if (isFrozen) stopOpticalLoop();
       else if (!opticalRaf) {
@@ -2638,9 +2525,6 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     activeSceneId = key;
     activeWireColor = SCENE_WIRE_HEX[key] || SCENE_WIRE_HEX['550w'];
     postWorkerCommand({ type: 'we2-wire-color', color: activeWireColor });
-    if (bootWireViewer) {
-      requestAnimationFrame(() => bootWireViewer?.refreshColors?.());
-    }
     if (wireViewer) {
       requestAnimationFrame(() => {
         if (!wireViewer) return;
@@ -2710,9 +2594,9 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     }
   };
   const onPageHide = () => {
+    clearOpeningUnlockTimer();
     setOpeningStartupLock(false);
     cancelNeuralPrewarm();
-    stopBootWirePreview();
     stopOpticalLoop();
     stopGestureEngine(true);
     stopNeuralLoop();
@@ -2769,9 +2653,9 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     }),
     destroy() {
       destroyed = true;
+      clearOpeningUnlockTimer();
       setOpeningStartupLock(false);
       cancelNeuralPrewarm();
-      stopBootWirePreview();
       stopOpticalLoop();
       stopGestureEngine(true);
       digitalTwin.destroy();

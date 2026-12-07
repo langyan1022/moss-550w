@@ -720,7 +720,6 @@ stage = createStageController(stageRoot, {
   },
   onCameraCapture(dataUrl) {
     if (dataUrl) {
-      dialogue?.attachCapturedDataUrl?.(dataUrl, `camera-${Date.now()}.jpg`, { prompt: '请分析摄像头画面内容。' });
       modals?.showToast?.(i18n.t('toast.camera_captured'), 'ok');
     }
   },
@@ -1219,6 +1218,118 @@ if (cinemaBulletinsRoot) {
   }
 })();
 
+// 11B-2. Lateral Resize Handle for Right 5-Tab Wing (Uniform Fixed Default Width across OPS/BAY/BRAIN/CHATS/LOGS in BOTH A & B)
+(() => {
+  const KEY_A = 'moss.we2.rightWidthA.v1';
+  const KEY_B = 'moss.we2.rightWidthB.v1';
+  const mainGrid = document.getElementById('we2-main-grid');
+  const leftRail = document.getElementById('we2-left-rail');
+  const handle = opsRoot?.querySelector('[data-ops-resizer]');
+  if (!mainGrid || !opsRoot || !handle) return;
+
+  const loadWidth = (key) => {
+    try {
+      const n = Number(localStorage.getItem(key));
+      return Number.isFinite(n) && n >= 280 && n <= 900 ? Math.round(n) : null;
+    } catch {
+      return null;
+    }
+  };
+  let savedA = loadWidth(KEY_A);
+  let savedB = loadWidth(KEY_B);
+
+  const clampWidth = (layoutId, rawW) => {
+    const vw = window.innerWidth || 1440;
+    const minW = vw <= 1360 ? 280 : 320;
+    if (layoutId === 'cinema-stage') {
+      const maxW = Math.max(minW + 40, Math.min(820, Math.round(vw * 0.58)));
+      return Math.round(Math.max(minW, Math.min(maxW, rawW)));
+    }
+    const gridW = mainGrid.getBoundingClientRect().width || vw;
+    const leftW = leftRail ? leftRail.getBoundingClientRect().width : Math.min(520, vw * 0.25);
+    const maxW = Math.max(minW + 40, Math.min(780, Math.round(gridW - leftW - 380)));
+    return Math.round(Math.max(minW, Math.min(maxW, rawW)));
+  };
+
+  const applyWidth = (layoutId, w, persist = false) => {
+    const varName = layoutId === 'cinema-stage' ? '--we2-right-b-w' : '--we2-right-a-w';
+    const key = layoutId === 'cinema-stage' ? KEY_B : KEY_A;
+    if (w == null) {
+      document.documentElement.style.removeProperty(varName);
+      if (layoutId === 'cinema-stage') savedB = null;
+      else savedA = null;
+      if (persist) {
+        try { localStorage.removeItem(key); } catch { /* ignore */ }
+      }
+      return;
+    }
+    const clamped = clampWidth(layoutId, w);
+    document.documentElement.style.setProperty(varName, `${clamped}px`);
+    if (layoutId === 'cinema-stage') savedB = clamped;
+    else savedA = clamped;
+    if (persist) {
+      try { localStorage.setItem(key, String(clamped)); } catch { /* ignore */ }
+    }
+  };
+
+  if (savedA != null) applyWidth('tri-wing', savedA, false);
+  if (savedB != null) applyWidth('cinema-stage', savedB, false);
+
+  let resizeDrag = null;
+  let resizeRaf = 0;
+  handle.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || window.innerWidth <= 1024) return;
+    const layoutId = getLayout();
+    const rect = opsRoot.getBoundingClientRect();
+    resizeDrag = { layoutId, startX: ev.clientX, origW: rect.width, moved: false };
+    document.body.dataset.rightResizing = 'true';
+    handle.setPointerCapture?.(ev.pointerId);
+    ev.preventDefault();
+  });
+
+  handle.addEventListener('pointermove', (ev) => {
+    if (!resizeDrag) return;
+    const dx = resizeDrag.startX - ev.clientX;
+    if (!resizeDrag.moved && Math.abs(dx) < 2) return;
+    resizeDrag.moved = true;
+    applyWidth(resizeDrag.layoutId, resizeDrag.origW + dx, false);
+    if (!resizeRaf) {
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        window.dispatchEvent(new Event('resize'));
+      });
+    }
+  });
+
+  const endResize = () => {
+    if (!resizeDrag) return;
+    const { layoutId, moved } = resizeDrag;
+    resizeDrag = null;
+    delete document.body.dataset.rightResizing;
+    if (moved) {
+      const cur = layoutId === 'cinema-stage' ? savedB : savedA;
+      if (cur != null) applyWidth(layoutId, cur, true);
+      window.dispatchEvent(new Event('resize'));
+    }
+  };
+  handle.addEventListener('pointerup', endResize);
+  handle.addEventListener('pointercancel', endResize);
+  handle.addEventListener('dblclick', (ev) => {
+    ev.preventDefault();
+    applyWidth(getLayout(), null, true);
+    window.dispatchEvent(new Event('resize'));
+  });
+  window.addEventListener('resize', () => {
+    if (resizeDrag) return;
+    if (savedA != null) applyWidth('tri-wing', savedA, false);
+    if (savedB != null) applyWidth('cinema-stage', savedB, false);
+  });
+  onLayoutChange((layoutId) => {
+    const val = layoutId === 'cinema-stage' ? savedB : savedA;
+    if (val != null) requestAnimationFrame(() => applyWidth(layoutId, val, false));
+  });
+})();
+
 // 11C. Wire Optical Bay quick screen-capture button
 document.addEventListener('click', (ev) => {
   if (ev.target?.closest?.('[data-bi-capture]')) {
@@ -1416,6 +1527,14 @@ window.addEventListener('keydown', (ev) => {
   if (ev.altKey && !ev.ctrlKey && !ev.metaKey && key === 's') {
     ev.preventDefault();
     void dialogue?.captureScreenToComposer?.();
+    return;
+  }
+
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && key === 'g') {
+    ev.preventDefault();
+    const next = !stage?.isGestureEnabled?.();
+    void stage?.setGestureEnabled?.(next);
+    modals?.syncSettingsControls?.({ gestures: next });
     return;
   }
 
