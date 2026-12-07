@@ -535,7 +535,7 @@ def verify_m5_zero_prefix(root: Path) -> None:
     assert loaded_graphs == ["backbone.onnx", "depth_frame.onnx", "codec_decoder_cached.onnx"], loaded_graphs
     assert encoded_prompts[0] == (
         "<|caption_begin|><|caption_end|><|accent_begin|><|accent_end|>"
-        "<|speaker_start|>None<|speaker_end|><|lang_begin|>Chinese<|lang_end|>550W 在线。ignored"
+        "<|speaker_start|>None<|speaker_end|><|lang_begin|>Chinese<|lang_end|>五五零W 在线。ignored"
     ), encoded_prompts[0]
     assert len(encoded_prompts) >= 3, encoded_prompts  # second call split across sentences
     info1 = sf.info(BytesIO(wav1))
@@ -615,7 +615,7 @@ def verify_m5_zero_prefix(root: Path) -> None:
     )
 
     norm_film = normalize_m5_spoken_text("按本机知识库的《流浪地球2》工程档案，550W当前GPU显存正常。 下一句。")
-    assert "流浪地球二" in norm_film and "《" not in norm_film and "。 " not in norm_film and " GPU " in norm_film, norm_film
+    assert "流浪地球二" in norm_film and "五五零W" in norm_film and "《" not in norm_film and "。 " not in norm_film and " GPU " in norm_film, norm_film
     ark = (
         "船坞主体是贯通缆束通道加中央支座，外面围着三圈开放格构固定同心环架，"
         "四座外伸双轨作业栈桥供工人和机械臂干活，外缘还有设备平台、轨上往返检修滑台和端部喇叭校验座。"
