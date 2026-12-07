@@ -502,6 +502,23 @@ function injectStageStyles(doc) {
     .we2-stage-boot-wire[hidden] {
       display: none;
     }
+    .we2-stage-mat-rail {
+      position: absolute; top: 0; left: 0; right: 0; height: 2px;
+      z-index: 6; pointer-events: none;
+      background: var(--we2-line-1);
+      opacity: 0; transition: opacity 160ms var(--we2-ease);
+    }
+    .we2-stage-mat-rail[data-active="true"] {
+      opacity: 1;
+    }
+    .we2-stage-mat-rail__fill {
+      height: 100%; width: 0%;
+      background: var(--we2-focus);
+      transition: width 40ms linear;
+    }
+    .we2-stage-mat-rail[data-mode="assembly"] .we2-stage-mat-rail__fill {
+      background: var(--we2-eye);
+    }
     .we2-stage-ruler-top {
       position: absolute; top: 0; left: 16px; right: 16px; height: 8px;
       pointer-events: none; z-index: 3; opacity: 0.48;
@@ -815,6 +832,8 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
   let bootRevealMode = savedBootReveal === 'assembly' ? 'assembly' : 'pulse';
   let activeRevealMode = bootRevealMode;
   let activeRevealPhase = 'waiting';
+  let activeRevealProgress = 0;
+  let activeRevealPart = '';
   let activeLineSegments = 0;
 
   let railHidden = readStorage(RAIL_STORAGE_KEY, 'false') === 'true';
@@ -1012,6 +1031,9 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
       </div>
       <canvas class="we2-stage-canvas" data-entity-canvas aria-label="550W WebGL 实机三维视景"></canvas>
       <canvas class="we2-stage-boot-wire" data-boot-wire-canvas aria-hidden="true"></canvas>
+      <div class="we2-stage-mat-rail" data-mat-rail data-active="false" data-mode="pulse" aria-hidden="true">
+        <div class="we2-stage-mat-rail__fill" data-mat-fill></div>
+      </div>
       <div class="we2-stage-wire-hud">
         <span class="we2-stage-hud-left">
           <span data-entity-badge>550W · WIRE 11K</span>
@@ -1099,6 +1121,8 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
   const modeBtns = [...topbar.querySelectorAll('[data-stage-mode]')];
   let entityCanvas = entityLayer.querySelector('[data-entity-canvas]');
   const bootWireCanvas = entityLayer.querySelector('[data-boot-wire-canvas]');
+  const matRailEl = entityLayer.querySelector('[data-mat-rail]');
+  const matFillEl = entityLayer.querySelector('[data-mat-fill]');
   const entityBadgeEl = entityLayer.querySelector('[data-entity-badge]');
   const emotionChipEl = entityLayer.querySelector('[data-stage-emotion]');
   const entityPoseEl = entityLayer.querySelector('[data-entity-pose]');
@@ -1158,16 +1182,27 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
       btn.setAttribute('aria-pressed', String(btn.dataset.revealBtn === highlighted));
     });
     if (entityBadgeEl) {
+      const pct = Math.max(0, Math.min(100, Math.round(activeRevealProgress * 100)));
+      const partLabels = { mount: 'MOUNT 01', arm: 'ARM 02', body: 'CHASSIS 03', optic: 'OPTIC 04' };
       if (activeRevealMode === 'wire' && activeRevealPhase !== 'solid') {
         const segK = activeLineSegments > 0 ? ` ${Math.round(activeLineSegments / 1000)}K` : '';
         entityBadgeEl.textContent = `550W · WIRE${segK}`;
       } else if (activeRevealPhase === 'sweep') {
-        entityBadgeEl.textContent = `550W · ${activeRevealMode === 'assembly' ? 'ASSEM' : 'PULSE'}`;
+        const partTag = activeRevealMode === 'assembly' && partLabels[activeRevealPart]
+          ? ` · ${partLabels[activeRevealPart]}`
+          : '';
+        entityBadgeEl.textContent = `550W · ${activeRevealMode === 'assembly' ? 'LASER ASSEM' : 'QUANTUM PULSE'} ${pct}%${partTag}`;
       } else if (activeRevealPhase === 'wireframe') {
-        entityBadgeEl.textContent = `550W · ${activeRevealMode.toUpperCase()}`;
+        entityBadgeEl.textContent = `550W · ${activeRevealMode.toUpperCase()} LOCK`;
       } else {
         entityBadgeEl.textContent = '550W · SOLID';
       }
+    }
+    if (matRailEl && matFillEl) {
+      const sweeping = activeRevealPhase === 'sweep' && (activeRevealMode === 'pulse' || activeRevealMode === 'assembly');
+      matRailEl.dataset.active = String(sweeping);
+      matRailEl.dataset.mode = activeRevealMode;
+      matFillEl.style.width = sweeping ? `${Math.max(2, Math.min(100, Math.round(activeRevealProgress * 100)))}%` : '0%';
     }
     if (railBtn) {
       const shown = !effectiveRailHiddenForCamera(activeCamera);
@@ -1204,6 +1239,8 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
       } else if (data.type === 'we2-reveal-state') {
         activeRevealPhase = String(data.phase || 'solid');
         if (REVEAL_MODES.includes(data.mode)) activeRevealMode = data.mode;
+        if (Number.isFinite(Number(data.progress))) activeRevealProgress = clamp(Number(data.progress), 0, 1);
+        if (typeof data.part === 'string') activeRevealPart = data.part;
         if (Number.isFinite(Number(data.lineSegments))) activeLineSegments = Number(data.lineSegments);
         if (typeof data.railHidden === 'boolean' && userExplicitRail) {
           railHidden = data.railHidden;
@@ -1328,10 +1365,14 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
   function performBootHandoff() {
     if (destroyed || bootHandoffCompleted) return;
     bootHandoffCompleted = true;
-    if (entityCanvas) entityCanvas.dataset.bootHidden = 'false';
     const handoffMode = activeRevealMode === 'wire' || activeRevealMode === 'solid'
       ? activeRevealMode
       : (bootRevealMode || 'pulse');
+    if (bootWireCanvas && bootWireViewer && !isFrozen && !reducedQuery.matches && handoffMode !== 'solid') {
+      // Act 1: Fire crisp optical core aperture lock + anamorphic cross-flare on exact lensPt
+      bootWireViewer.triggerIgnition?.();
+      if (entityPoseEl) entityPoseEl.textContent = 'OPT-CORE IGNITION · 实体化中';
+    }
     postWorkerCommand({
       type: 'we2-boot-handoff',
       mode: handoffMode,
@@ -1339,16 +1380,18 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
       forceSoftware: false,
       seamlessBoot: true,
     });
+    if (entityCanvas) entityCanvas.dataset.bootHidden = 'false';
     if (bootWireCanvas && bootWireViewer) {
       if (bootWireFadeTimer) clearTimeout(bootWireFadeTimer);
-      // Allow 2 live WebGL frames underneath before smoothly cross-fading boot canvas out (zero dip!)
+      // Let optical ignition flare launch right into the live 3D WebGL2 quantum shockwave underneath (zero dip!)
+      const holdMs = (!isFrozen && !reducedQuery.matches && handoffMode !== 'solid') ? 190 : 90;
       bootWireFadeTimer = setTimeout(() => {
         if (bootWireCanvas) bootWireCanvas.dataset.fadeOut = 'true';
         bootWireFadeTimer = setTimeout(() => {
           bootWireFadeTimer = 0;
           stopBootWirePreview();
         }, 260);
-      }, 100);
+      }, holdMs);
     } else {
       stopBootWirePreview();
     }

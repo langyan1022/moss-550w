@@ -154,6 +154,8 @@ export function createBootHologramWire(canvas, {
   let isReduced = Boolean(reduced);
   let rafId = 0;
   let startTs = 0;
+  let ignitionTs = 0;
+  const IGNITION_MS = 420;
 
   let cssW = 0;
   let cssH = 0;
@@ -289,7 +291,10 @@ export function createBootHologramWire(canvas, {
 
     const cs = getComputedStyle(canvas);
     const eyeCol = cs.getPropertyValue('--we2-eye').trim() || '#e5281b';
-    const inkCol = cs.getPropertyValue('--we2-ink').trim() || '#f5f8fa';
+    const inkCol = cs.getPropertyValue('--we2-ink').trim() || '#f2f6f8';
+    const ignRaw = ignitionTs > 0 && !staticMode ? Math.min(1, Math.max(0, (now - ignitionTs) / IGNITION_MS)) : 0;
+    const ignEase = 1 - Math.pow(1 - ignRaw, 3);
+    const ignActive = ignitionTs > 0 && !staticMode;
 
     // Pass 1: Base 10,650-segment authentic 550W orthogonal CAD blueprint + 4-module travelling breathe
     ctx.lineWidth = 1;
@@ -302,7 +307,8 @@ export function createBootHologramWire(canvas, {
       const dPh = Math.min(Math.abs(subsysT - ph), 1 - Math.abs(subsysT - ph));
       const modBoost = staticMode || buildRaw < 1 ? 0 : Math.max(0, 1 - dPh / 0.24);
       if (modBoost > bestModBoost) { bestModBoost = modBoost; activeSurface = grp.surface; }
-      const baseAlpha = (isOptic ? 0.76 : 0.40) + modBoost * (isOptic ? 0.14 : 0.16);
+      const ignBoost = ignActive ? (1 - ignRaw) * 0.32 : 0;
+      const baseAlpha = Math.min(0.95, (isOptic ? 0.76 : 0.40) + modBoost * (isOptic ? 0.14 : 0.16) + ignBoost);
       ctx.strokeStyle = `rgba(${wireRgb}, ${baseAlpha.toFixed(3)})`;
       ctx.beginPath();
       const pts = grp.pts;
@@ -394,20 +400,55 @@ export function createBootHologramWire(canvas, {
       }
     }
 
-    // Pass 4: Dual counter-rotating 550W crimson optical iris reticle + expanding sonar lock rings at exact lensPt
+    // Pass 4: Dual counter-rotating 550W crimson optical iris reticle + expanding sonar lock rings + ignition burst
     if (lensPt.x > 0 && lensPt.y > 0) {
       const pulse = staticMode ? 0.65 : 0.5 + 0.5 * Math.sin(elapsed * 0.0046);
       const rCore = Math.max(4, Math.min(9, cssH * 0.011));
-      const rInner = rCore * (2.1 + 0.25 * pulse);
-      const rOuter = rCore * 3.45;
-      const rotCw = staticMode ? 0 : elapsed * 0.0009;
-      const rotCcw = staticMode ? 0 : -elapsed * 0.00062;
+      const lockContract = ignActive ? (1 - 0.42 * ignEase) : 1;
+      const rInner = rCore * (2.1 + 0.25 * pulse) * lockContract;
+      const rOuter = rCore * 3.45 * lockContract;
+      const rotCw = staticMode ? 0 : elapsed * 0.0009 + (ignActive ? ignEase * 1.4 : 0);
+      const rotCcw = staticMode ? 0 : -elapsed * 0.00062 - (ignActive ? ignEase * 1.9 : 0);
 
       ctx.save();
       ctx.translate(lensPt.x, lensPt.y);
 
+      // Ignition handoff choreography: crisp 1px anamorphic cross-flare + dual shockwave rings launching into 3D PULSE
+      if (ignActive) {
+        const flareA = Math.sin(ignRaw * Math.PI);
+        const spanX = Math.min(cssW * 0.46, Math.max(72, modelScreenMaxR * (0.35 + 0.78 * ignEase)));
+        const spanY = Math.min(cssH * 0.26, Math.max(36, modelScreenMaxR * (0.20 + 0.36 * ignEase)));
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, flareA * 0.95);
+        ctx.strokeStyle = inkCol;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(-spanX, 0); ctx.lineTo(spanX, 0);
+        ctx.moveTo(0, -spanY); ctx.lineTo(0, spanY);
+        ctx.stroke();
+
+        // Primary white-cyan launch shockwave ring
+        const shockR = rCore * 1.5 + ignEase * modelScreenMaxR * 0.48;
+        ctx.strokeStyle = inkCol;
+        ctx.lineWidth = 1.6;
+        ctx.globalAlpha = (1 - ignRaw) * 0.92;
+        ctx.beginPath();
+        ctx.arc(0, 0, shockR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Trailing 550W crimson secondary ignition ring
+        const echoR = Math.max(rCore, shockR * 0.74);
+        ctx.strokeStyle = eyeCol;
+        ctx.lineWidth = 1.3;
+        ctx.globalAlpha = (1 - ignRaw * 0.85) * 0.85;
+        ctx.beginPath();
+        ctx.arc(0, 0, echoR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // Expanding crimson/cyan sonar ping from MOSS lens (foreshadowing the real 3D radial pulse!)
-      if (!staticMode) {
+      if (!staticMode && !ignActive) {
         const sonarT = (elapsed % SONAR_CYCLE_MS) / SONAR_CYCLE_MS;
         const sonarR = rCore * 1.4 + sonarT * Math.min(modelScreenMaxR * 0.58, rCore * 14);
         const sonarA = Math.pow(1 - sonarT, 1.8) * 0.45;
@@ -506,6 +547,11 @@ export function createBootHologramWire(canvas, {
     setFrozen(nextFrozen) {
       isFrozen = Boolean(nextFrozen);
       if (isFrozen && rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      kick();
+    },
+    triggerIgnition() {
+      if (destroyed) return;
+      ignitionTs = performance.now();
       kick();
     },
     renderOnce() {

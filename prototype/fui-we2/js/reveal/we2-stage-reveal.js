@@ -14,11 +14,11 @@
 import { createModelContourPositions } from './stage-reveal-lines.js';
 import { createLensPulse } from './stage-reveal-pulse.js';
 
-const HOLD_MS = 650;
-const SWEEP_MS = 2300;
-const ASSEMBLY_MS = 2800;
+const HOLD_MS = 460;
+const SWEEP_MS = 2400;
+const ASSEMBLY_MS = 2900;
 const MAX_FRAME_MS = 120;
-const FOLLOWUP_FRAME_MS = 33;
+const FOLLOWUP_FRAME_MS = 16;
 const MAX_FOLLOWUP_PAINT_MS = 180;
 const LINE_BUDGET = 26000;
 const OPTICS_GROUPS = new Set(['front-outer-ring', 'front-inner-ring', 'fixed-optical-center']);
@@ -52,34 +52,28 @@ function createZeroCompileAssembly(drawables, wires) {
     for (const group of groups) group.baseColor.setHex(hex);
   }
 
+  // Modulates per-subsystem CAD wireframe excitation while the axial GLSL laser plane
+  // smoothly 3D-prints solid PBR armor slice-by-slice across MOUNT -> ARM -> CHASSIS -> OPTIC.
   function draw(renderFn, progress) {
     const step = groups.find((group) => progress < group.end) ?? groups.at(-1);
     let partProgress = 0;
-    try {
-      for (const group of groups) {
-        const local = Math.min(1, Math.max(0, (progress - group.start) / Math.max(0.001, group.end - group.start)));
-        if (group === step) partProgress = local;
-        if (local <= 0) {
-          group.wire.opacity = group.baseOpacity * 0.72;
-          group.wire.color.copy(group.baseColor);
-          for (const { mesh } of group.objects) mesh.layers.mask = 0;
-        } else if (local < 0.52) {
-          const charge = local / 0.52;
-          group.wire.opacity = Math.min(0.96, group.baseOpacity + 0.55 * charge);
-          group.wire.color.copy(group.baseColor).lerp(group.glow, 0.35 + 0.65 * charge);
-          for (const { mesh } of group.objects) mesh.layers.mask = 0;
-        } else if (local < 1) {
-          const dissolve = (local - 0.52) / 0.48;
-          group.wire.opacity = 0.94 * (1 - dissolve * dissolve);
-          group.wire.color.copy(group.glow);
-        } else {
-          group.wire.opacity = 0;
-        }
+    for (const group of groups) {
+      const local = Math.min(1, Math.max(0, (progress - group.start) / Math.max(0.001, group.end - group.start)));
+      if (group === step) partProgress = local;
+      if (local <= 0) {
+        group.wire.opacity = group.baseOpacity * 0.78;
+        group.wire.color.copy(group.baseColor);
+      } else if (local < 0.75) {
+        const charge = Math.sin((local / 0.75) * Math.PI);
+        group.wire.opacity = Math.min(0.98, group.baseOpacity + 0.56 * charge);
+        group.wire.color.copy(group.baseColor).lerp(group.glow, 0.45 + 0.55 * charge);
+      } else {
+        const cool = (local - 0.75) / 0.25;
+        group.wire.opacity = Math.max(0.18, 0.85 * (1 - cool * 0.75));
+        group.wire.color.copy(group.glow);
       }
-      renderFn();
-    } finally {
-      for (const { mesh, layers } of drawables) mesh.layers.mask = layers;
     }
+    renderFn();
     return { part: step?.id || 'optic', partProgress };
   }
 
@@ -257,7 +251,7 @@ function buildContourCache(model, wireColor) {
     }
 
     pulse = createLensPulse(lens, lensCenter, low, high, wireColor);
-    assembly = createZeroCompileAssembly(drawables, assemblyWires);
+    assembly = createZeroCompileAssembly(drawables, wires);
 
     function setLinesVisible(visible) {
       for (const { seg } of lines) seg.visible = visible;
@@ -299,7 +293,7 @@ function buildContourCache(model, wireColor) {
     function setSolidPassthrough(camera) {
       // Keep pulse shaders attached so SOLID/WIRE/PULSE/ASSEM switch in 0ms without D3D11 recompilation stalls.
       if (pulse.isAttached && camera) {
-        pulse.update(camera, 5, 0);
+        pulse.update(camera, 5, 0, 'pulse');
       }
     }
 
@@ -391,7 +385,7 @@ export function createWe2StageReveal({
 
   function emitState(phase, progress, extra = {}, force = false) {
     const now = performance.now();
-    const minInterval = seamlessBootPulse && phase === 'sweep' ? 14 : 80;
+    const minInterval = phase === 'sweep' ? 32 : 80;
     const changed = phase !== lastPhase || force;
     if (!changed && now - lastEmitMs < minInterval) return;
     lastPhase = phase;
@@ -503,14 +497,8 @@ export function createWe2StageReveal({
     } else if (cache) {
       cache.setWireStyle(wireColor, activeMode);
       cache.attachPulse();
-      if (activeMode === 'pulse' || activeMode === 'wire') {
-        cache.setWireMaterialSet('pulse');
-        cache.setLinesVisible(true);
-      } else {
-        cache.setSolidPassthrough(lastCamera);
-        cache.setWireMaterialSet('assembly');
-        cache.setLinesVisible(true);
-      }
+      cache.setWireMaterialSet('pulse');
+      cache.setLinesVisible(true);
       emitState('wireframe', 0, {}, true);
     } else {
       emitState('wireframe', 0, {}, true);
@@ -527,7 +515,8 @@ export function createWe2StageReveal({
     seamlessBootPulse = false;
     handoffHoldSince = 0;
     activeMode = targetMode;
-    elapsed = seamlessBoot && targetMode === 'pulse' ? HOLD_MS : 0;
+    // Start seamless boot handoff right at the dramatic crimson/cyan lens ignition peak (~180ms before wavefront launch)
+    elapsed = seamlessBoot && targetMode === 'pulse' ? Math.max(0, HOLD_MS - 180) : 0;
     lastFrame = undefined;
     cancelFollowup();
     if (activeMode === 'solid') {
@@ -696,13 +685,13 @@ export function createWe2StageReveal({
           res.attachPulse();
           res.setWireMaterialSet('pulse');
           res.setWireStyle(wireColor, 'pulse');
-          sample = { pulse: res.pulse.update(camera, progress, charge) };
+          sample = { pulse: res.pulse.update(camera, progress, charge, 'pulse') };
           next(scene, camera);
         } else {
           res.attachPulse();
-          res.setSolidPassthrough(camera);
-          res.setWireMaterialSet('assembly');
+          res.setWireMaterialSet('pulse');
           res.setWireStyle(wireColor, 'assembly');
+          res.pulse.update(camera, progress, charge, 'assembly');
           sample = { assembly: res.assembly.draw(() => next(scene, camera), progress) };
         }
         const paintedAt = performance.now();

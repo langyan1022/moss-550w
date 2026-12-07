@@ -56,6 +56,7 @@ function broadcastState(state) {
       lineSegments: state.lineSegments,
       railHidden: state.railHidden,
       software: Boolean(state.software),
+      part: state.assembly?.part || '',
     });
   } catch {
     // Channel may be closed during teardown.
