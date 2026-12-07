@@ -421,51 +421,53 @@ class M5WorkerClient:
             proc.stdin.write((json.dumps(payload_req, ensure_ascii=False) + "\n").encode("utf-8"))
             proc.stdin.flush()
             aborted = completed = False
+            touch_list = getattr(cancel_event, "_touch_paths", None)
+            if cancel_path is not None and isinstance(touch_list, list):
+                touch_list.append(cancel_path)
+            def _mark_aborted() -> None:
+                nonlocal aborted
+                aborted = True
+                if cancel_path is not None:
+                    cancel_path.touch(exist_ok=True)
             try:
                 while True:
                     if cancel_event is not None and cancel_event.is_set() and not aborted:
-                        aborted = True
-                        if cancel_path is not None:
-                            cancel_path.touch(exist_ok=True)
-                    hdr = self._read_exact(proc.stdout, 4)
-                    (nbytes,) = struct.unpack("<I", hdr)
+                        _mark_aborted()
+                    (nbytes,) = struct.unpack("<I", self._read_exact(proc.stdout, 4))
                     if nbytes == 0:
                         completed = True
                         break
                     if nbytes == _ERR_MARKER:
                         (elen,) = struct.unpack("<I", self._read_exact(proc.stdout, 4))
-                        err_msg = self._read_exact(proc.stdout, elen).decode("utf-8", errors="replace")
                         completed = True
-                        raise RuntimeError(err_msg or "M5 CUDA worker error")
+                        raise RuntimeError(self._read_exact(proc.stdout, elen).decode("utf-8", errors="replace") or "M5 CUDA worker error")
                     chunk = self._read_exact(proc.stdout, nbytes)
                     if aborted or (cancel_event is not None and cancel_event.is_set()):
-                        aborted = True
-                        if cancel_path is not None:
-                            cancel_path.touch(exist_ok=True)
+                        _mark_aborted()
                         continue
                     yield chunk
                 if aborted:
                     raise ConnectionAbortedError("M5 CUDA synthesis cancelled")
+            except ConnectionAbortedError:
+                raise
             except (OSError, RuntimeError):
                 self.close()
                 raise
             finally:
+                if cancel_path is not None and isinstance(touch_list, list) and cancel_path in touch_list:
+                    touch_list.remove(cancel_path)
                 if not completed:
                     self.close()
                 self._last_used = monotonic() if self._proc is not None else 0.0
                 if cancel_path is not None:
                     cancel_path.unlink(missing_ok=True)
 
-    def synthesize_stream(
-        self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None, emotion: str | None = None,
-    ) -> Iterator[np.ndarray]:
+    def synthesize_stream(self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None, emotion: str | None = None) -> Iterator[np.ndarray]:
         for raw in self.synthesize_stream_pcm16(text, seed=seed, speed=speed, cancel_event=cancel_event, emotion=emotion):
             yield np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
 
-    def synthesize_pcm(
-        self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None, emotion: str | None = None,
-    ) -> tuple[np.ndarray, int]:
-        parts = [chunk for chunk in self.synthesize_stream(text, seed=seed, speed=speed, cancel_event=cancel_event, emotion=emotion)]
+    def synthesize_pcm(self, text: str, *, seed: int | None = None, speed: float = 1.0, cancel_event: Event | None = None, emotion: str | None = None) -> tuple[np.ndarray, int]:
+        parts = list(self.synthesize_stream(text, seed=seed, speed=speed, cancel_event=cancel_event, emotion=emotion))
         if not parts:
             raise RuntimeError("M5 CUDA worker returned no audio")
         return np.concatenate(parts).astype(np.float32, copy=False), self.sample_rate
@@ -473,34 +475,32 @@ class M5WorkerClient:
 
 def create_m5_runtime(assets: dict[str, Path], config) -> M5ZeroPrefixRuntime | M5WorkerClient:
     """Create either CUDA-Graph subprocess worker or strict 0-VRAM in-process CPU runtime."""
-    device = str(getattr(config, "device", "cpu") or "cpu").strip().lower()
-    ort_gpu_raw = str(getattr(config, "ort_gpu_dir", "") or "").strip()
+    device, ort_gpu_raw = str(getattr(config, "device", "cpu") or "cpu").strip().lower(), str(getattr(config, "ort_gpu_dir", "") or "").strip()
     if device == "cuda" and ort_gpu_raw:
         ort_gpu_path = Path(ort_gpu_raw).expanduser()
         if not ort_gpu_path.is_absolute():
             ort_gpu_path = (Path(config.model_dir).expanduser() / ort_gpu_path).resolve()
         if (ort_gpu_path / "onnxruntime").is_dir():
-            return M5WorkerClient(
-                assets["manifest"].parent, ort_gpu_dir=ort_gpu_path,
-                num_threads=config.num_threads, lang=config.lang, seed=config.seed, max_frames=config.max_frames,
-            )
-    return M5ZeroPrefixRuntime(
-        assets, num_threads=config.num_threads, lang=config.lang,
-        seed=config.seed, max_frames=config.max_frames, device="cpu",
-    )
+            return M5WorkerClient(assets["manifest"].parent, ort_gpu_dir=ort_gpu_path, num_threads=config.num_threads, lang=config.lang, seed=config.seed, max_frames=config.max_frames)
+    return M5ZeroPrefixRuntime(assets, num_threads=config.num_threads, lang=config.lang, seed=config.seed, max_frames=config.max_frames, device="cpu")
 
 
 async def stream_engine_pcm16_async(engine, text: str, *, speed: float = 1.0, emotion: str | None = None, disconnected=None):
     """Run synchronous M5 PCM16 streaming on a worker thread with cooperative cancel."""
-    cancel_ev = Event()
-    queue: asyncio.Queue = asyncio.Queue()
-    loop = asyncio.get_running_loop()
+    cancel_ev, queue, loop = Event(), asyncio.Queue(), asyncio.get_running_loop()
+    cancel_ev._touch_paths = []  # type: ignore[attr-defined]
+
+    def _trigger_cancel() -> None:
+        cancel_ev.set()
+        for p in tuple(getattr(cancel_ev, "_touch_paths", ())):
+            try: p.touch(exist_ok=True)
+            except OSError: pass
 
     def worker() -> None:
         try:
             for chunk in engine.synthesize_stream_pcm16(text, speed=speed, emotion=emotion, cancel_event=cancel_ev):
                 if cancel_ev.is_set() or (disconnected is not None and disconnected()):
-                    cancel_ev.set()
+                    _trigger_cancel()
                     continue
                 loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
             loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
@@ -513,7 +513,7 @@ async def stream_engine_pcm16_async(engine, text: str, *, speed: float = 1.0, em
     try:
         while True:
             if disconnected is not None and disconnected():
-                cancel_ev.set()
+                _trigger_cancel()
                 raise ConnectionAbortedError()
             kind, payload = await queue.get()
             if kind == "chunk":
@@ -525,19 +525,16 @@ async def stream_engine_pcm16_async(engine, text: str, *, speed: float = 1.0, em
             else:
                 raise payload
     finally:
-        cancel_ev.set()
+        _trigger_cancel()
         await asyncio.gather(task, return_exceptions=True)
 
 
 def _run_worker_main() -> None:
     import argparse
     ap = argparse.ArgumentParser()
-    ap.add_argument("--worker", action="store_true")
-    ap.add_argument("--model-dir", required=True)
-    ap.add_argument("--threads", type=int, default=2)
-    ap.add_argument("--lang", default="Chinese")
-    ap.add_argument("--seed", type=int, default=1234)
-    ap.add_argument("--max-frames", type=int, default=360)
+    for flg, kw in (("--worker", {"action": "store_true"}), ("--model-dir", {"required": True}), ("--threads", {"type": int, "default": 2}),
+                    ("--lang", {"default": "Chinese"}), ("--seed", {"type": int, "default": 1234}), ("--max-frames", {"type": int, "default": 360})):
+        ap.add_argument(flg, **kw)
     args = ap.parse_args()
     assets = resolve_m5_assets(Path(args.model_dir).resolve())
     if assets is None:
@@ -559,17 +556,13 @@ def _run_worker_main() -> None:
             base_seed, req_speed, req_emo = req.get("seed"), float(req.get("speed") or 1.0), req.get("emotion")
             for raw_pcm in rt.synthesize_stream_pcm16(req["text"], seed=base_seed, speed=req_speed, emotion=req_emo, cancel_event=cancel):
                 if raw_pcm:
-                    out.write(struct.pack("<I", len(raw_pcm)) + raw_pcm)
-                    out.flush()
-            out.write(struct.pack("<I", 0))
-            out.flush()
+                    out.write(struct.pack("<I", len(raw_pcm)) + raw_pcm); out.flush()
+            out.write(struct.pack("<I", 0)); out.flush()
         except ConnectionAbortedError:
-            out.write(struct.pack("<I", 0))
-            out.flush()
+            out.write(struct.pack("<I", 0)); out.flush()
         except Exception as exc:
             err = str(exc).encode("utf-8", errors="replace")[:400]
-            out.write(struct.pack("<II", _ERR_MARKER, len(err)) + err)
-            out.flush()
+            out.write(struct.pack("<II", _ERR_MARKER, len(err)) + err); out.flush()
 
 
 if __name__ == "__main__":

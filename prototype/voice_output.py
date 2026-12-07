@@ -552,7 +552,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
                     segment, category=category, speed=prosody["speed"], permit_zipvoice=permit_zipvoice,
                     disconnected=lambda: self.closing or disconnected(), **cpu_kw,
                 )
-                if room_amount > 0 and not require_two_step_matcha:
+                if room_amount > 0 and not require_two_step_matcha and self.backends.cpu_onnx_m5_ready():
                     from m5_prosody_dsp import resolve_m5_emotion_profile
                     from voice.omni_room import apply_room_wav_bytes
                     r_scale = float(resolve_m5_emotion_profile(prosody["emotion_id"], category)["room_scale"])

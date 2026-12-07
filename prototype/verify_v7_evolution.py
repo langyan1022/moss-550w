@@ -36,7 +36,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from aiohttp.test_utils import TestClient, TestServer
 from pywebpush import WebPushException
@@ -402,7 +402,7 @@ async def verify_mobile_offline_shell(cli: TestClient, sw_script: str) -> None:
             body = await response.read()
         if path.endswith(".js"):
             imports = re.findall(r"^\s*(?:import|export)\s+[^\n]+\bfrom\s+['\"]([^'\"]+)", body.decode("utf-8"), re.M)
-            missing = {urljoin(path, name) for name in imports} - precached
+            missing = {urlsplit(urljoin(f"http://moss.local{path}", name)).path for name in imports} - precached
             assert not missing, (path, sorted(missing))
 
 

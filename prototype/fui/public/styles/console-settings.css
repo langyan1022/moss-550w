@@ -473,3 +473,110 @@ body[data-frozen="true"] .moss-id-photo__img--reveal { clip-path: inset(0 0 0 0)
   gap: 3px;
   min-width: 0;
 }
+
+/* ── Desktop Command Palette, Auth Gate & HUD Media Shelf (Moved from console.css) ── */
+.moss-cmdk { width: min(560px, calc(100vw - 32px)); }
+.moss-cmdk__body { display: grid; gap: 10px; }
+.moss-cmdk__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  display: grid;
+  gap: 4px;
+}
+.moss-cmdk__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--fui-line-1);
+  background: var(--fui-surface-1);
+  cursor: pointer;
+  font-size: 0.84rem;
+  color: var(--fui-text-hi);
+}
+.moss-cmdk__item[data-active="true"],
+.moss-cmdk__item:hover {
+  border-color: var(--fui-info);
+  background: var(--fui-surface-2);
+}
+
+.moss-role-banner {
+  margin: 0 0 var(--fui-space-3);
+  padding: 8px 10px;
+  border: 1px solid var(--fui-info);
+  border-left: 3px solid var(--fui-info);
+  background: var(--fui-surface-1);
+  font-size: 0.78rem;
+  color: var(--fui-text-hi);
+}
+.moss-role-banner[hidden] { display: none; }
+.moss-auth-gate { width: min(440px, calc(100vw - 32px)); }
+.moss-auth-gate__body { display: grid; gap: 12px; }
+.moss-auth-gate__input {
+  text-transform: uppercase;
+  text-align: center;
+  letter-spacing: 0.35em;
+  font-size: 1.35rem;
+  min-height: 48px;
+}
+.moss-auth-user-row {
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--fui-space-2);
+}
+.moss-console-settings__cascade { margin-top: 8px; }
+
+.moss-hud-lyrics {
+  display: grid;
+  gap: 2px;
+  padding: 5px 8px;
+  border: 1px solid var(--fui-line-1);
+  background: var(--fui-surface-1);
+  text-align: center;
+}
+.moss-hud-lyrics[hidden] { display: none; }
+.moss-hud-lyrics__cur {
+  font-size: 0.8rem;
+  color: var(--fui-text-hi);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.moss-hud-lyrics__nxt {
+  font-size: 0.72rem;
+  color: var(--fui-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.moss-hud-cover {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border: 1px solid var(--fui-line-1);
+  background: var(--fui-surface-2);
+  flex: none;
+}
+.moss-hud-nav-shelf {
+  display: grid;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--fui-line-1);
+  background: var(--fui-surface-1);
+  max-height: 170px;
+  overflow-y: auto;
+}
+.moss-hud-nav-shelf[hidden] { display: none; }
+.moss-hud-nav-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.moss-hud-nav-empty {
+  margin: 2px 0;
+  font-size: 0.74rem;
+  color: var(--fui-text-dim);
+}

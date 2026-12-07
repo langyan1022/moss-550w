@@ -528,3 +528,60 @@ export function createStageBootWire(canvas, {
     },
   };
 }
+
+export function createBootWireLifecycle({
+  bootWireCanvas,
+  getCanvas,
+  isFrozen = () => false,
+  isReduced = () => false,
+} = {}) {
+  let bootWire = null;
+  let fadeTimer = 0;
+  let handoffDone = false;
+
+  function stop() {
+    if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = 0; }
+    bootWire?.destroy();
+    bootWire = null;
+    if (bootWireCanvas) { bootWireCanvas.hidden = true; bootWireCanvas.dataset.fadeOut = 'false'; }
+    const canvas = getCanvas?.();
+    if (canvas) delete canvas.dataset.bootHidden;
+  }
+
+  function start() {
+    stop();
+    handoffDone = false;
+    if (!bootWireCanvas) return;
+    bootWireCanvas.hidden = false;
+    bootWireCanvas.dataset.fadeOut = 'false';
+    const canvas = getCanvas?.();
+    if (canvas) canvas.dataset.bootHidden = 'true';
+    try {
+      bootWire = createStageBootWire(bootWireCanvas, { frozen: isFrozen(), reduced: isReduced() });
+    } catch { stop(); }
+  }
+
+  function handoff() {
+    if (handoffDone) return;
+    handoffDone = true;
+    const canvas = getCanvas?.();
+    if (canvas) delete canvas.dataset.bootHidden;
+    if (!bootWire || !bootWireCanvas) { stop(); return; }
+    const animated = !isFrozen() && !isReduced();
+    if (animated) bootWire.triggerIgnition();
+    fadeTimer = setTimeout(() => { // fui-lint-ignore: R15 one-shot crossfade handoff from preboot CAD wireframe to live 3D entity
+      if (bootWireCanvas) bootWireCanvas.dataset.fadeOut = 'true';
+      fadeTimer = setTimeout(() => { // fui-lint-ignore: R15 one-shot teardown after preboot wireframe opacity fade completes
+        fadeTimer = 0;
+        stop();
+      }, 260);
+    }, animated ? 180 : 60);
+  }
+
+  return {
+    start,
+    stop,
+    handoff,
+    setFrozen(next) { bootWire?.setFrozen(Boolean(next)); },
+  };
+}

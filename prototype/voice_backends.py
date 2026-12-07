@@ -406,6 +406,8 @@ class SpeechBackendRegistry:
             return asyncio.to_thread(engine.synthesize, spoken, **kw)
         try:
             return await self._cpu_admission.run(submit, disconnected)
+        except ConnectionAbortedError:
+            raise
         except (RuntimeError, OSError):
             if config.model_type == "m5" and config.device == "cuda":
                 await asyncio.to_thread(self.release_cpu_engine)
@@ -433,6 +435,8 @@ class SpeechBackendRegistry:
                         emitted = True
                         yield chunk
                     return
+                except ConnectionAbortedError:
+                    raise
                 except (RuntimeError, OSError):
                     if emitted or attempt_cfg.device != "cuda":
                         raise
@@ -565,20 +569,22 @@ class SpeechBackendRegistry:
 
         probe_timeout = max(0.1, min(3.0, float(timeout if timeout is not None else 3.0)))
 
+        def _reply(ok: bool, detail: str, *, latency_ms: int | None = None, **extra: Any) -> dict[str, Any]:
+            ms = int(round((perf_counter() - t0) * 1000)) if latency_ms is None else latency_ms
+            return {
+                "ok": bool(ok), "backend": bid, "latency_ms": ms, "detail": redact_secrets(detail),
+                "resident_gpu_backend": self._resident_gpu_backend, **extra,
+            }
+
         if bid == "auto":
             cand_url = self._streaming_url if streaming_url is None else streaming_url
             effective = self._resolve_policy(".", "reply", str(cand_url or "").strip(), profiles_fn or self._profiles_fn)
             sub = await self.probe_backend(
-                effective,
-                streaming_url=cand_url if effective == "streaming_local" else None,
-                http_client=http_client,
-                timeout=probe_timeout,
-                profiles_fn=profiles_fn,
+                effective, streaming_url=cand_url if effective == "streaming_local" else None,
+                http_client=http_client, timeout=probe_timeout, profiles_fn=profiles_fn,
             )
             return {
-                **sub,
-                "backend": "auto",
-                "resolved_backend": effective,
+                **sub, "backend": "auto", "resolved_backend": effective,
                 "detail": f"auto -> {effective}: {sub['detail']}",
                 "latency_ms": max(int(sub.get("latency_ms") or 0), int(round((perf_counter() - t0) * 1000))),
             }
@@ -587,94 +593,47 @@ class SpeechBackendRegistry:
             cpu = self._cpu_onnx_status()
             ready_detail = (
                 "MOSS M5 零前缀纯 CPU 模型已就绪（0 MiB VRAM，~210 ms 首音）。"
-                if cpu.get("model_type") == "m5"
-                else "离线 CPU ONNX 模型已就绪。"
+                if cpu.get("model_type") == "m5" else "离线 CPU ONNX 模型已就绪。"
             )
             return {
-                **cpu, "backend": bid, "resident_gpu_backend": self._resident_gpu_backend,
-                "detail": cpu.get("detail") or cpu.get("error") or ready_detail,
-                "latency_ms": int(round((perf_counter() - t0) * 1000)),
-                "estimated_ttfa_ms": ESTIMATED_TTFA_MS.get(cpu.get("model_type")),
+                **cpu, **_reply(bool(cpu.get("ok")), cpu.get("detail") or cpu.get("error") or ready_detail,
+                                estimated_ttfa_ms=ESTIMATED_TTFA_MS.get(cpu.get("model_type"))),
             }
 
         if bid == "omnivoice":
-            warm = False
-            worker_alive = False
+            warm = worker_alive = False
             cb = self._status_callbacks.get("omnivoice")
             if cb is not None:
                 try:
                     info = cb()
-                    if inspect.isawaitable(info):
-                        info = await info
+                    info = await info if inspect.isawaitable(info) else info
                     if isinstance(info, dict):
-                        warm = bool(info.get("warm"))
-                        worker_alive = bool(info.get("worker_alive"))
+                        warm, worker_alive = bool(info.get("warm")), bool(info.get("worker_alive"))
                 except Exception:
-                    warm = False
-                    worker_alive = False
-            resident = self._resident_gpu_backend == "omnivoice"
-            detail = (
-                "OmniVoice 本地引擎就绪（热态常驻）"
-                if (warm or resident or worker_alive)
-                else "OmniVoice 本地引擎就绪（按需加载，当前未占显存）"
-            )
-            return {
-                "ok": True,
-                "backend": "omnivoice",
-                "latency_ms": int(round((perf_counter() - t0) * 1000)),
-                "detail": detail,
-                "warm": bool(warm or resident or worker_alive),
-                "resident_gpu_backend": self._resident_gpu_backend,
-            }
+                    warm = worker_alive = False
+            is_warm = bool(warm or worker_alive or self._resident_gpu_backend == "omnivoice")
+            detail = "OmniVoice 本地引擎就绪（热态常驻）" if is_warm else "OmniVoice 本地引擎就绪（按需加载，当前未占显存）"
+            return _reply(True, detail, warm=is_warm)
 
         if bid in ("cloud_tts", "realtime_live"):
-            pfn = profiles_fn or self._profiles_fn
-            ready, base_url, _ = _cloud_aliyun_ready(pfn)
+            ready, base_url, _ = _cloud_aliyun_ready(profiles_fn or self._profiles_fn)
             host = (urlsplit(base_url).hostname or "") if ready else ""
             model_name = DEFAULT_CLOUD_TTS_MODEL if bid == "cloud_tts" else DEFAULT_REALTIME_LIVE_MODEL
-            detail = (
-                redact_secrets(f"已就绪 ({host} · {model_name})")
-                if ready
-                else "未配置阿里云百炼凭据，请先在模型提供方中配置。"
-            )
-            return {
-                "ok": bool(ready),
-                "backend": bid,
-                "latency_ms": int(round((perf_counter() - t0) * 1000)),
-                "detail": detail,
-                "host": host,
-                "model": model_name,
-                "resident_gpu_backend": self._resident_gpu_backend,
-            }
+            detail = f"已就绪 ({host} · {model_name})" if ready else "未配置阿里云百炼凭据，请先在模型提供方中配置。"
+            return _reply(ready, detail, host=host, model=model_name)
 
         if bid == "smart_turn":
             try:
                 st_res = await asyncio.wait_for(asyncio.to_thread(_probe_smart_turn_sync), timeout=probe_timeout)
             except asyncio.TimeoutError:
                 st_meta = get_smart_turn_status()
-                return {
-                    "ok": False,
-                    "backend": "smart_turn",
-                    "latency_ms": int(round((perf_counter() - t0) * 1000)),
-                    "detail": f"{st_meta['model']} CPU ONNX 探针超时（>{probe_timeout:.1f}s）",
-                    "model": st_meta["model"],
-                    "runtime": st_meta["runtime"],
-                    "resident_gpu_backend": self._resident_gpu_backend,
-                }
+                return _reply(False, f"{st_meta['model']} CPU ONNX 探针超时（>{probe_timeout:.1f}s）",
+                              model=st_meta["model"], runtime=st_meta["runtime"])
             wall_ms = int(round((perf_counter() - t0) * 1000))
             infer_ms = int(st_res.get("inference_ms") or 0)
-            detail = st_res["detail"]
-            if st_res["ok"] and infer_ms <= 0:
-                detail = f"{st_res['model']} ONNX ready ({wall_ms}ms, 0 MiB VRAM)"
-            return {
-                "ok": bool(st_res["ok"]),
-                "backend": "smart_turn",
-                "latency_ms": infer_ms if (st_res["ok"] and infer_ms > 0) else wall_ms,
-                "detail": redact_secrets(detail),
-                "model": st_res["model"],
-                "runtime": st_res["runtime"],
-                "resident_gpu_backend": self._resident_gpu_backend,
-            }
+            detail = f"{st_res['model']} ONNX ready ({wall_ms}ms, 0 MiB VRAM)" if (st_res["ok"] and infer_ms <= 0) else st_res["detail"]
+            return _reply(st_res["ok"], detail, latency_ms=infer_ms if (st_res["ok"] and infer_ms > 0) else wall_ms,
+                          model=st_res["model"], runtime=st_res["runtime"])
 
         # streaming_local probe: async SSRF/DNS validation + no-redirect HTTP GET
         raw_url = self._streaming_url if streaming_url is None else streaming_url
@@ -684,21 +643,9 @@ class SpeechBackendRegistry:
                 timeout=probe_timeout,
             )
         except asyncio.TimeoutError:
-            return {
-                "ok": False,
-                "backend": "streaming_local",
-                "latency_ms": int(round((perf_counter() - t0) * 1000)),
-                "detail": "流式本地 TTS 地址 DNS 解析超时。",
-                "resident_gpu_backend": self._resident_gpu_backend,
-            }
+            return _reply(False, "流式本地 TTS 地址 DNS 解析超时。")
         if not target_url:
-            return {
-                "ok": False,
-                "backend": "streaming_local",
-                "latency_ms": int(round((perf_counter() - t0) * 1000)),
-                "detail": "尚未配置流式本地 TTS 服务地址。",
-                "resident_gpu_backend": self._resident_gpu_backend,
-            }
+            return _reply(False, "尚未配置流式本地 TTS 服务地址。")
 
         parsed = urlsplit(target_url)
         health_url = f"{parsed.scheme}://{parsed.netloc}/health"
@@ -707,16 +654,10 @@ class SpeechBackendRegistry:
             probe_urls.append(health_url)
 
         async def _probe_http(session: aiohttp.ClientSession) -> tuple[bool, str]:
-            last_status = 0
-            last_err = ""
+            last_status, last_err = 0, ""
             for idx, candidate in enumerate(probe_urls):
-                elapsed = perf_counter() - t0
-                rem = max(0.1, probe_timeout - elapsed)
-                async with session.get(
-                    candidate,
-                    allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=rem),
-                ) as resp:
+                rem = max(0.1, probe_timeout - (perf_counter() - t0))
+                async with session.get(candidate, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=rem)) as resp:
                     if 200 <= resp.status < 300:
                         return True, f"流式本地 TTS 连通正常 (HTTP {resp.status})"
                     if 300 <= resp.status < 400:
@@ -726,8 +667,7 @@ class SpeechBackendRegistry:
                     if idx == 0 and resp.status in (404, 405) and len(probe_urls) > 1:
                         continue
                     break
-            suffix = f": {last_err}" if last_err else ""
-            return False, redact_secrets(f"流式本地 TTS 返回 HTTP {last_status}{suffix}")
+            return False, f"流式本地 TTS 返回 HTTP {last_status}" + (f": {last_err}" if last_err else "")
 
         try:
             if http_client is not None:
@@ -736,16 +676,8 @@ class SpeechBackendRegistry:
                 async with aiohttp.ClientSession(trust_env=False) as session:
                     ok, detail = await _probe_http(session)
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
-            err_msg = redact_secrets(str(exc) or exc.__class__.__name__)
-            ok, detail = False, f"流式本地 TTS 连接失败: {err_msg}"
-
-        return {
-            "ok": bool(ok),
-            "backend": "streaming_local",
-            "latency_ms": int(round((perf_counter() - t0) * 1000)),
-            "detail": redact_secrets(detail),
-            "resident_gpu_backend": self._resident_gpu_backend,
-        }
+            ok, detail = False, f"流式本地 TTS 连接失败: {exc or exc.__class__.__name__}"
+        return _reply(ok, detail)
 
     @staticmethod
     async def _post_wav(

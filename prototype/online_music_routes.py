@@ -165,7 +165,7 @@ def install_online_music_routes(app, moss):
                         ctype = (upstream.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                         if not ctype.startswith("image/"):
                             _mark_cover_failed(mid)
-                            raise web.HTTPNotFound(text="上游封面不是有效的图片格式")
+                            raise web.HTTPBadGateway(text="上游封面不是有效的图片格式")
                         raw = await upstream.content.read(4 * 1024 * 1024 + 1)
                         if len(raw) > 4 * 1024 * 1024:
                             _mark_cover_failed(mid)

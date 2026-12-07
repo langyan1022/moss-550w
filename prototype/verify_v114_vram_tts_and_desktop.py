@@ -711,6 +711,21 @@ def verify_m5_zero_prefix(root: Path) -> None:
     gen.close()  # Early GeneratorExit MUST close worker to prevent pipe desync
     assert len(closed_calls) == 1, f"Expected worker close on GeneratorExit, got {closed_calls}"
 
+    # Cooperative cancel_event drain MUST keep warm CUDA worker alive (NOT killed by OSError catch!)
+    closed_calls.clear()
+    client._ensure_started = lambda: _make_fake_proc([b"\x01\x02", b"\x03\x04"])
+    coop_ev = threading.Event()
+    coop_gen = client.synthesize_stream_pcm16("协作取消测试", cancel_event=coop_ev)
+    assert next(coop_gen) == b"\x01\x02"
+    coop_ev.set()
+    try:
+        list(coop_gen)
+    except ConnectionAbortedError:
+        pass
+    else:
+        raise AssertionError("Cooperative cancel must raise ConnectionAbortedError after draining pipe")
+    assert closed_calls == [], f"Cooperative cancel must keep warm CUDA worker alive, got close={closed_calls}"
+
     # Verify stream_engine_pcm16_async drains generator to completion on mid-stream disconnect (no GeneratorExit)
     drained = []
 
