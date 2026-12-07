@@ -124,3 +124,183 @@ export function buildSimulatedWavBlob(durationSec = 0.65) {
   }
   return encodePcmWav([samples], sampleRate);
 }
+
+const GIB = 1024 ** 3;
+
+export function buildSimDevice(simHw, time = new Date()) {
+  const usedRatio = simHw.vramUsedMib / simHw.vramTotalMib;
+  return {
+    cpu_percent: Math.round(simHw.cpu),
+    memory: {
+      available: Math.round(simHw.ramAvailGb * GIB),
+      total: Math.round(simHw.ramTotalGb * GIB),
+    },
+    gpu: {
+      name: 'RTX 3070 Ti Laptop',
+      percent: Math.round(Math.min(99, Math.max(8, usedRatio * 92))),
+      vram_used_mib: Math.round(simHw.vramUsedMib),
+      vram_total_mib: simHw.vramTotalMib,
+      memory_used_mb: Math.round(simHw.vramUsedMib),
+      memory_total_mb: simHw.vramTotalMib,
+      temperature_c: Math.round(simHw.gpuTemp),
+    },
+    battery: {
+      present: true,
+      percent: Math.round(simHw.bat),
+      ac: Boolean(simHw.ac),
+      charging: Boolean(simHw.charging),
+    },
+    disk: {
+      drive: 'C:',
+      free: Math.round(simHw.diskFreeGb * GIB),
+      total: Math.round(simHw.diskTotalGb * GIB),
+    },
+    sampled_at: time.toISOString(),
+  };
+}
+
+export function buildSimTurnsForBeat(beat) {
+  const now = Date.now();
+  const base = [
+    {
+      id: 'sim-turn-1',
+      chat_id: 'sim-chat-01',
+      created_at: new Date(now - 95000).toISOString(),
+      replied_at: new Date(now - 93000).toISOString(),
+      user: '汇报当前 550W 主机状态、电量与可用内存。',
+      status: 'replied',
+      source: 'context',
+      reply: '本机 550W 核心在线。处理器负载 **24%**，可用内存 **20.4 GiB / 32 GiB**，电池 **96%**（外接供电）。\n\n```json\n{\n  "node": "550W-CN-01",\n  "vram_budget_mib": 8192,\n  "status": "NOMINAL"\n}\n```',
+      local_overview: [
+        { kind: 'clock', reply: '2026年12月06日 · 标称时钟同步' },
+        { kind: 'battery', reply: '电量 96%（外接供电）' },
+        { kind: 'volume', reply: '系统音量 64%' },
+      ],
+      trace: {
+        route: 'local',
+        provider: 'local',
+        model: 'direct-telemetry',
+        reply_ms: 42,
+        tools: [{ name: 'host_status', label: '本机硬件遥测', ms: 18 }],
+        soul_hits: [{ key: 'tone', value: '550W 简洁回报' }],
+        sag_hits: [{ id: 101, title: '550W 光学传感器规格' }],
+        rsi_applied: [],
+        rsi_suppressed: [],
+      },
+      suggestions: [
+        { label: '查询上海明日天气', prompt: '明天上海天气怎么样？', kind: 'weather' },
+        { label: '点播流浪地球原声', prompt: '播放带你去流浪', kind: 'media' },
+        { label: '创建巡检草稿', prompt: '保存一份草稿：550W 冷却与显存巡检清单', kind: 'system' },
+      ],
+      cloud_requests: { total: 0, by_provider: {} },
+    },
+    {
+      id: 'sim-turn-2',
+      chat_id: 'sim-chat-01',
+      created_at: new Date(now - 42000).toISOString(),
+      replied_at: new Date(now - 40000).toISOString(),
+      user: '明天上海天气怎么样？',
+      status: 'replied',
+      source: 'weather',
+      reply: '上海明天局部多云，最低 **11 °C**，最高 **18 °C**，降水概率 **20%**，东北风 14.2 km/h。',
+      weather: {
+        source: '中国气象局 NMC',
+        city: '上海',
+        location_kind: 'city',
+        latitude: 31.2304,
+        longitude: 121.4737,
+        date: '2026-12-07',
+        condition: '局部多云',
+        temperature_min: 11,
+        temperature_max: 18,
+        precipitation_probability: 20,
+        wind_speed: 14.2,
+        days: [
+          { date: '2026-12-06', code: 1, condition: '大致晴朗', temperature_min: 10, temperature_max: 19, precipitation_probability: 10 },
+          { date: '2026-12-07', code: 2, condition: '局部多云', temperature_min: 11, temperature_max: 18, precipitation_probability: 20 },
+          { date: '2026-12-08', code: 61, condition: '小雨', temperature_min: 9, temperature_max: 15, precipitation_probability: 65 },
+        ],
+      },
+      trace: {
+        route: 'direct_rule',
+        provider: 'nmc',
+        model: 'weather-forecast',
+        reply_ms: 116,
+        tools: [{ name: 'weather_forecast', label: '气象局预报查询', ms: 102 }],
+        soul_hits: [],
+        sag_hits: [],
+        rsi_applied: [],
+        rsi_suppressed: [],
+      },
+      cloud_requests: { total: 0, by_provider: {} },
+    },
+  ];
+
+  if (beat.id === 'thinking') {
+    base.push({
+      id: 'sim-turn-3',
+      chat_id: 'sim-chat-01',
+      created_at: new Date(now - 2500).toISOString(),
+      user: '交叉比对 SAG 知识图谱与本机语音显存策略。',
+      status: 'thinking',
+      partial_reply: '正在检索 SAG 知识图谱并核对 8GiB 显存互斥槽位…',
+      tool_trace: [
+        { name: 'sag_search', label: 'SAG 知识图谱检索', status: 'ok', ms: 34 },
+        { name: 'vram_probe', label: '显存占用探测', status: 'running', ms: 0 },
+      ],
+    });
+  } else if (beat.id === 'speaking') {
+    base.push({
+      id: 'sim-turn-3',
+      chat_id: 'sim-chat-01',
+      created_at: new Date(now - 4500).toISOString(),
+      replied_at: new Date(now - 1000).toISOString(),
+      user: '简短播报 550W 值守状态。',
+      status: 'replied',
+      reply: '550W 光学单眼与语音引擎全链路标称，随时待命执行操作员指令。',
+      trace: { route: 'cloud', provider: 'deepseek', model: 'deepseek-chat', reply_ms: 380, tools: [] },
+      cloud_requests: { total: 1, by_provider: { deepseek: 1 } },
+    });
+  } else if (beat.warnDraft) {
+    base.push({
+      id: 'sim-turn-3',
+      chat_id: 'sim-chat-01',
+      created_at: new Date(now - 5000).toISOString(),
+      user: '保存一份本地草稿：高负载散热与显存互斥核对清单',
+      status: 'pending',
+      preview: '高负载散热与显存互斥核对清单',
+    });
+  } else if (beat.linkLost) {
+    base.push({
+      id: 'sim-turn-3',
+      chat_id: 'sim-chat-01',
+      created_at: new Date(now - 3000).toISOString(),
+      user: '同步长期记忆并刷新后端遥测链路。',
+      status: 'error',
+      error: '本机服务 127.0.0.1:18221 暂不可达，已切入离线演练保护。',
+    });
+  }
+  return base;
+}
+
+export function buildSimLiveOps(simBeat) {
+  const isThinking = simBeat.id === 'thinking';
+  const activeTools = isThinking
+    ? [
+        { name: 'sag_search', label: 'SAG 知识图谱检索', status: 'ok', ms: 34 },
+        { name: 'vram_probe', label: '显存占用探测', status: 'running', ms: 0 },
+      ]
+    : [];
+  return {
+    phase: simBeat.phase,
+    active_tools: activeTools,
+    thinking: isThinking
+      ? {
+          active: true,
+          stage: 'tools',
+          stages: ['perceive', 'memory', 'route', 'tools', 'synthesize', 'affect'],
+          active_tools: ['sag_search', 'vram_probe'],
+        }
+      : { active: false, stage: 'idle', stages: [], active_tools: [] },
+  };
+}

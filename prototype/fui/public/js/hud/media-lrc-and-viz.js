@@ -3,67 +3,17 @@
  * Pure helper module: zero bare DOM queries, zero canvas blur, zero solid-white blobs.
  */
 import { drawOrbit, drawSpectrum } from '../../vendor/fui-audio.js';
+import {
+  findLrcLine,
+  formatMmSs,
+  parseLrc as parseLrcCore,
+} from '../../../../fui-core/speech-utils.js';
 
-/** Format seconds into zero-padded MM:SS. */
-export function formatMmSs(sec) {
-  if (!Number.isFinite(sec)) return '00:00';
-  const s = Math.max(0, Math.floor(sec));
-  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-}
+export { formatMmSs, findLrcLine };
 
-/**
- * Parse raw LRC text or normalize an array of `{ time, text }` lyric entries.
- * Returns sorted `[{ time, text }]` entries.
- */
+/** Parse raw LRC text or normalize `{ time, text }` entries (retaining blank interlude lines). */
 export function parseLrc(raw) {
-  if (Array.isArray(raw)) {
-    return raw
-      .filter((item) => item && typeof item === 'object')
-      .map((item) => ({
-        time: Number.isFinite(Number(item.time)) ? Number(item.time) : (Number(item.time_s) || 0),
-        text: String(item.text ?? '').trim(),
-      }))
-      .sort((a, b) => a.time - b.time);
-  }
-  if (typeof raw !== 'string' || !raw.trim()) return [];
-
-  const tagRe = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
-  const out = [];
-  for (const line of raw.split(/\r?\n/)) {
-    tagRe.lastIndex = 0;
-    const times = [];
-    let match;
-    while ((match = tagRe.exec(line)) !== null) {
-      const mins = Number(match[1]);
-      const secs = Number(match[2]);
-      const fracRaw = match[3] || '';
-      const frac = fracRaw ? Number(fracRaw) / (10 ** fracRaw.length) : 0;
-      times.push(mins * 60 + secs + frac);
-    }
-    if (!times.length) continue;
-    const text = line.replace(tagRe, '').trim();
-    for (const time of times) out.push({ time, text });
-  }
-  return out.sort((a, b) => a.time - b.time);
-}
-
-/** Locate the active lyric line and next line for playback timestamp `sec`. */
-export function findLrcLine(lines, sec) {
-  if (!Array.isArray(lines) || !lines.length) {
-    return { index: -1, line: '', nextLine: '' };
-  }
-  const tSec = Number.isFinite(Number(sec)) ? Number(sec) : 0;
-  let idx = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if ((Number(lines[i]?.time) || 0) <= tSec + 0.15) idx = i;
-    else break;
-  }
-  if (idx < 0) idx = 0;
-  return {
-    index: idx,
-    line: String(lines[idx]?.text || ''),
-    nextLine: String(lines[idx + 1]?.text || ''),
-  };
+  return parseLrcCore(raw, { keepEmpty: true });
 }
 
 function drawPlayhead(ctx, width, height, progress) {

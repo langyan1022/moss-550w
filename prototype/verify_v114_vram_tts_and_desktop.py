@@ -602,7 +602,10 @@ def verify_m5_zero_prefix(root: Path) -> None:
     we2_vox = (ROOT / "fui-we2" / "js" / "telemetry-vox.js").read_text(encoding="utf-8")
     assert "/api/speak-stream" in we2_api and "speakStream" in we2_api, "WE2 api.js must expose speakStream"
     assert "playStreamedSegment" in we2_vox and "splitLongPiece" in we2_vox, "WE2 telemetry-vox.js must stream and bound segments"
-    assert "speech-delivery.js" in we2_vox and "moss.speech.speed" in we2_vox, "WE2 must reuse speech-delivery.js and wire speech speed"
+    fui_core_speech = (ROOT / "fui-core" / "speech-utils.js").read_text(encoding="utf-8")
+    assert "speech-delivery.js" in we2_vox and "speech-utils.js" in we2_vox and "moss.speech.speed" in fui_core_speech, (
+        "WE2 must reuse speech-delivery.js and shared fui-core speech speed"
+    )
 
     # Verify m5_prosody_dsp normalization, balanced single-clause splitting, speed scaling, and streaming WSOLA
     from m5_prosody_dsp import (

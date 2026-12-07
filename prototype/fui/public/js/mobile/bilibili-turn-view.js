@@ -2,10 +2,13 @@
  * Inline Bilibili Video Player for Mobile PWA Turn Bubbles.
  * Zero new drawers/modals; uses injected doc (zero bare DOM queries).
  */
-import { buildBilibiliEmbedSrc, isTrustedBilibiliEmbed } from '../hud/media-embed-deck.js';
+import {
+  buildBilibiliEmbedSrc,
+  isTrustedBilibiliUrl as isTrustedBilibiliEmbed,
+  resolveBvid,
+} from '../../../../fui-core/media-utils.js';
 import { t } from '../i18n.js';
 
-const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
 const danmakuByTurn = new Map();
 
 function saveTurnDanmaku(key, val) {
@@ -13,20 +16,6 @@ function saveTurnDanmaku(key, val) {
   if (danmakuByTurn.has(key)) danmakuByTurn.delete(key);
   danmakuByTurn.set(key, Boolean(val));
   if (danmakuByTurn.size > 64) danmakuByTurn.delete(danmakuByTurn.keys().next().value);
-}
-
-function resolveBvid(item) {
-  if (!item || typeof item !== 'object') return '';
-  if (item.embed_url && !isTrustedBilibiliEmbed(item.embed_url)) return '';
-  const direct = String(item.bvid || '').trim();
-  if (BVID_RE.test(direct)) return direct;
-  if (!isTrustedBilibiliEmbed(item.embed_url)) return '';
-  try {
-    const fromUrl = (new URL(item.embed_url).searchParams.get('bvid') || '').trim();
-    return BVID_RE.test(fromUrl) ? fromUrl : '';
-  } catch {
-    return '';
-  }
 }
 
 function isBilibiliItem(item, media) {

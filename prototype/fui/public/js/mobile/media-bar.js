@@ -9,15 +9,10 @@
  * Factory-injected DOM & callbacks — zero direct DOM ID lookups.
  */
 
+import { findLrcLine, formatMmSs as formatSec } from '../../../../fui-core/speech-utils.js';
+
 const MOBILE_SLEEP_STEPS = [0, 15, 30, 60];
 const MOBILE_SPEEDS = [1, 1.25, 1.5, 2];
-
-function formatSec(sec) {
-  const s = Math.max(0, Math.floor(Number(sec) || 0));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
-}
 
 export function createMobileMediaBar({
   mediaBar,
@@ -191,12 +186,7 @@ export function createMobileMediaBar({
 
   function syncMobileLrc(sec) {
     if (!mediaLrc || !mobileLrcLines.length) return;
-    let idx = 0;
-    for (let i = 0; i < mobileLrcLines.length; i++) {
-      if (mobileLrcLines[i].time <= sec + 0.15) idx = i;
-      else break;
-    }
-    mediaLrc.textContent = mobileLrcLines[idx]?.text || '';
+    mediaLrc.textContent = findLrcLine(mobileLrcLines, sec).line;
   }
 
   function loadMobileLyrics(sel) {

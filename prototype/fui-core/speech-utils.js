@@ -97,16 +97,23 @@ export function resolveTurnSpeakOpts(turn) {
   return { emotion, category };
 }
 
+/** Format seconds into zero-padded MM:SS. */
+export function formatMmSs(sec) {
+  if (!Number.isFinite(Number(sec))) return '00:00';
+  const s = Math.max(0, Math.floor(Number(sec)));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
 /** Parse raw LRC string or normalized array into sorted [{ time, text }]. */
-export function parseLrc(raw) {
+export function parseLrc(raw, { keepEmpty = false } = {}) {
   if (Array.isArray(raw)) {
-    return raw
+    const mapped = raw
       .filter((item) => item && typeof item === 'object')
       .map((item) => ({
         time: Number.isFinite(Number(item.time)) ? Number(item.time) : (Number(item.time_s) || 0),
         text: String(item.text ?? '').trim(),
-      }))
-      .filter((item) => item.text)
+      }));
+    return (keepEmpty ? mapped : mapped.filter((item) => item.text))
       .sort((a, b) => a.time - b.time);
   }
   if (typeof raw !== 'string' || !raw.trim()) return [];
@@ -125,7 +132,7 @@ export function parseLrc(raw) {
     }
     if (!times.length) continue;
     const text = line.replace(tagRe, '').trim();
-    if (!text) continue;
+    if (!keepEmpty && !text) continue;
     for (const time of times) out.push({ time, text });
   }
   return out.sort((a, b) => a.time - b.time);

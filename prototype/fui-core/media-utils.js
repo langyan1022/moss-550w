@@ -25,9 +25,11 @@ export function isTrustedBilibiliUrl(url) {
 }
 
 export function resolveBvid(item) {
-  const direct = String(item?.bvid || '').trim();
+  if (!item || typeof item !== 'object') return '';
+  if (item.embed_url && !isTrustedBilibiliUrl(item.embed_url)) return '';
+  const direct = String(item.bvid || '').trim();
   if (BVID_RE.test(direct)) return direct;
-  const candidate = String(item?.embed_url || item?.url || '').trim();
+  const candidate = String(item.embed_url || item.url || '').trim();
   if (!candidate || !isTrustedBilibiliUrl(candidate)) return '';
   try {
     const fromUrl = (new URL(candidate).searchParams.get('bvid') || '').trim();

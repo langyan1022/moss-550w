@@ -14,13 +14,8 @@ import { applyLocale, getLocale, localized, onLocaleChange } from './i18n-we2.js
 import { Wire } from '../vendor/we2/we2-wire.js';
 import { catalogue, models } from '../vendor/we2/we2-wire-models.js';
 import { createFloatingProjectionStage } from './bay-floating-stage.js';
-
-const FMT_TIME = (sec) => {
-  const s = Math.max(0, Math.floor(Number(sec) || 0));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
-};
+import { formatMmSs as FMT_TIME } from '../../fui-core/speech-utils.js';
+import { isTrustedBilibiliUrl } from '../../fui-core/media-utils.js';
 
 function safeUrl(raw) {
   const s = String(raw || '').trim();
@@ -31,15 +26,6 @@ function safeUrl(raw) {
     if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
   } catch { /* ignore */ }
   return '';
-}
-
-function isTrustedBilibiliUrl(raw) {
-  try {
-    const u = new URL(String(raw || '').trim());
-    return u.protocol === 'https:' && u.hostname === 'player.bilibili.com' && u.pathname.startsWith('/player.html');
-  } catch {
-    return false;
-  }
 }
 
 export function createOpticalBay(_legacyHostEl, {

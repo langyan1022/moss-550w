@@ -116,7 +116,9 @@ FILE_LINE_LIMITS = {
     "fui-core/speech-utils.js": 240,
     "fui-core/audio-routing.js": 200,
     "fui-core/media-utils.js": 120,
-    "fui-we2/js/api-sim-fixtures.js": 200,
+    "fui-we2/js/api.js": 2250,
+    "fui-we2/js/api-sim-fixtures.js": 340,
+    "fui-we2/js/api-admin-ops.js": 850,
     "fui-we2/styles/we2-core.css": 2200,
     "fui-we2/styles/we2-panels.css": 2250,
     "fui-we2/styles/we2-cinema.css": 3200,
@@ -483,8 +485,9 @@ _JS_FORBIDDEN_EVAL_RE = re.compile(r"\b(?:eval|new\s+Function)\s*\(")
 def audit_js_esm_hygiene(fui_public: Path = FUI_PUBLIC) -> dict:
     """Verify relative ESM imports exist, zero circular ESM dependencies, and zero eval/new Function in WE1 + WE2 + fui-core."""
     js_dir = fui_public / "js"
-    core_dir = ROOT / "fui-core"
-    we2_dir = ROOT / "fui-we2"
+    is_default_root = fui_public.resolve() == FUI_PUBLIC.resolve()
+    core_dir = (ROOT / "fui-core") if is_default_root else (fui_public / "fui-core")
+    we2_dir = (ROOT / "fui-we2") if is_default_root else (fui_public / "fui-we2")
     we2_js_dir = we2_dir / "js"
     js_files = (
         (sorted(js_dir.rglob("*.js")) if js_dir.is_dir() else [])
