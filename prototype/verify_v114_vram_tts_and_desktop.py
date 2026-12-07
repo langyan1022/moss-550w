@@ -558,6 +558,11 @@ def verify_m5_zero_prefix(root: Path) -> None:
         probe = asyncio.run(reg.probe_backend("cpu_onnx"))
         assert probe["ok"] and probe["model_type"] == "m5" and "0 MiB VRAM" in probe["detail"], probe
     assert M5ZeroPrefixRuntime is not None
+    # Verify frontend fetchWavResponse accepts CPU-ONNX / StreamingLocal / CloudTTS / OmniVoice headers
+    voice_utils = (ROOT / "fui" / "public" / "js" / "voice-audio-utils.js").read_text(encoding="utf-8")
+    for hdr in ("OmniVoice", "CPU-ONNX", "StreamingLocal", "CloudTTS"):
+        assert hdr in voice_utils, f"Missing valid X-MOSS-Voice header {hdr} in voice-audio-utils.js"
+    assert "!== 'OmniVoice'" not in voice_utils, "fetchWavResponse must not hard-reject non-OmniVoice backends"
     print("  [OK] M5 zero-prefix CPU ONNX discovery, control-token sanitization, streaming split, and probe")
 
 

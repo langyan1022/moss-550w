@@ -298,13 +298,15 @@ export function requestVoice(text, category, preferCached, signal, space, emotio
   });
 }
 
+const VALID_VOICE_HEADERS = new Set(['OmniVoice', 'CPU-ONNX', 'StreamingLocal', 'CloudTTS']);
+
 export async function fetchWavResponse(text, category, space, signal, preferCached = undefined, emotion = undefined) {
   const resp = await requestVoice(text, category, preferCached, signal, space, emotion);
   if (!resp.ok || resp.status === 204 ||
-      resp.headers.get('X-MOSS-Voice') !== 'OmniVoice' ||
+      !VALID_VOICE_HEADERS.has(resp.headers.get('X-MOSS-Voice')) ||
       !resp.headers.get('Content-Type')?.startsWith('audio/wav')) {
     await resp.body?.cancel();
-    throw new Error('OmniVoice did not return WAV audio');
+    throw new Error('Speech backend did not return WAV audio');
   }
   return resp;
 }
