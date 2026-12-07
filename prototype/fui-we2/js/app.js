@@ -185,8 +185,8 @@ let phaseHint = '';
 let activeCaption = '';
 let lastPlateState = 'ok';
 let lastSpokenTurnId = '';
-let lastAutoMediaKey = '';
-const seenWireframeTurnIds = new Set();
+let lastSpeechSyncPhase = '';
+const seenAutoTurnKeys = new Set();
 let activePulseAlert = null;
 let prefsSyncedForCode = '';
 let geoWeatherLoadedForMode = '';
@@ -382,6 +382,13 @@ function updatePlate() {
   dialogue?.setPhase?.(phase);
   opsRail?.setPhase?.(phase);
   cinemaRadial?.setPhase?.(phase);
+  if (phase !== lastSpeechSyncPhase) {
+    lastSpeechSyncPhase = phase;
+    opticalBay?.notifySpeechState?.({
+      active: phase === 'speaking',
+      preparing: phase === 'thinking',
+    });
+  }
   if (txrxEl) {
     txrxEl.dataset.activity = phase === 'thinking' || phase === 'listening' || phase === 'speaking'
       ? 'active'
@@ -543,16 +550,88 @@ api = createWe2Api({
 
     if (meta?.initial) {
       turns.forEach((t) => {
-        if (t?.id && Array.isArray(t.wireframes) && t.wireframes.length) {
-          seenWireframeTurnIds.add(t.id);
-        }
+        if (!t?.id) return;
+        if (Array.isArray(t.wireframes)) t.wireframes.forEach((w) => { if (w?.id) seenAutoTurnKeys.add(`${t.id}:wire:${w.id}`); });
+        if (t.weather) seenAutoTurnKeys.add(`${t.id}:weather`);
+        if (Array.isArray(t.local_overview) && t.local_overview.length) seenAutoTurnKeys.add(`${t.id}:host`);
+        if (t.document || t.dossier) seenAutoTurnKeys.add(`${t.id}:doc`);
+        if (t.media?.selected) seenAutoTurnKeys.add(`${t.id}:media:${t.media.selected.media_id || t.media.selected.title || ''}`);
       });
-    } else if (last?.id && Array.isArray(last.wireframes) && last.wireframes.length && !seenWireframeTurnIds.has(last.id)) {
-      seenWireframeTurnIds.add(last.id);
-      const wf = last.wireframes[0];
-      if (wf && wf.id) {
-        opticalBay?.openWireframe?.(wf, { list: last.wireframes, autoAnimate: true });
-        if (isNarrowViewport()) setMobileView('ops');
+    } else if (last?.id) {
+      let staggerIdx = 0;
+      const nextStagger = () => (staggerIdx++) * 130;
+
+      // 1) Multi-card 3D Engineering Wireframe hits (up to 2 distinct models per turn!)
+      if (Array.isArray(last.wireframes) && last.wireframes.length) {
+        const picked = [];
+        for (const wf of last.wireframes) {
+          if (!wf?.id || picked.some((x) => x.id === wf.id)) continue;
+          picked.push(wf);
+          if (picked.length >= 2) break;
+        }
+        picked.forEach((wf) => {
+          const k = `${last.id}:wire:${wf.id}`;
+          if (seenAutoTurnKeys.has(k)) return;
+          seenAutoTurnKeys.add(k);
+          opticalBay?.openWireframe?.(wf, { list: last.wireframes, autoAnimate: true, auto: true, staggerMs: nextStagger() });
+        });
+      }
+
+      // 2) Weather telemetry floating projection card
+      if (last.weather && typeof last.weather === 'object' && !seenAutoTurnKeys.has(`${last.id}:weather`)) {
+        seenAutoTurnKeys.add(`${last.id}:weather`);
+        const w = last.weather;
+        const city = w.city || w.location || '本地气象';
+        const range = (w.temperature_min != null && w.temperature_max != null)
+          ? `${w.temperature_min}°C ~ ${w.temperature_max}°C`
+          : (w.temperature != null ? `${w.temperature}°C` : '');
+        opticalBay?.openDossier?.({
+          id: `weather:${last.id || city}`,
+          kind: 'forecast',
+          format: 'METEO',
+          title: `${city} · 气象遥测预报`,
+          subtitle: [w.date, w.condition, range].filter(Boolean).join(' · '),
+          weather: w,
+        }, { auto: true, staggerMs: nextStagger() });
+      }
+
+      // 3) Host overview telemetry floating card
+      const overview = Array.isArray(last.local_overview) && last.local_overview.length ? last.local_overview : [];
+      if (overview.length && !seenAutoTurnKeys.has(`${last.id}:host`)) {
+        seenAutoTurnKeys.add(`${last.id}:host`);
+        opticalBay?.openDossier?.({
+          id: `host:${last.id}`,
+          kind: 'status',
+          format: 'TELEM',
+          title: '本机态势快照 · HOST OVERVIEW',
+          subtitle: `${overview.length} 项遥测通道`,
+          items: overview,
+        }, { auto: true, staggerMs: nextStagger() });
+      }
+
+      // 4) Explicit document / dossier attachment
+      const docObj = last.document || last.dossier || null;
+      if (docObj && typeof docObj === 'object' && (docObj.content || docObj.blocks || docObj.url) && !seenAutoTurnKeys.has(`${last.id}:doc`)) {
+        seenAutoTurnKeys.add(`${last.id}:doc`);
+        opticalBay?.openDossier?.({
+          id: `doc:${last.id}`,
+          title: docObj.title || docObj.filename || docObj.name || '图文档案',
+          format: docObj.format || 'DOC',
+          content: docObj.content || docObj.text || '',
+          blocks: Array.isArray(docObj.blocks) ? docObj.blocks : null,
+          url: docObj.url || docObj.href || '',
+        }, { auto: true, staggerMs: nextStagger() });
+      }
+
+      // 5) Autoplay media card (stays open while playing, softly retires after playback finishes)
+      if (last.media?.selected && last.media.autoplay) {
+        const mk = `${last.id}:media:${last.media.selected.media_id || last.media.selected.title || ''}`;
+        if (!seenAutoTurnKeys.has(mk)) {
+          seenAutoTurnKeys.add(mk);
+          const ctx = { turn_id: last.id, chat_id: state?.chat_id, turnId: last.id, chatId: state?.chat_id };
+          if (opticalBay) opticalBay.openMedia(last.media, ctx, { auto: true, staggerMs: nextStagger() });
+          else telemetryVox?.showMedia?.(last.media, ctx);
+        }
       }
     }
 
@@ -570,21 +649,6 @@ api = createWe2Api({
         } else {
           void telemetryVox.speak(last.reply, { emotion: last.emotion?.id || '' });
         }
-      }
-    }
-
-    if (!meta?.initial && last?.media?.selected && last.media.autoplay) {
-      const mediaKey = `${last.id}:${last.media.selected.media_id || last.media.selected.title || ''}`;
-      if (mediaKey !== lastAutoMediaKey) {
-        lastAutoMediaKey = mediaKey;
-        const ctx = {
-          turn_id: last.id,
-          chat_id: state?.chat_id,
-          turnId: last.id,
-          chatId: state?.chat_id,
-        };
-        if (opticalBay) opticalBay.openMedia(last.media, ctx);
-        else telemetryVox?.showMedia?.(last.media, ctx);
       }
     }
 
@@ -756,21 +820,24 @@ telemetryVox = createTelemetryVox({
     updatePlate();
   },
   onOpenViewer(payload) {
-    if (opticalBay?.openPayload?.(payload)) {
-      if (isNarrowViewport()) setMobileView('ops');
-    } else {
+    if (!opticalBay?.openPayload?.(payload)) {
       modals?.openViewer?.(payload);
     }
   },
   onOpenCityPicker(ctx) {
     if (ctx?.weather) {
       const city = ctx.geo?.city || ctx.geo?.name || ctx.weather?.city || '当前站点';
-      modals?.openViewer?.({
+      const payload = {
+        id: `weather:live:${city}`,
         kind: 'forecast',
+        format: 'METEO',
         title: `${city} · 气象遥测与多日预报`,
         weather: ctx.weather,
         geo: ctx.geo || {},
-      });
+      };
+      if (!opticalBay?.openPayload?.(payload)) {
+        modals?.openViewer?.(payload);
+      }
     } else {
       modals?.openSettings?.('geo');
     }
@@ -888,12 +955,9 @@ dialogue = createDialogueView(dialogueRoot, {
     } else {
       telemetryVox?.showMedia?.(media, turnContext);
     }
-    if (isNarrowViewport()) setMobileView('ops');
   },
   onOpenViewer(payload) {
-    if (opticalBay?.openPayload?.(payload)) {
-      if (isNarrowViewport()) setMobileView('ops');
-    } else {
+    if (!opticalBay?.openPayload?.(payload)) {
       modals?.openViewer?.(payload);
     }
   },
@@ -983,36 +1047,10 @@ opsRail = createOpsRail(opsRoot, {
   onLog: appendSystemLog,
 });
 
-// 10b. Mount Independent North-Arc Optical Review Bay (Media / Image / Archival Dossier)
-opticalBay = createOpticalBay(opsRail?.getBayHostEl?.(), {
-  api,
+// 10b. Mount Independent Multi-Card Floating Optical Projection Bay (Media / Image / Dossier / 3D Wireframes)
+opticalBay = createOpticalBay(null, {
+  anchorBtn: bayBtn,
   telemetryVox,
-  onActivateBay(deck) {
-    opsRail?.setActiveTab?.('bay');
-    opsRail?.setBayBadge?.(true, deck === 'media' ? 'ok' : 'live');
-    if (bayBtn) bayBtn.setAttribute('aria-pressed', 'true');
-    opticalBay?.setVisible?.(true);
-    if (isNarrowViewport()) setMobileView('ops');
-  },
-  onCloseBay() {
-    if (getLayout() === 'cinema-stage') {
-      document.body.dataset.drawerOpen = 'false';
-      const tog = document.querySelector('[data-ops-drawer-toggle]');
-      if (tog) { tog.textContent = '▾'; tog.setAttribute('aria-expanded', 'false'); }
-      opsRail?.setActiveTab?.('ops', { openDrawer: false });
-      if (bayBtn) bayBtn.setAttribute('aria-pressed', 'false');
-      opticalBay?.setVisible?.(false);
-      return;
-    }
-    opsRail?.setActiveTab?.('ops');
-    if (bayBtn) bayBtn.setAttribute('aria-pressed', 'false');
-    opticalBay?.setVisible?.(false);
-  },
-  onAssetsReady({ mediaCount = 0, imageCount = 0, dossierCount = 0, wireframeCount = 0 } = {}) {
-    if (mediaCount || imageCount || dossierCount || wireframeCount) {
-      opsRail?.setBayBadge?.(true, mediaCount ? 'ok' : 'live');
-    }
-  },
   onSendPrompt(text) {
     if (text) void dialogue?.submitText?.(text);
   },
@@ -1020,12 +1058,6 @@ opticalBay = createOpticalBay(opsRail?.getBayHostEl?.(), {
     modals?.showToast?.(msg, tone);
   },
   onLog: appendSystemLog,
-});
-
-window.addEventListener('moss-ops-tab-change', (ev) => {
-  const isBay = ev?.detail?.tab === 'bay';
-  if (bayBtn) bayBtn.setAttribute('aria-pressed', String(isBay));
-  opticalBay?.setVisible?.(isBay);
 });
 
 // 11. Cinema Right-Flank 8-Sector Radial Matrix + TH/RX/CH Bulletins + Draggable B Dialogue
@@ -1377,27 +1409,7 @@ langBtn?.addEventListener('click', () => {
 });
 badgeBtn?.addEventListener('click', () => badgeModal?.open?.({ mode: 'dual' }));
 bayBtn?.addEventListener('click', () => {
-  if (getLayout() === 'cinema-stage') {
-    const isDrawerBay = document.body.dataset.drawerOpen === 'true' && opsRail?.getActiveTab?.() === 'bay';
-    if (isDrawerBay) {
-      document.body.dataset.drawerOpen = 'false';
-      const tog = document.querySelector('[data-ops-drawer-toggle]');
-      if (tog) { tog.textContent = '▾'; tog.setAttribute('aria-expanded', 'false'); }
-      opsRail?.setActiveTab?.('ops', { openDrawer: false });
-      if (bayBtn) bayBtn.setAttribute('aria-pressed', 'false');
-      opticalBay?.setVisible?.(false);
-    } else {
-      document.body.dataset.drawerOpen = 'true';
-      opsRail?.setActiveTab?.('bay', { openDrawer: true });
-    }
-    return;
-  }
-  if (opsRail?.getActiveTab?.() === 'bay') {
-    opsRail.setActiveTab('ops');
-  } else {
-    opsRail?.setActiveTab?.('bay');
-    if (isNarrowViewport()) setMobileView('ops');
-  }
+  opticalBay?.toggleLauncher?.();
 });
 brainBtn?.addEventListener('click', () => {
   if (isAdmin()) brainHub?.open?.('soul');

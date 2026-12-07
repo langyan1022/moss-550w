@@ -4159,37 +4159,7 @@ html[data-frozen="true"] .we2-id-photo__img--reveal {
    Right-Wing Top ∞ NEURAL Quantum Core + Independent WE2 Optical Review Bay
    ========================================================================== */
 
-/* Right-wing width stays fixed & uniform across all 5 tabs (user-resizable via left edge) */
-
-.we2-ops__tab--bay {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-}
-
-.we2-ops__bay-dot {
-  width: 5px;
-  height: 5px;
-  background: var(--we2-ueg);
-  flex: none;
-}
-.we2-ops__bay-dot[data-state="ok"] { background: var(--we2-ok); }
-.we2-ops__bay-dot[hidden] { display: none; }
-
-.we2-ops__pane--bay {
-  padding: 0;
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.we2-bay-mount {
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
+/* Right-wing width stays fixed & uniform across all 4 tabs (OPS/BRAIN/CHATS/LOGS, user-resizable via left edge) */
 
 /* 01 ∞ NEURAL Quantum Brain Hero in Right Wing Top */
 .we2-ops-inf-modes .we2-key {
@@ -4411,90 +4381,469 @@ html[data-frozen="true"] .we2-id-photo__img--reveal {
 }
 .we2-inline-optic-img:hover { border-color: var(--we2-ueg); }
 
-/* ── Independent WE2 North-Arc Optical Review Bay (.we2-bay) ── */
-.we2-bay {
+/* ── Cinema Multi-Card Floating Optical Projection Stage (.we2-float-stage / .we2-float-card) ── */
+.we2-float-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 88;
+  background: color-mix(in srgb, var(--we2-void) 86%, transparent);
+}
+.we2-float-backdrop[hidden] { display: none; }
+
+.we2-float-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 42;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.we2-float-card {
+  --fc-accent: var(--we2-ueg);
+  position: fixed;
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  background: var(--we2-void);
-  border-top: 0;
+  min-width: 320px;
+  min-height: 260px;
+  background: color-mix(in srgb, var(--we2-void) 95%, var(--we2-base));
+  border: 1px solid var(--we2-line-3);
+  border-top: 2px solid var(--fc-accent);
+  overflow: hidden;
+  will-change: transform, opacity, clip-path;
+  transition: opacity 420ms var(--we2-ease), border-color 220ms var(--we2-ease);
 }
-.we2-bay[data-drag-over="true"] {
+.we2-float-card[data-tone="ok"] { --fc-accent: var(--we2-ok); }
+.we2-float-card[data-tone="focus"] { --fc-accent: var(--we2-focus); }
+.we2-float-card[data-tone="ueg"] { --fc-accent: var(--we2-ueg); }
+.we2-float-card[data-focused="true"] {
+  border-color: var(--fc-accent);
+}
+.we2-float-card[data-pinned="true"] {
+  border-top-color: var(--we2-eye);
+}
+.we2-float-card[data-dragging="true"],
+.we2-float-card[data-resizing="true"] {
+  border-color: var(--we2-ink);
+  transition: none;
+}
+.we2-float-card[data-drag-over="true"] {
   outline: 2px dashed var(--we2-ueg);
   outline-offset: -4px;
 }
 
-.we2-bay__head {
+/* Stage 1: Choreographed Optical Unfold + Laser Sweep */
+.we2-float-card[data-phase="entering"] {
+  animation: we2-float-unfold 440ms cubic-bezier(0.16, 1, 0.3, 1) var(--we2-float-delay, 0ms) both;
+}
+.we2-float-card__scan {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--fc-accent);
+  pointer-events: none;
+  z-index: 6;
+  opacity: 0;
+}
+.we2-float-card[data-phase="entering"] .we2-float-card__scan {
+  animation: we2-float-scan 560ms cubic-bezier(0.22, 1, 0.36, 1) var(--we2-float-delay, 0ms) both;
+}
+
+/* Stage 2: Gentle Pre-Fade Warning (hover revives smoothly) */
+.we2-float-card[data-phase="fading"] {
+  opacity: 0.74;
+  border-color: var(--we2-line-2);
+}
+.we2-float-card[data-phase="fading"] .we2-float-card__fuse-fill {
+  background: var(--we2-signal);
+}
+.we2-float-card[data-phase="fading"] .we2-float-card__hint {
+  color: var(--we2-signal);
+}
+
+/* Stage 3: Smooth Non-Abrupt Optical Retract Exit */
+.we2-float-card[data-phase="closing"] {
+  pointer-events: none;
+  animation: we2-float-retract 480ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+/* Full-Stage Cinema Expand */
+.we2-float-card[data-expanded="true"] {
+  position: fixed;
+  inset: 22px 26px;
+  width: auto;
+  height: auto;
+  z-index: 92;
+  border-color: var(--fc-accent);
+  background: var(--we2-void);
+}
+
+@keyframes we2-float-unfold {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.965);
+    clip-path: inset(0 0 18% 0);
+  }
+  65% {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes we2-float-scan {
+  0% { opacity: 0.95; transform: translate3d(0, 0, 0); }
+  75% { opacity: 0.55; transform: translate3d(0, 260px, 0); }
+  100% { opacity: 0; transform: translate3d(0, 420px, 0); }
+}
+
+@keyframes we2-float-retract {
+  0% {
+    opacity: 0.86;
+    transform: translate3d(0, 0, 0) scale(1);
+    clip-path: inset(0 0 0 0);
+  }
+  45% {
+    opacity: 0.42;
+    transform: translate3d(0, -6px, 0) scale(0.985);
+    clip-path: inset(0 0 28% 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0) scale(0.96);
+    clip-path: inset(0 0 100% 0);
+  }
+}
+
+.we2-float-card__head {
+  flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
   gap: 6px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--we2-line-2);
+  min-height: 36px;
+  padding: 5px 8px;
   background: var(--we2-base);
+  border-bottom: 1px solid var(--we2-line-2);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.we2-float-card[data-dragging="true"] .we2-float-card__head { cursor: grabbing; }
+.we2-float-card[data-expanded="true"] .we2-float-card__head { cursor: default; }
+
+.we2-float-card__idx {
   flex: none;
-}
-
-.we2-bay__decks {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px;
-}
-
-.we2-bay__deck-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 28px;
-  padding: 0 7px;
+  font-family: var(--we2-font-code);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--fc-accent);
+  padding: 1px 4px;
   border: 1px solid var(--we2-line-2);
-  border-radius: var(--we2-r-ctl);
   background: var(--we2-void);
+}
+
+.we2-float-card__code {
+  flex: none;
+  font-family: var(--we2-font-code);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
   color: var(--we2-dim);
+}
+
+.we2-float-card__titles {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.we2-float-card__title {
+  margin: 0;
   font-family: var(--we2-font-cjk);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.we2-bay__deck-btn:hover { border-color: var(--we2-line-3); color: var(--we2-ink); }
-.we2-bay__deck-btn[aria-selected="true"] {
-  border-color: var(--we2-ueg);
-  background: var(--we2-press);
   color: var(--we2-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.we2-bay__deck-idx {
+.we2-float-card__sub {
   font-family: var(--we2-font-code);
-  font-size: 10px;
-  color: var(--we2-ueg);
+  font-size: 9.5px;
+  color: var(--we2-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.we2-float-card__sub[hidden] { display: none; }
 
-.we2-bay__count {
-  font-style: normal;
+.we2-float-card__hint {
+  flex: none;
   font-family: var(--we2-font-code);
-  font-size: 10px;
-  padding: 0 4px;
-  background: var(--we2-line-1);
-  color: var(--we2-ueg);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: var(--we2-dim);
+  padding: 0 3px;
 }
 
-.we2-bay__head-acts {
+.we2-float-card__acts {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  flex: none;
+  gap: 3px;
+}
+.we2-float-card[data-pinned="true"] [data-fc-pin] {
+  border-color: var(--we2-eye);
+  color: var(--we2-eye);
 }
 
-.we2-bay__body {
+/* Precision 2px Countdown Fuse Bar */
+.we2-float-card__fuse {
+  flex: none;
+  height: 2px;
+  width: 100%;
+  background: var(--we2-line-1);
+  overflow: hidden;
+}
+.we2-float-card__fuse[hidden] { display: none; }
+.we2-float-card__fuse-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--fc-accent);
+  transform-origin: left center;
+  transform: scaleX(1);
+}
+
+.we2-float-card__body {
   flex: 1 1 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.we2-float-card__resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  z-index: 5;
+  border-right: 2px solid var(--we2-line-3);
+  border-bottom: 2px solid var(--we2-line-3);
+}
+.we2-float-card__resize:hover {
+  border-right-color: var(--fc-accent);
+  border-bottom-color: var(--fc-accent);
+}
+.we2-float-card[data-expanded="true"] .we2-float-card__resize { display: none; }
+
+/* Compact Topbar Optical Bay Dock Launcher Popover */
+.we2-bay-dock {
+  position: fixed;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  max-height: min(460px, calc(100dvh - 110px));
+  background: var(--we2-void);
+  border: 1px solid var(--we2-ueg);
+  border-top: 2px solid var(--we2-ueg);
+  overflow: hidden;
+  animation: we2-float-unfold 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.we2-bay-dock[hidden] { display: none; }
+.we2-bay-dock[data-drag-over="true"] {
+  outline: 2px dashed var(--we2-ueg);
+  outline-offset: -4px;
+}
+
+.we2-bay-dock__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 9px;
+  background: var(--we2-base);
+  border-bottom: 1px solid var(--we2-line-2);
+}
+.we2-bay-dock__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--we2-ink);
+  white-space: nowrap;
+}
+.we2-bay-dock__stat {
+  font-family: var(--we2-font-code);
+  font-size: 10px;
+  color: var(--we2-ueg);
+  white-space: nowrap;
+}
+.we2-bay-dock__head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.we2-bay-dock__launch {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--we2-line-1);
+  background: var(--we2-void);
+}
+.we2-bay-dock__qbtn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 4px;
+  border: 1px solid var(--we2-line-2);
+  border-radius: var(--we2-r-ctl);
+  background: var(--we2-base);
+  color: var(--we2-ink);
+  cursor: pointer;
+  font-family: var(--we2-font-cjk);
+  font-size: 11px;
+}
+.we2-bay-dock__qbtn span {
+  font-family: var(--we2-font-code);
+  font-size: 9.5px;
+  color: var(--we2-ueg);
+}
+.we2-bay-dock__qbtn:hover {
+  border-color: var(--we2-ueg);
+  background: var(--we2-raise);
+}
+
+.we2-bay-dock__list {
+  flex: 1 1 auto;
+  min-height: 60px;
+  overflow-y: auto;
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.we2-bay-dock__empty {
+  padding: 14px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--we2-dim);
+  text-align: center;
+}
+.we2-bay-dock__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.we2-bay-dock__item {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--we2-line-1);
+  background: var(--we2-base);
+  color: var(--we2-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.we2-bay-dock__row[data-open="true"] .we2-bay-dock__item {
+  border-color: var(--we2-line-3);
+}
+.we2-bay-dock__item:hover {
+  border-color: var(--we2-ueg);
+  background: var(--we2-raise);
+}
+.we2-bay-dock__led {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  background: var(--we2-line-3);
+}
+.we2-bay-dock__led[data-state="live"] { background: var(--we2-ueg); }
+.we2-bay-dock__led[data-state="pin"] { background: var(--we2-eye); }
+.we2-bay-dock__code {
+  flex: none;
+  font-family: var(--we2-font-code);
+  font-size: 9.5px;
+  color: var(--we2-dim);
+}
+.we2-bay-dock__name {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.we2-bay-dock__name strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.we2-bay-dock__name small {
+  font-size: 10px;
+  color: var(--we2-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.we2-bay-dock__tag {
+  flex: none;
+  font-family: var(--we2-font-code);
+  font-size: 9.5px;
+  color: var(--we2-ueg);
+}
+.we2-bay-dock__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 9px;
+  border-top: 1px solid var(--we2-line-2);
+  background: var(--we2-base);
+}
+
+/* Collapsible parts/catalogue accordions inside floating 3D Wireframe card */
+.we2-bw-fold {
+  border: 1px solid var(--we2-line-1);
+  background: var(--we2-base);
+}
+.we2-bw-fold__sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  font-family: var(--we2-font-code);
+  font-size: 10px;
+  color: var(--we2-dim);
+  cursor: pointer;
+  list-style: none;
+}
+.we2-bw-fold__sum::-webkit-details-marker { display: none; }
+.we2-bw-fold[open] > .we2-bw-fold__sum {
+  color: var(--we2-ueg);
+  border-bottom: 1px solid var(--we2-line-1);
+}
+.we2-bw-fold > .we2-bw-parts,
+.we2-bw-fold > .we2-bw-catalogue {
+  padding: 6px;
 }
 
 .we2-bay__pane {
@@ -4506,31 +4855,17 @@ html[data-frozen="true"] .we2-id-photo__img--reveal {
 }
 .we2-bay__pane[hidden] { display: none; }
 
-/* Full-Stage Cinema Expand Overlay */
-.we2-bay-cinema {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  display: grid;
-  place-items: center;
-  padding: 20px;
+@media (prefers-reduced-motion: reduce) {
+  .we2-float-card,
+  .we2-float-card__scan,
+  .we2-bay-dock {
+    animation: none !important;
+    transition: none !important;
+  }
 }
-.we2-bay-cinema[hidden] { display: none; }
-.we2-bay-cinema__backdrop {
-  position: absolute;
-  inset: 0;
-  background: color-mix(in srgb, var(--we2-void) 90%, transparent);
-}
-.we2-bay-cinema__frame {
-  position: relative;
-  z-index: 1;
-  width: min(1480px, 95vw);
-  height: min(900px, 91dvh);
-  border: 1px solid var(--we2-line-3);
-  background: var(--we2-void);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+html[data-frozen="true"] .we2-float-card,
+html[data-frozen="true"] .we2-float-card__scan {
+  animation: none !important;
 }
 
 /* ── DECK 01: MEDIA PLAYER ── */
@@ -4648,7 +4983,6 @@ html[data-frozen="true"] .we2-id-photo__img--reveal {
   height: 112px;
   cursor: crosshair;
 }
-.we2-bay[data-expanded="true"] .we2-bm-canvas { height: 164px; }
 
 .we2-bm-bili-box {
   border: 1px solid var(--we2-line-2);
@@ -5956,8 +6290,7 @@ html[data-layout="tri-wing"] .we2-stage-wire-hud {
     --we2-right-b-eff: clamp(320px, var(--we2-right-b-w, 420px), min(820px, 58vw));
   }
 
-  html[data-layout="cinema-stage"] body:not([data-zen="true"]) .we2-moss-grid,
-  html[data-layout="cinema-stage"] body[data-bay-open="true"]:not([data-zen="true"]) .we2-moss-grid {
+  html[data-layout="cinema-stage"] body:not([data-zen="true"]) .we2-moss-grid {
     display: block;
     position: relative;
     background: var(--we2-void);
@@ -6735,7 +7068,7 @@ html[data-frozen="true"] .we2-chamber-node {
 }
 
 /* Full-Stage Expanded Cinema Audio Workstation (2-column zero-void deck) */
-.we2-bay[data-expanded="true"] .we2-bay-media {
+.we2-float-card[data-expanded="true"] .we2-bay-media {
   display: grid;
   grid-template-columns: minmax(0, 1.32fr) minmax(320px, 0.88fr);
   gap: 14px;
@@ -6744,7 +7077,7 @@ html[data-frozen="true"] .we2-chamber-node {
   align-items: stretch;
 }
 
-.we2-bay[data-expanded="true"] .we2-bm-main-col {
+.we2-float-card[data-expanded="true"] .we2-bm-main-col {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -6753,7 +7086,7 @@ html[data-frozen="true"] .we2-chamber-node {
   overflow-y: auto;
 }
 
-.we2-bay[data-expanded="true"] .we2-bm-side-col {
+.we2-float-card[data-expanded="true"] .we2-bm-side-col {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -6762,41 +7095,41 @@ html[data-frozen="true"] .we2-chamber-node {
   overflow: hidden;
 }
 
-.we2-bay[data-expanded="true"] .we2-bm-visual-box {
+.we2-float-card[data-expanded="true"] .we2-bm-visual-box {
   flex: 1 1 240px;
   display: flex;
   flex-direction: column;
   min-height: 240px;
 }
 
-.we2-bay[data-expanded="true"] .we2-bm-canvas {
+.we2-float-card[data-expanded="true"] .we2-bm-canvas {
   flex: 1 1 auto;
   height: 260px;
 }
 
-.we2-bay[data-expanded="true"] .we2-bm-lrc__list {
+.we2-float-card[data-expanded="true"] .we2-bm-lrc__list {
   max-height: 260px;
 }
 
-.we2-bay[data-expanded="true"] .we2-bm-queue-wrap {
+.we2-float-card[data-expanded="true"] .we2-bm-queue-wrap {
   flex: 1 1 0;
   min-height: 0;
 }
 
-.we2-bay[data-expanded="true"] .we2-bm-queue {
+.we2-float-card[data-expanded="true"] .we2-bm-queue {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
 }
 
 @media (max-width: 960px) {
-  .we2-bay[data-expanded="true"] .we2-bay-media {
+  .we2-float-card[data-expanded="true"] .we2-bay-media {
     display: flex;
     flex-direction: column;
     overflow-y: auto;
   }
-  .we2-bay[data-expanded="true"] .we2-bm-main-col,
-  .we2-bay[data-expanded="true"] .we2-bm-side-col {
+  .we2-float-card[data-expanded="true"] .we2-bm-main-col,
+  .we2-float-card[data-expanded="true"] .we2-bm-side-col {
     display: contents;
   }
 }
@@ -8306,7 +8639,7 @@ html[data-frozen="true"] .we2-chamber-node {
 }
 
 /* Full-Stage Expanded Cinema 3D Wireframe Workstation (2-column layout) */
-.we2-bay[data-expanded="true"] .we2-bay-wire {
+.we2-float-card[data-expanded="true"] .we2-bay-wire {
   display: grid;
   grid-template-columns: minmax(0, 1.45fr) minmax(340px, 0.78fr);
   gap: 14px;
@@ -8315,7 +8648,7 @@ html[data-frozen="true"] .we2-chamber-node {
   align-items: stretch;
 }
 
-.we2-bay[data-expanded="true"] .we2-bw-main-col {
+.we2-float-card[data-expanded="true"] .we2-bw-main-col {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -8323,13 +8656,13 @@ html[data-frozen="true"] .we2-chamber-node {
   min-height: 0;
 }
 
-.we2-bay[data-expanded="true"] .we2-bw-stage {
+.we2-float-card[data-expanded="true"] .we2-bw-stage {
   flex: 1 1 0;
   height: auto;
   min-height: 360px;
 }
 
-.we2-bay[data-expanded="true"] .we2-bw-side-col {
+.we2-float-card[data-expanded="true"] .we2-bw-side-col {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -8340,16 +8673,16 @@ html[data-frozen="true"] .we2-chamber-node {
 }
 
 @media (max-width: 960px) {
-  .we2-bay[data-expanded="true"] .we2-bay-wire {
+  .we2-float-card[data-expanded="true"] .we2-bay-wire {
     display: flex;
     flex-direction: column;
     overflow-y: auto;
   }
-  .we2-bay[data-expanded="true"] .we2-bw-main-col,
-  .we2-bay[data-expanded="true"] .we2-bw-side-col {
+  .we2-float-card[data-expanded="true"] .we2-bw-main-col,
+  .we2-float-card[data-expanded="true"] .we2-bw-side-col {
     display: contents;
   }
-  .we2-bay[data-expanded="true"] .we2-bw-stage {
+  .we2-float-card[data-expanded="true"] .we2-bw-stage {
     min-height: 300px;
     height: 340px;
   }

@@ -117,7 +117,7 @@ const SIM_BEATS = [
   { id: 'critical',  label: 'CRITICAL 告警' },
 ];
 
-const VALID_TABS = ['ops', 'bay', 'brain', 'chats', 'logs'];
+const VALID_TABS = ['ops', 'brain', 'chats', 'logs'];
 
 function normalizeTacticalMode(raw) {
   const clean = String(raw || '').trim().toLowerCase();
@@ -240,12 +240,8 @@ export function createOpsRail(rootEl, {
   rootEl.innerHTML = `
     <div class="we2-ops">
       <div class="we2-ops__resizer" data-ops-resizer role="separator" aria-orientation="vertical" aria-label="侧向拖拽调整右侧面板宽度（双击复位默认宽度）" title="向左拖拽拉宽 · 双击复位默认宽度"></div>
-      <div class="we2-ops__tabs" role="tablist" aria-label="运维与光学检视页签">
+      <div class="we2-ops__tabs" role="tablist" aria-label="运维控制页签">
         <button type="button" class="we2-ops__tab" role="tab" data-ops-tab="ops" aria-selected="true"><span class="we2-ops__tab-code">OPS</span><span class="we2-ops__tab-zh" data-i18n="rail.ops">核心</span></button>
-        <button type="button" class="we2-ops__tab we2-ops__tab--bay" role="tab" data-ops-tab="bay" aria-selected="false" title="独立北弧光学检视舱：媒体 · 影像 · 图文 · 3D 线框">
-          <span class="we2-ops__bay-dot" data-bay-dot hidden aria-hidden="true"></span>
-          <span class="we2-ops__tab-code">BAY</span><span class="we2-ops__tab-zh" data-i18n="rail.bay">检视</span>
-        </button>
         <button type="button" class="we2-ops__tab" role="tab" data-ops-tab="brain" aria-selected="false"><span class="we2-ops__tab-code">BRAIN</span><span class="we2-ops__tab-zh" data-i18n="rail.brain">大脑</span></button>
         <button type="button" class="we2-ops__tab" role="tab" data-ops-tab="chats" aria-selected="false"><span class="we2-ops__tab-code">CHATS</span><span class="we2-ops__tab-zh" data-i18n="rail.chats">会话</span></button>
         <button type="button" class="we2-ops__tab" role="tab" data-ops-tab="logs" aria-selected="false"><span class="we2-ops__tab-code">LOGS</span><span class="we2-ops__tab-zh" data-i18n="rail.logs">日志</span></button>
@@ -377,11 +373,6 @@ export function createOpsRail(rootEl, {
             </div>
           </details>
           </div>
-        </section>
-
-        <!-- TAB 2: BAY (Independent Media Player / Optical Image Inspector / Archival Dossier Bay) -->
-        <section class="we2-ops__pane we2-ops__pane--bay" data-ops-pane="bay" hidden>
-          <div class="we2-bay-mount" data-ops-bay-host></div>
         </section>
 
         <!-- TAB 2: BRAIN -->
@@ -545,8 +536,6 @@ export function createOpsRail(rootEl, {
   const panes = [...rootEl.querySelectorAll('[data-ops-pane]')];
 
   // OPS & ∞ Neural elements
-  const bayDotEl = rootEl.querySelector('[data-bay-dot]');
-  const bayHostEl = rootEl.querySelector('[data-ops-bay-host]');
   const infCanvasEl = rootEl.querySelector('[data-inf-canvas]');
   const infStatusEl = rootEl.querySelector('[data-inf-status]');
   const infStyleBtns = [...rootEl.querySelectorAll('[data-inf-style]')];
@@ -1632,7 +1621,6 @@ export function createOpsRail(rootEl, {
   function setActiveTab(tab, { openDrawer = true } = {}) {
     const next = VALID_TABS.includes(tab) ? tab : 'ops';
     activeTab = next;
-    document.body.dataset.bayOpen = String(next === 'bay');
     if (isCinemaStage() && openDrawer && next !== 'ops') setDrawerOpen(true);
     tabBtns.forEach((btn) => {
       btn.setAttribute('aria-selected', String(btn.dataset.opsTab === next));
@@ -1950,13 +1938,7 @@ export function createOpsRail(rootEl, {
   startInfinityLoop();
 
   return {
-    getBayHostEl: () => bayHostEl,
     getActiveTab: () => activeTab,
-    setBayBadge(active, tone = 'live') {
-      if (!bayDotEl) return;
-      bayDotEl.hidden = !active;
-      bayDotEl.dataset.state = tone;
-    },
     setPhase(phase) {
       currentPhase = String(phase || 'standby').toLowerCase();
       syncInfStyleButtons();
