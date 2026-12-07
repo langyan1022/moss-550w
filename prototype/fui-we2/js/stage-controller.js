@@ -31,7 +31,7 @@ import {
   stepInfinityCamera,
 } from './infinity-neural.js';
 
-import { buildOpticalEyeSvg, clamp, createLocalDigitalTwin } from './stage-digital-twin.js';
+import { buildOpticalEyeSvg, clamp, createLocalDigitalTwin, injectStageStyles } from './stage-digital-twin.js';
 
 export { buildOpticalEyeSvg };
 const STAGE_CHANNEL = 'we2-550w-stage';

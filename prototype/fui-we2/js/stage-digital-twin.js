@@ -205,7 +205,7 @@ export function createLocalDigitalTwin({ getCanvas, isReduced, isFrozen }) {
   };
 }
 
-function injectStageStyles(doc) {
+export function injectStageStyles(doc) {
   if (!doc?.head || doc.getElementById('we2-stage-controller-css')) return;
   const style = doc.createElement('style');
   style.id = 'we2-stage-controller-css';
