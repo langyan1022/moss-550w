@@ -86,9 +86,11 @@ def build_theme_index_response(
     root_dir: Path,
     fui_we2_dir: Path | None = None,
 ) -> web.StreamResponse:
-    """Serve / and /index.html with tri-theme routing while keeping /conversation & legacy fallback intact."""
-    if fui_public is None or request.path == "/conversation":
-        return web.FileResponse(root_dir / "static/conversation.html", headers={"Cache-Control": "no-cache"})
+    """Serve / and /index.html with tri-theme routing; redirect legacy /conversation to WE1."""
+    if request.path == "/conversation":
+        raise web.HTTPFound("/?theme=we1")
+    if fui_public is None:
+        raise web.HTTPNotFound(text="FUI public assets unavailable")
 
     theme, should_set_cookie = resolve_request_theme(request)
     we2_dir = fui_we2_dir if fui_we2_dir is not None else (root_dir / "fui-we2")
