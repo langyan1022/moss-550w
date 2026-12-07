@@ -1,6 +1,6 @@
 // An emissive volume in model coordinates. The field is sampled along a real
 // camera ray and integrated only between the nearest metal and the viewer.
-const NX=73, NY=84, SLICE=NX*NX;
+const NX=73, NY=112, SLICE=NX*NX;
 const cache=new WeakMap();
 const tau=2*Math.PI;
 const clamp=x=>Math.max(0,Math.min(1,x));
@@ -25,7 +25,7 @@ function polarHarmonics(){
 
 function buildField(view,config,angle,open) {
   const {radius,floorY,lipY,outlets}=config;
-  const extent=radius*.90,bottom=floorY-.21,top=lipY+4.65;
+  const extent=radius*1.02,bottom=floorY-.21,top=lipY+13.5;
   const dx=2*extent/(NX-1),dy=(top-bottom)/(NY-1);
   const field=cache.get(config)?.field || new Float32Array(NY*SLICE);
   const active=cache.get(config)?.active || new Uint32Array(NY*NX);
@@ -35,35 +35,35 @@ function buildField(view,config,angle,open) {
   const [sin2,cos2,sin3,cos3,sin13,cos13]=polarHarmonics();
   const joint=view.m.study.joints[config.joint];
   const phase=tau*(time/joint.period+(joint.phase || 0));
-  // Compression cells stand at fractions of a spacing set by aperture. A
-  // separate, weak waviness in the shear layer is carried downstream.
-  const spacing=.85+.55*open,reach=4.55+.92*open;
-  const start=floorY+.24;
-  const radiusAt=h=>.27+.25*open+.17*(1-Math.exp(-1.7*Math.max(0,h)))+.047*h;
+  // Towering heavy-element fusion plasma jet with stacked Mach shock diamonds.
+  const spacing=1.58+.48*open,reach=13.2+1.8*open;
+  const start=floorY+.20;
+  const radiusAt=h=>.68+.30*open+.26*(1-Math.exp(-1.55*Math.max(0,h)))+.028*h;
   const sinceOpening=((time/joint.period-.25)%1+1)%1;
   const wave=smooth((sinceOpening-.06)/.07)*(1-smooth((sinceOpening-.36)/.13));
-  const front=(sinceOpening-.06)*6.8;
+  const front=(sinceOpening-.06)*8.5;
   for(let j=0;j<NY;j++){
     const y=bottom+j*dy, h=y-start;
     if(h<-.16 || h>reach) continue;
     const distance=Math.max(0,h)/spacing;
-    const cell=.93*distance+.047*distance*distance+.08;
+    const cell=.96*distance+.022*distance*distance+.06;
     const triangle=Math.abs(2*((cell+.5)%1)-1);
-    const strength=(1-smooth((h-reach*.52)/(reach*.48)))*smooth((h+.16)/.32);
-    const corr=radiusAt(h), shockR=corr*(.11+triangle*.86);
-    const coreWidth=corr*(.43+.11*(1-triangle));
-    const sheath=corr*(.91+.042*Math.sin(tau*cell));
-    const twist=.74*h-.40*phase;
-    const ax=.135*Math.sin(twist*1.32)*smooth(h/3), az=.11*Math.sin(twist*2.1+.5)*smooth(h/3);
-    const maxR=corr*2.6+Math.max(Math.abs(ax),Math.abs(az));
+    const diamond=Math.pow(1-triangle,2.4);
+    const strength=(1-smooth((h-reach*.68)/(reach*.34)))*smooth((h+.16)/.30);
+    const corr=radiusAt(h), shockR=corr*(.14+triangle*.82);
+    const coreWidth=corr*(.46+.18*diamond);
+    const sheath=corr*(1.12+.055*Math.sin(tau*cell));
+    const twist=.58*h-.75*phase;
+    const ax=.085*Math.sin(twist*1.32)*smooth(h/4), az=.075*Math.sin(twist*2.1+.5)*smooth(h/4);
+    const maxR=corr*2.55+Math.max(Math.abs(ax),Math.abs(az));
     const left=Math.max(0,Math.floor((extent-maxR)/dx)),right=Math.min(NX-1,Math.ceil((extent+maxR)/dx));
-    const coreEnergy=1.97-.27*open;
-    const shockEnergy=(1.35+open*.85)*Math.exp(-.32*Math.max(0,h-.65));
-    const shockWidth=.059+.022*open+.015*Math.max(0,h);
-    const tiltX=.075*Math.cos(twist),tiltZ=.08*Math.sin(twist);
-    const widthMix=clamp((h-.5)/3);
-    const cool=1-.46*smooth((h-.3)/reach);
-    const rim=h*.82+.4,gap=h*.91+.5,fibre=.90*h-phase*.8;
+    const coreEnergy=(2.35+.35*open)*(1+.42*diamond*Math.exp(-.11*Math.max(0,h)));
+    const shockEnergy=(1.85+open*.95)*Math.exp(-.14*Math.max(0,h-.45));
+    const shockWidth=.068+.024*open+.010*Math.max(0,h);
+    const tiltX=.045*Math.cos(twist),tiltZ=.05*Math.sin(twist);
+    const widthMix=clamp((h-.6)/5.5);
+    const cool=1-.32*smooth((h-.4)/reach);
+    const rim=h*.65+.4,gap=h*.72+.5,fibre=1.15*h-phase*1.65;
     const rimCos=Math.cos(rim),rimSin=Math.sin(rim),gapCos=Math.cos(gap),gapSin=Math.sin(gap);
     const fibreCos=Math.cos(fibre),fibreSin=Math.sin(fibre);
     for(let k=left;k<=right;k++){
@@ -72,46 +72,41 @@ function buildField(view,config,angle,open) {
       for(let l=left;l<=right;l++,i++){
         const x=l*dx-extent-ax;
         const r2=x*x+z*z,r=Math.sqrt(r2);
-        const cellIndex=k*NX+l,radial=clamp(r/.36);
-        // The second and third compressions lose coherence in the shear.
-        // Their angular breaks stay anchored while gas advects past them.
-        const ripple=(.035+.085*widthMix)*(sin3[cellIndex]*rimCos+cos3[cellIndex]*rimSin)*radial;
+        const cellIndex=k*NX+l,radial=clamp(r/.48);
+        const ripple=(.028+.065*widthMix)*(sin3[cellIndex]*rimCos+cos3[cellIndex]*rimSin)*radial;
         const wall=(r-shockR-tiltX*x-tiltZ*z-ripple)/shockWidth;
-        const fragment=1-(.20+.54*widthMix)*smooth(.5+.48*(sin2[cellIndex]*gapCos+cos2[cellIndex]*gapSin))*radial;
+        const fragment=1-(.16+.42*widthMix)*smooth(.5+.48*(sin2[cellIndex]*gapCos+cos2[cellIndex]*gapSin))*radial;
         const core=coreEnergy*gaussian(r2/(coreWidth*coreWidth));
         const shock=shockEnergy*gaussian(wall*wall)*fragment;
-        const halo=.50*gaussian(r2/(sheath*sheath));
-        const edge=(r-sheath-ripple*.55)/(.20+.047*Math.max(0,h));
+        const halo=.68*gaussian(r2/(sheath*sheath));
+        const edge=(r-sheath-ripple*.45)/(.24+.036*Math.max(0,h));
         const streak=.5+.5*(sin13[cellIndex]*fibreCos+cos13[cellIndex]*fibreSin);
         const streak2=streak*streak,strands=streak2*streak2*streak;
-        const shear=(.12+.47*strands)*gaussian(edge*edge);
-        // An expanding, shallow spherical cap travels through the gas near
-        // the lip during opening. Its flight is local to this one transition.
-        const distance=Math.hypot(r,(y-lipY)*1.08);
-        const waveDepth=(distance-front)/.105;
-        const wavelet=wave*.92*gaussian(waveDepth*waveDepth)*smooth((y-lipY+.24)/.33);
+        const shear=(.16+.62*strands)*gaussian(edge*edge);
+        const distWave=Math.hypot(r,(y-lipY)*1.08);
+        const waveDepth=(distWave-front)/.12;
+        const wavelet=wave*1.15*gaussian(waveDepth*waveDepth)*smooth((y-lipY+.24)/.33);
         const value=strength*cool*(core+shock+halo+shear)+wavelet;
         field[i]=value;
         if(value>.0015) active[j*NX+k]|=1<<(l>>2);
       }
     }
   }
-  // Each peripheral glow starts inside its metal well. The small columns
-  // broaden and incline inward before fading, revealing the darker dividers.
+  // 24 peripheral wells erupt and converge aggressively into the main plasma throat.
   for(const [index,port] of outlets.entries()){
-    const length=.58+.70*open+.14*Math.sin(index*1.7);
+    const length=1.55+1.05*open+.18*Math.sin(index*1.7);
     const portPhase=index*2.41;
     for(let j=0;j<NY;j++){
       const y=bottom+j*dy, h=y-(floorY-.17), u=h/length;
       if(u<0 || u>=1) continue;
-      const bend=1-.19*u*u;
-      const cx=port.x*bend+.034*u*Math.sin(portPhase+phase*2+u*4);
-      const cz=port.z*bend+.031*u*Math.cos(portPhase-phase*2+u*4);
-      const width=port.r*(.44+.27*u+.16*open);
+      const bend=1-.42*u*u;
+      const cx=port.x*bend+.038*u*Math.sin(portPhase+phase*2.5+u*5);
+      const cz=port.z*bend+.034*u*Math.cos(portPhase-phase*2.5+u*5);
+      const width=port.r*(.50+.34*u+.18*open);
       const inv=1/(width*width),size=width*2.75;
       const x0=Math.max(0,Math.floor((cx+extent-size)/dx)),x1=Math.min(NX-1,Math.ceil((cx+extent+size)/dx));
       const z0=Math.max(0,Math.floor((cz+extent-size)/dx)),z1=Math.min(NX-1,Math.ceil((cz+extent+size)/dx));
-      const amp=(1.42+open*.74)*(1-smooth(u))*(.92+.08*Math.cos(phase*2+portPhase));
+      const amp=(1.85+open*.95)*(1-smooth(u))*(.90+.10*Math.cos(phase*2.4+portPhase));
       for(let k=z0;k<=z1;k++){
         const z=k*dx-extent-cz;
         let i=j*SLICE+k*NX+x0;
@@ -123,13 +118,11 @@ function buildField(view,config,angle,open) {
       }
     }
   }
-  // Dilate by the footprint of the trilinear interpolant. Rays can pass
-  // through long empty stretches between the individual recessed sources.
   for(let j=0;j<NY-1;j++) for(let k=0;k<NX-1;k++){
     const i=j*NX+k,mask=active[i]|active[i+1]|active[i+NX]|active[i+NX+1];
     active[i]=mask|(mask>>>1);
   }
-  return {field,active,bottom,top,extent,dx,dy,open,angle,time,config};
+  return {field,active,bottom,top,extent,dx,dy,open,angle,time,config,spacing,reach};
 }
 
 export function nozzleState(view,complete) {
@@ -151,12 +144,12 @@ export function nozzleState(view,complete) {
 export function nozzleIrradiance(state,id,rest,world) {
   const config=state.config,open=state.open;
   const [x,y,z]=world,r=Math.hypot(x,z);
-  if(id===config.part) return 1.45+.85*open;
+  if(id===config.part) return 1.95+1.05*open;
   if(id===config.vanes) {
     const h=clamp((rest[1]-8.23)/.82);
     const inner=3.38+.14*h;
     const inside=1-smooth((Math.hypot(rest[0],rest[2])-inner-.03)/.14);
-    return (.07+.25*(1-open))*inside*(.35+.65*smooth((y-8.25)/1.25));
+    return (.14+.36*(1-open))*inside*(.40+.60*smooth((y-8.25)/1.25));
   }
   if(id!==config.wall || r>config.radius*.96 || y<config.floorY-.24) return 0;
   const bowl=1-smooth((r-config.radius*.77)/(config.radius*.18));
@@ -166,8 +159,8 @@ export function nozzleIrradiance(state,id,rest,world) {
     if(distance<nearest) nearest=distance;
   }
   const port=gaussian(nearest*.52);
-  const central=gaussian(r*r/.66);
-  return bowl*(.025+.055*(1-open)+(.19+.38*open)*port+(.25+.19*(1-open))*central);
+  const central=gaussian(r*r/.82);
+  return bowl*(.055+.085*(1-open)+(.28+.48*open)*port+(.36+.26*(1-open))*central);
 }
 
 function sample(state,x,y,z,i,j,k) {
@@ -217,20 +210,21 @@ export function drawNozzleVolume(state,view,buf,camera) {
       let x=(ox+vx*mid+extent)/dx,y=(oy+vy*mid-bottom)/dy,z=(oz+vz*mid+extent)/dx;
       const sx=vx*step/dx,sz=vz*step/dx,syStep=vy*step/dy;
       let dust=0,hot=0;
-      const center=(NX-1)*.5,portTop=(state.config.floorY+1.3-bottom)/dy;
-      const highWidth=(1.9/dx)**2;
+      const center=(NX-1)*.5,portTop=(state.config.floorY+2.4-bottom)/dy;
+      const highWidth=(2.85/dx)**2;
       for(let n=0;n<steps;n++,x+=sx,y+=syStep,z+=sz) {
         if(y>portTop && (x-center)**2+(z-center)**2>highWidth) continue;
         const ix=x|0,iy=y|0,iz=z|0;
+        if(ix<0 || ix>=NX-1 || iy<0 || iy>=NY-1 || iz<0 || iz>=NX-1) continue;
         if(!(state.active[iy*NX+iz] & (1<<(ix>>2)))) continue;
         const value=sample(state,x,y,z,ix,iy,iz);
         dust+=value;
         hot+=value*value;
       }
       dust*=step; hot*=step;
-      if(dust<.007) return 0;
-      const opacity=1-Math.exp(-dust*1.13);
-      const white=1-Math.exp(-hot*.98);
+      if(dust<.006) return 0;
+      const opacity=1-Math.exp(-dust*1.18);
+      const white=1-Math.exp(-hot*1.05);
       return (Math.round(white*255)<<8)|Math.round(opacity*255);
   }
   // Optical density varies smoothly over a few display pixels. Boundaries
@@ -276,12 +270,126 @@ export function drawNozzleVolume(state,view,buf,camera) {
       }
       if(opacity<=0) continue;
       const at=idx*4;
-      rgba[at]=69+183*white; rgba[at+1]=139+114*white; rgba[at+2]=226+29*white;
-      rgba[at+3]=255*opacity;
+      // Electric Cherenkov sapphire -> luminous plasma cyan -> incandescent white core.
+      const w2=white*white;
+      rgba[at]=Math.round(22+66*white+167*w2);
+      rgba[at+1]=Math.round(108+108*white+39*w2);
+      rgba[at+2]=Math.round(248+7*white);
+      rgba[at+3]=Math.round(255*clamp(opacity*1.12));
     }
   }
   const width=right-left+1,height=lower-upper+1;
   optical.context.putImageData(optical.image,0,0,left,upper,width,height);
-  view.ctx.globalAlpha=1;
-  view.ctx.drawImage(optical.canvas,left,upper,width,height,left/ratio,upper/ratio,width/ratio,height/ratio);
+  const ctx=view.ctx;
+  const prevComp=ctx.globalCompositeOperation;
+  const prevAlpha=ctx.globalAlpha;
+  ctx.save();
+  ctx.globalCompositeOperation='lighter';
+  ctx.globalAlpha=0.96;
+  ctx.drawImage(optical.canvas,left,upper,width,height,left/ratio,upper/ratio,width/ratio,height/ratio);
+
+  // Cinematic collimated sky-piercing core beam, throat flare, Mach rings & ionized streaks.
+  const {lipY,floorY}=state.config;
+  const open=state.open;
+  const t=state.time;
+  const pBase=camera([0,floorY+.35,0]);
+  const pLip=camera([0,lipY+.15,0]);
+  const pMid=camera([0,lipY+6.5,0]);
+  const pSky=camera([0,lipY+22.0,0]);
+  const pRefR=camera([1.0,lipY+.15,0]);
+  const unitPx=Math.max(2,Math.hypot(pRefR[0]-pLip[0],pRefR[1]-pLip[1]));
+  const pulse=.92+.08*Math.sin(t*13.5)+.04*Math.sin(t*29.3);
+
+  // 1. Multi-layer additive collimated light pillar extending smoothly past top frame.
+  const dxAxis=pSky[0]-pBase[0], dyAxis=pSky[1]-pBase[1];
+  const axisLen=Math.hypot(dxAxis,dyAxis);
+  if(axisLen>6){
+    const gradOuter=ctx.createLinearGradient(pBase[0],pBase[1],pSky[0],pSky[1]);
+    gradOuter.addColorStop(0,`rgba(42,158,255,${(.44+.16*open)*pulse})`);
+    gradOuter.addColorStop(0.28,`rgba(56,184,255,${(.32+.12*open)*pulse})`);
+    gradOuter.addColorStop(0.70,`rgba(36,142,255,${(.15+.06*open)*pulse})`);
+    gradOuter.addColorStop(1,'rgba(24,110,255,0)');
+    ctx.lineCap='butt';
+    ctx.strokeStyle=gradOuter;
+    ctx.lineWidth=unitPx*(2.45+.55*open);
+    ctx.beginPath(); ctx.moveTo(pBase[0],pBase[1]); ctx.lineTo(pSky[0],pSky[1]); ctx.stroke();
+
+    const gradMid=ctx.createLinearGradient(pBase[0],pBase[1],pSky[0],pSky[1]);
+    gradMid.addColorStop(0,`rgba(165,232,255,${(.62+.18*open)*pulse})`);
+    gradMid.addColorStop(0.38,`rgba(120,218,255,${(.40+.14*open)*pulse})`);
+    gradMid.addColorStop(0.82,`rgba(78,192,255,${(.16+.06*open)*pulse})`);
+    gradMid.addColorStop(1,'rgba(56,170,255,0)');
+    ctx.strokeStyle=gradMid;
+    ctx.lineWidth=unitPx*(1.08+.26*open);
+    ctx.beginPath(); ctx.moveTo(pBase[0],pBase[1]); ctx.lineTo(pSky[0],pSky[1]); ctx.stroke();
+
+    const gradCore=ctx.createLinearGradient(pBase[0],pBase[1],pMid[0]+dxAxis*.42,pMid[1]+dyAxis*.42);
+    gradCore.addColorStop(0,`rgba(248,253,255,${(.88+.10*open)*pulse})`);
+    gradCore.addColorStop(0.45,`rgba(215,244,255,${(.58+.16*open)*pulse})`);
+    gradCore.addColorStop(1,'rgba(140,224,255,0)');
+    ctx.strokeStyle=gradCore;
+    ctx.lineWidth=unitPx*(.42+.10*open);
+    ctx.beginPath(); ctx.moveTo(pBase[0],pBase[1]); ctx.lineTo(pMid[0]+dxAxis*.42,pMid[1]+dyAxis*.42); ctx.stroke();
+  }
+
+  // 2. Incandescent throat bloom at the magnetic confinement mouth.
+  const flareR=unitPx*(3.1+.75*open)*pulse;
+  const flare=ctx.createRadialGradient(pLip[0],pLip[1],0,pLip[0],pLip[1],flareR);
+  flare.addColorStop(0,`rgba(245,252,255,${(.72+.16*open)*pulse})`);
+  flare.addColorStop(0.24,`rgba(110,214,255,${(.44+.14*open)*pulse})`);
+  flare.addColorStop(0.58,`rgba(38,136,255,${(.16+.06*open)*pulse})`);
+  flare.addColorStop(1,'rgba(18,90,255,0)');
+  ctx.fillStyle=flare;
+  ctx.beginPath(); ctx.arc(pLip[0],pLip[1],flareR,0,tau); ctx.fill();
+
+  // 3. Crisp 3D-projected Mach shock-diamond rings & hot core nodes along the column.
+  const spacing=state.spacing || 1.75;
+  for(let m=0;m<6;m++){
+    const hNode=(m+.55)*spacing;
+    const yNode=floorY+.25+hNode;
+    const fade=Math.exp(-m*.28)*pulse;
+    const nodeR=(.52+.16*open+.04*m);
+    const pNode=camera([0,yNode,0]);
+    const nr=unitPx*nodeR*1.25;
+    const ng=ctx.createRadialGradient(pNode[0],pNode[1],0,pNode[0],pNode[1],nr);
+    ng.addColorStop(0,`rgba(255,255,255,${.72*fade})`);
+    ng.addColorStop(0.38,`rgba(130,224,255,${.38*fade})`);
+    ng.addColorStop(1,'rgba(40,150,255,0)');
+    ctx.fillStyle=ng;
+    ctx.beginPath(); ctx.arc(pNode[0],pNode[1],nr,0,tau); ctx.fill();
+
+    // Fine perspective Mach collar ring.
+    const ringR=nodeR*1.32;
+    ctx.strokeStyle=`rgba(195,240,255,${.34*fade})`;
+    ctx.lineWidth=1;
+    ctx.beginPath();
+    for(let s=0;s<=20;s++){
+      const a=tau*s/20;
+      const pt=camera([ringR*Math.cos(a),yNode,ringR*Math.sin(a)]);
+      if(s===0) ctx.moveTo(pt[0],pt[1]); else ctx.lineTo(pt[0],pt[1]);
+    }
+    ctx.stroke();
+  }
+
+  // 4. Deterministic high-velocity rising ionized plasma filaments & luminous sparks.
+  ctx.lineCap='round';
+  for(let s=0;s<18;s++){
+    const seed=s*1.61803398875;
+    const speed=7.2+(s%5)*2.1;
+    const prog=((t*speed/14.5+seed)%1+1)%1;
+    const y0=lipY-.25+prog*13.8;
+    const y1=y0+(.95+(s%4)*.55);
+    const ang=seed*tau+t*.45*(s%2?1:-1);
+    const rad=(.26+((s*7)%10)*.115)*(1+.18*prog+.22*open);
+    const a0=camera([rad*Math.cos(ang),y0,rad*Math.sin(ang)]);
+    const a1=camera([rad*1.03*Math.cos(ang),y1,rad*1.03*Math.sin(ang)]);
+    const alpha=Math.sin(prog*Math.PI)*(.42+.28*(s%3===0?1:0))*pulse;
+    ctx.strokeStyle=s%3===0 ? `rgba(235,250,255,${alpha})` : `rgba(96,208,255,${alpha})`;
+    ctx.lineWidth=s%3===0 ? 1.4 : 1.0;
+    ctx.beginPath(); ctx.moveTo(a0[0],a0[1]); ctx.lineTo(a1[0],a1[1]); ctx.stroke();
+  }
+
+  ctx.restore();
+  ctx.globalCompositeOperation=prevComp;
+  ctx.globalAlpha=prevAlpha;
 }
