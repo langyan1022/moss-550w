@@ -3029,10 +3029,6 @@ body[data-right-resizing="true"] iframe {
   align-items: center;
 }
 
-.we2-moss-dlg-settings {
-  width: min(1040px, 96vw);
-}
-
 .we2-moss-dlg-brain[open] {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
@@ -3042,13 +3038,6 @@ body[data-right-resizing="true"] iframe {
   min-height: 0;
   overflow: auto;
   background: var(--we2-void);
-}
-
-.we2-moss-set-shell {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  min-height: 0;
-  overflow: hidden;
 }
 
 .we2-moss-set-tabs {
@@ -5605,12 +5594,7 @@ html[data-frozen="true"] .we2-float-card__scan {
   display: none;
 }
 
-/* 2. Settings Workbench Polish: Balanced Height, Scene Tiles, Layout Wireframes, Provider Bar */
-.we2-moss-dlg-settings[open] {
-  height: auto;
-  max-height: 86vh;
-}
-
+/* 2. Settings Workbench Polish: Footer Alignment, Scene Tiles, Layout Wireframes, Provider Bar */
 .we2-moss-set-foot {
   justify-content: flex-end;
   gap: 10px;
@@ -7224,16 +7208,20 @@ html[data-frozen="true"] .we2-chamber-node {
    ========================================================================== */
 
 /* 1. Settings 2-Column Indexed Left-Rail Workbench */
-.we2-moss-dlg-settings {
+.we2-moss-dlg-settings,
+.we2-moss-dlg-settings[open] {
   width: min(1240px, 95vw);
-  height: min(860px, 92dvh);
+  height: min(840px, 88dvh);
+  max-height: 92dvh;
 }
 
 .we2-moss-set-shell {
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   height: 100%;
+  overflow: hidden;
   background: var(--we2-void);
 }
 
