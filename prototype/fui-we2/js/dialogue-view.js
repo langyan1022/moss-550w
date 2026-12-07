@@ -49,6 +49,8 @@ const SLASH_COMMANDS = [
   { cmd: '/sim',      label: '切换离线演练 / LIVE',             action: 'sim' },
   { cmd: '/clear',    label: '清空并新建对话',                  action: 'clear' },
   { cmd: '/screen',   label: '屏幕截图提问 (Alt+S)',            action: 'screen' },
+  { cmd: '/cam',      label: '打开 / 关闭光学摄像头预览舱',     action: 'cam' },
+  { cmd: '/gesture',  label: '开关 550W 手势控机舱 (Alt+G)',    action: 'gesture' },
   { cmd: '/winread',  label: '读取当前授权窗口',                action: 'winread', csOnly: true },
   { cmd: '/brief',    label: '生成当前态势简报',                prompt: '请给我一份当前时刻的态势简报' },
   { cmd: '/music',    label: '随机点播一首歌',                  prompt: '先来首歌吧' },

@@ -722,7 +722,7 @@ body[data-auth-role="C"] [data-cs-only="true"] {
 .we2-moss-grid {
   position: relative;
   display: grid;
-  grid-template-columns: clamp(380px, 25vw, 520px) minmax(0, 1fr) clamp(320px, var(--we2-right-a-w, 420px), min(780px, 52vw));
+  grid-template-columns: clamp(380px, min(max(25vw, 44vh), 34vw), 600px) minmax(0, 1fr) clamp(320px, var(--we2-right-a-w, 420px), min(780px, 52vw));
   gap: 0;
   background: var(--we2-void);
   min-width: 0;
@@ -6320,8 +6320,12 @@ html[data-layout="tri-wing"] .we2-stage-wire-hud {
     border: 0;
   }
 
-  html[data-layout="cinema-stage"] body:not([data-zen="true"]) .we2-stage-canvas {
-    transform: translateY(-54px);
+  html[data-layout="cinema-stage"] body:not([data-zen="true"]) .we2-stage-canvas,
+  html[data-layout="cinema-stage"] body:not([data-zen="true"]) .we2-stage-boot-wire {
+    top: 30px;
+    bottom: 205px;
+    height: calc(100% - 235px);
+    transform: none;
   }
 
   /* Borderless Red-Spine Top-Left Stage Lockup crowning the Left HUD */
@@ -8694,4 +8698,410 @@ html[data-frozen="true"] .we2-chamber-node {
   .we2-moss-layout-bar > button {
     padding: 2px 5px;
   }
+}
+
+/* ---------- 19. WE2 Optical Tactical Camera & Hand-Gesture Deck (OPT-CAM) ---------- */
+.we2-cam-deck {
+  position: fixed;
+  z-index: 44;
+  display: flex;
+  flex-direction: column;
+  min-width: 272px;
+  max-width: min(560px, calc(100vw - 16px));
+  border: 1px solid var(--we2-line-3);
+  border-top: 2px solid var(--we2-ueg);
+  background: color-mix(in srgb, var(--we2-void) 96%, var(--we2-base));
+  color: var(--we2-ink);
+  user-select: none;
+  pointer-events: auto;
+}
+
+.we2-cam-deck[hidden] {
+  display: none;
+}
+
+.we2-cam-deck[data-dragging="true"],
+.we2-cam-deck[data-resizing="true"] {
+  border-color: var(--we2-focus);
+  border-top-color: var(--we2-focus);
+}
+
+.we2-cam-deck__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-bottom: 1px solid var(--we2-line-2);
+  background: var(--we2-base);
+  cursor: grab;
+}
+
+.we2-cam-deck[data-dragging="true"] .we2-cam-deck__head {
+  cursor: grabbing;
+  background: var(--we2-raise);
+}
+
+.we2-cam-deck__id {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.we2-cam-deck__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  background: var(--we2-faint);
+}
+
+.we2-cam-deck__dot[data-state="ok"] {
+  background: var(--we2-ok);
+}
+
+.we2-cam-deck__dot[data-state="live"] {
+  background: var(--we2-focus);
+}
+
+.we2-cam-deck__dot[data-state="warn"] {
+  background: var(--we2-signal);
+}
+
+.we2-cam-deck__title {
+  font-family: var(--we2-font-code);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--we2-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.we2-cam-deck__head-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.we2-cam-deck__head-ctl .we2-key {
+  min-height: 22px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.we2-cam-deck__stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: var(--we2-void);
+  overflow: hidden;
+}
+
+.we2-cam-deck__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: filter var(--we2-dur-fast) var(--we2-ease);
+}
+
+.we2-cam-deck__video[data-mirrored="true"] {
+  transform: scaleX(-1);
+}
+
+.we2-cam-deck__video[data-mirrored="false"] {
+  transform: none;
+}
+
+/* Optical filter presets: keep bright room walls unified with cold-black WE2 console */
+.we2-cam-deck[data-filter="tactical"] .we2-cam-deck__video {
+  filter: grayscale(0.74) contrast(1.16) brightness(0.84) saturate(0.8);
+}
+
+.we2-cam-deck[data-filter="cyan"] .we2-cam-deck__video {
+  filter: grayscale(1) contrast(1.24) brightness(0.8) sepia(0.32) hue-rotate(156deg) saturate(1.85);
+}
+
+.we2-cam-deck[data-filter="raw"] .we2-cam-deck__video {
+  filter: none;
+}
+
+.we2-cam-deck__overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.we2-cam-deck__reticle {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--we2-ueg) 7%, transparent) 0 1px,
+    transparent 1px 5px
+  );
+}
+
+.we2-cam-deck__reticle > i {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: color-mix(in srgb, var(--we2-ueg) 78%, transparent);
+  border-style: solid;
+  border-width: 0;
+}
+
+.we2-cam-deck__reticle > i:nth-child(1) { top: 8px; left: 8px; border-top-width: 1px; border-left-width: 1px; }
+.we2-cam-deck__reticle > i:nth-child(2) { top: 8px; right: 8px; border-top-width: 1px; border-right-width: 1px; }
+.we2-cam-deck__reticle > i:nth-child(3) { bottom: 8px; left: 8px; border-bottom-width: 1px; border-left-width: 1px; }
+.we2-cam-deck__reticle > i:nth-child(4) { bottom: 8px; right: 8px; border-bottom-width: 1px; border-right-width: 1px; }
+
+.we2-cam-deck__cross-h,
+.we2-cam-deck__cross-v {
+  position: absolute;
+  background: color-mix(in srgb, var(--we2-ueg) 28%, transparent);
+}
+
+.we2-cam-deck__cross-h {
+  left: 50%;
+  top: 50%;
+  width: 24px;
+  height: 1px;
+  transform: translate(-50%, -50%);
+}
+
+.we2-cam-deck__cross-v {
+  left: 50%;
+  top: 50%;
+  width: 1px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+}
+
+.we2-cam-deck__flash {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  background: var(--we2-ink);
+  opacity: 0;
+  transition: opacity 140ms var(--we2-ease);
+}
+
+.we2-cam-deck__flash[data-flash="true"] {
+  opacity: 0.42;
+}
+
+.we2-cam-deck__hud-top,
+.we2-cam-deck__hud-bot {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+  font-family: var(--we2-font-code);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+}
+
+.we2-cam-deck__hud-top {
+  top: 10px;
+}
+
+.we2-cam-deck__hud-bot {
+  bottom: 10px;
+}
+
+.we2-cam-deck__tag,
+.we2-cam-deck__telemetry,
+.we2-cam-deck__res,
+.we2-cam-deck__gesture-pill {
+  padding: 2px 6px;
+  border: 1px solid var(--we2-line-2);
+  background: color-mix(in srgb, var(--we2-void) 86%, transparent);
+  color: var(--we2-dim);
+  white-space: nowrap;
+}
+
+.we2-cam-deck__tag {
+  border-left: 2px solid var(--we2-eye);
+  color: var(--we2-ink);
+}
+
+.we2-cam-deck__gesture-pill {
+  color: var(--we2-ink);
+  border-left: 2px solid var(--we2-line-3);
+}
+
+.we2-cam-deck__gesture-pill[data-tone="ok"] { border-color: var(--we2-ok); color: var(--we2-ok); }
+.we2-cam-deck__gesture-pill[data-tone="focus"] { border-color: var(--we2-focus); color: var(--we2-focus); }
+.we2-cam-deck__gesture-pill[data-tone="ueg"] { border-color: var(--we2-ueg); color: var(--we2-ueg); }
+.we2-cam-deck__gesture-pill[data-tone="signal"] { border-color: var(--we2-signal); color: var(--we2-signal); }
+.we2-cam-deck__gesture-pill[data-tone="alert"] { border-color: var(--we2-alert); color: var(--we2-alert); }
+
+.we2-cam-deck__notice {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 5;
+  padding: 8px 10px;
+  border: 1px solid var(--we2-alert);
+  background: var(--we2-alert-surface);
+  color: var(--we2-ink);
+  font-family: var(--we2-font-cjk);
+  font-size: var(--we2-t-label);
+  line-height: 1.4;
+}
+
+.we2-cam-deck__notice[hidden] {
+  display: none;
+}
+
+.we2-cam-deck__fuse {
+  height: 2px;
+  width: 100%;
+  background: var(--we2-line-1);
+  overflow: hidden;
+}
+
+.we2-cam-deck__fuse-bar {
+  height: 100%;
+  width: 0;
+  background: var(--we2-focus);
+  transition: width 70ms linear;
+}
+
+.we2-cam-deck__fuse-bar[data-tone="ok"] { background: var(--we2-ok); }
+.we2-cam-deck__fuse-bar[data-tone="ueg"] { background: var(--we2-ueg); }
+.we2-cam-deck__fuse-bar[data-tone="signal"] { background: var(--we2-signal); }
+.we2-cam-deck__fuse-bar[data-tone="alert"] { background: var(--we2-alert); }
+
+.we2-cam-deck__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--we2-line-2);
+  background: var(--we2-base);
+}
+
+.we2-cam-deck__bar .we2-key {
+  min-height: 24px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+.we2-cam-deck__matrix {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--we2-line-1);
+  background: var(--we2-void);
+}
+
+.we2-cam-deck__matrix[hidden] {
+  display: none;
+}
+
+.we2-cam-deck__gcard {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 5px;
+  row-gap: 1px;
+  padding: 4px 6px;
+  border: 1px solid var(--we2-line-1);
+  border-left: 2px solid var(--we2-line-2);
+  background: var(--we2-base);
+  align-items: center;
+  transition: border-color var(--we2-dur-fast) var(--we2-ease), background-color var(--we2-dur-fast) var(--we2-ease);
+}
+
+.we2-cam-deck__gcard-code {
+  display: none;
+}
+
+.we2-cam-deck__gcard-glyph {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.we2-cam-deck__gcard-name {
+  grid-column: 2;
+  grid-row: 1;
+  font-family: var(--we2-font-cjk);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--we2-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.we2-cam-deck__gcard-act {
+  grid-column: 2;
+  grid-row: 2;
+  font-family: var(--we2-font-code);
+  font-size: 9.5px;
+  color: var(--we2-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.we2-cam-deck__gcard[data-active="true"] {
+  background: var(--we2-press);
+  border-color: var(--we2-focus);
+  border-left-color: var(--we2-focus);
+}
+
+.we2-cam-deck__gcard[data-active="true"][data-tone="ok"] { border-color: var(--we2-ok); border-left-color: var(--we2-ok); }
+.we2-cam-deck__gcard[data-active="true"][data-tone="signal"] { border-color: var(--we2-signal); border-left-color: var(--we2-signal); }
+.we2-cam-deck__gcard[data-active="true"][data-tone="alert"] { border-color: var(--we2-alert); border-left-color: var(--we2-alert); }
+.we2-cam-deck__gcard[data-active="true"][data-tone="ueg"] { border-color: var(--we2-ueg); border-left-color: var(--we2-ueg); }
+
+.we2-cam-deck__gcard[data-active="true"] .we2-cam-deck__gcard-name,
+.we2-cam-deck__gcard[data-active="true"] .we2-cam-deck__gcard-act {
+  color: var(--we2-ink);
+}
+
+.we2-cam-deck__resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  z-index: 8;
+  cursor: nwse-resize;
+  border-right: 2px solid var(--we2-ueg);
+  border-bottom: 2px solid var(--we2-ueg);
+  opacity: 0.65;
+  transition: opacity var(--we2-dur-fast) var(--we2-ease);
+}
+
+.we2-cam-deck__resize:hover,
+.we2-cam-deck[data-resizing="true"] .we2-cam-deck__resize {
+  opacity: 1;
+  border-color: var(--we2-focus);
 }

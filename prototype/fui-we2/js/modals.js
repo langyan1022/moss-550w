@@ -447,6 +447,27 @@ export function createModalsController({
       },
       {
         badge: 'VISION',
+        label: '打开光学摄像头预览舱 · OPT-CAM Preview',
+        meta: '/CAM',
+        keywords: 'camera cam opt-cam preview 摄像头 镜头 预览 光学',
+        run: () => onAction?.({ type: 'open-camera-preview' }),
+      },
+      {
+        badge: 'VISION',
+        label: '开关手势控机与光学战术舱 · Hand Gesture Deck',
+        meta: 'ALT+G',
+        keywords: 'gesture hand cam 手势 控机 摄像头 骨架',
+        run: () => onAction?.({ type: 'toggle-gesture' }),
+      },
+      ...(isAdmin() ? [{
+        badge: 'SAG',
+        label: '镜头识图入库 · Capture Camera to Local SAG',
+        meta: 'VISION->SAG',
+        keywords: 'sag vision camera capture 识图 入库 知识库 摄像头 镜头',
+        run: () => onAction?.({ type: 'vision-to-sag' }),
+      }] : []),
+      {
+        badge: 'VISION',
         label: '读取活动窗口内容 · Window Read',
         meta: 'WIN',
         keywords: 'window read 读屏 窗口',

@@ -772,6 +772,7 @@ voiceDuplex = createVoiceDuplex({
 
 // 6. Mount Left Wing (Stage + 4-Ch Device Telemetry + Single VOX/Media Slot)
 stage = createStageController(stageRoot, {
+  api,
   onModeChange(mode) {
     appendSystemLog({ source: 'STAGE', text: `视场切换至 ${String(mode).toUpperCase()}`, level: 'info' });
   },
@@ -782,10 +783,18 @@ stage = createStageController(stageRoot, {
   onOpenViewer(payload) {
     modals?.openViewer?.(payload);
   },
-  onCameraCapture(dataUrl) {
+  onCameraCapture(dataUrl, meta) {
     if (dataUrl) {
+      if (meta?.fromDeck) {
+        dialogue?.attachCapturedDataUrl?.(dataUrl, `opt-cam-${Date.now()}.jpg`, {
+          prompt: '请识别镜头拍摄到的画面内容。',
+        });
+      }
       modals?.showToast?.(i18n.t('toast.camera_captured'), 'ok');
     }
+  },
+  onGestureStateChange(st) {
+    modals?.syncSettingsControls?.({ gestures: Boolean(st?.gestureActive) });
   },
 });
 
@@ -929,6 +938,14 @@ modals = createModalsController({
       void dialogue?.captureScreenToComposer?.();
     } else if (action.type === 'window-read') {
       void dialogue?.openWindowRead?.();
+    } else if (action.type === 'open-camera-preview') {
+      void stage?.openCameraPreview?.();
+    } else if (action.type === 'toggle-gesture') {
+      const next = !stage?.isGestureEnabled?.();
+      void stage?.setGestureEnabled?.(next);
+    } else if (action.type === 'vision-to-sag') {
+      if (isAdmin()) void stage?.captureCameraToSag?.();
+      else modals?.showToast?.('仅 CS 管理员可执行镜头识图入库 SAG。', 'signal');
     } else if (action.type === 'locale-changed') {
       if (api?.getAuth?.()?.authorized) {
         void api?.saveUserPrefs?.({ locale: i18n.getLocale() }).catch(() => {});
@@ -1005,6 +1022,8 @@ dialogue = createDialogueView(dialogueRoot, {
       const meta = list.find((l) => l.id === nextId);
       if (meta) modals?.showToast?.(`已切换布局：${meta.label}`, 'focus');
     } else if (c === 'zen') setZen(!zenEnabled);
+    else if (c === 'cam') void stage?.openCameraPreview?.();
+    else if (c === 'gesture') void stage?.setGestureEnabled?.(!stage?.isGestureEnabled?.());
     else if (c === 'live') void voiceDuplex?.toggleLive?.();
     else if (c === 'duplex') void voiceDuplex?.toggleDuplex?.();
     else if (c === 'mute') toggleMeetingMute();

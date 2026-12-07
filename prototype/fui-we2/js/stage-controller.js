@@ -20,6 +20,7 @@ import { digits } from '../vendor/we2/we2.js';
 import { Wire } from '../vendor/we2/we2-wire.js';
 import { catalogue, models } from '../vendor/we2/we2-wire-models.js';
 import { createBootHologramWire } from './boot-hologram-wire.js';
+import { createCameraGestureDeck } from './camera-gesture-deck.js';
 import {
   createInfinityCameraState,
   disposeGpuRenderer,
@@ -106,15 +107,6 @@ const TWIN_MODE_COLORS = {
   dnd: '#4a0b06',
 };
 
-const HAND_CONNECTIONS = [
-  [0, 1], [1, 2], [2, 3], [3, 4],
-  [0, 5], [5, 6], [6, 7], [7, 8],
-  [5, 9], [9, 10], [10, 11], [11, 12],
-  [9, 13], [13, 14], [14, 15], [15, 16],
-  [13, 17], [17, 18], [18, 19], [19, 20],
-  [0, 17],
-];
-
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const parseHexRgb = (color) => color.slice(1).match(/../g).map((h) => parseInt(h, 16));
@@ -190,37 +182,6 @@ function hasWebGlSupport(doc) {
   } catch {
     return false;
   }
-}
-
-function classifyHandGesture(points) {
-  if (!Array.isArray(points) || points.length !== 21) return 'none';
-  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  const wrist = points[0];
-  const palm = dist(wrist, points[9]);
-  if (palm < 0.025) return 'none';
-  const reach = (joint, tip) => dist(wrist, points[tip]) / Math.max(0.001, dist(wrist, points[joint]));
-  const indexReach = reach(6, 8);
-  const middleReach = reach(10, 12);
-  const ringReach = reach(14, 16);
-  const pinkyReach = reach(18, 20);
-  const indexExt = indexReach > 1.15;
-  const middleExt = middleReach > 1.15;
-  const ringExt = ringReach > 1.12;
-  const pinkyExt = pinkyReach > 1.24 && pinkyReach >= ringReach * 0.85;
-  const indexCurled = indexReach < 1.05;
-  const middleCurled = middleReach < 1.05;
-  const ringCurled = ringReach < 1.05;
-  const pinkyCurled = pinkyReach < 1.08;
-  const pinchDist = dist(points[4], points[8]) / palm;
-  const openFingers4 = (indexExt ? 1 : 0) + (middleExt ? 1 : 0) + (ringExt ? 1 : 0) + (pinkyExt ? 1 : 0);
-
-  if (indexExt && (points[6].y - points[8].y) / palm > 0.20 && middleCurled && ringCurled && pinkyCurled) return 'point';
-  if (indexExt && middleExt && ringCurled && pinkyCurled && pinchDist > 0.36) return 'peace';
-  if (indexExt && middleExt && ringExt && !pinkyExt && pinchDist > 0.36) return 'rail';
-  if (pinchDist < 0.36 && openFingers4 >= 2) return 'pinch';
-  if (indexCurled && middleCurled && ringCurled && pinkyCurled) return 'fist';
-  if (indexExt && middleExt && ringExt && pinkyExt) return 'palm';
-  return 'none';
 }
 
 function createLocalDigitalTwin({ getCanvas, isReduced, isFrozen }) {
@@ -610,27 +571,6 @@ function injectStageStyles(doc) {
     }
     .we2-stage-entity-layer .camera-overlay > span:not(.check-indicator) { display: none; }
     .we2-stage-entity-layer .camera-overlay .check-indicator { color: var(--we2-signal); }
-    .we2-stage-gesture-hud {
-      position: absolute; right: var(--we2-s2); bottom: var(--we2-s2);
-      z-index: 7;
-      width: 144px; border: 1px solid var(--we2-line-3); background: var(--we2-base);
-      display: flex; flex-direction: column;
-    }
-    .we2-stage-gesture-hud[hidden] { display: none; }
-    .we2-stage-gesture-view {
-      position: relative; width: 142px; height: 96px; overflow: hidden; background: var(--we2-void);
-    }
-    .we2-stage-gesture-view video {
-      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1);
-    }
-    .we2-stage-gesture-view canvas {
-      position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
-    }
-    .we2-stage-gesture-foot {
-      display: flex; align-items: center; justify-content: space-between; gap: 4px;
-      padding: 2px 4px; border-top: 1px solid var(--we2-line-2);
-      font-family: var(--we2-font-code); font-size: 9px; color: var(--we2-dim);
-    }
     .we2-stage-subbar {
       flex: none; display: flex; flex-direction: column; gap: 4px;
       padding: 5px var(--we2-s2);
@@ -822,7 +762,7 @@ export function buildOpticalEyeSvg(doc, { idPrefix = 'we2-eye' } = {}) {
   return svg;
 }
 
-export function createStageController(rootEl, { onModeChange, onLog, onToast, onOpenViewer, onCameraCapture } = {}) {
+export function createStageController(rootEl, { api, onModeChange, onLog, onToast, onOpenViewer, onCameraCapture, onGestureStateChange } = {}) {
   if (!rootEl) {
     const noop = () => {};
     return {
@@ -843,13 +783,18 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
       setFrozen: noop,
       setScene: noop,
       triggerDigitalTwin: noop,
-      setGestureEnabled: noop,
+      setGestureEnabled: async () => false,
+      openCameraPreview: async () => false,
+      closeCameraDeck: noop,
       captureCameraFrame: async () => null,
+      captureCameraToSag: async () => null,
       getRevealMode: () => 'pulse',
       getRailHidden: () => false,
       getOledPreset: () => 'mono-white',
       getEmotionResonance: () => null,
       isGestureEnabled: () => false,
+      isCameraDeckOpen: () => false,
+      getCameraDeckStatus: () => ({ open: false, gestureActive: false }),
       getStatus: () => ({ mode: 'entity', ready: false }),
       destroy: noop,
     };
@@ -963,17 +908,6 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
   let wirePartEl = null;
   let wireScanActive = false;
   let wireBuildSpin = false;
-
-  // Optional webcam & hand-gesture state
-  let gestureActive = false;
-  let gestureStream = null;
-  let gestureLandmarker = null;
-  let gestureRaf = 0;
-  let gestureHold = { name: 'none', since: 0, fired: false };
-  let gesturePalm = null;
-  let gesturePinch = null;
-  let gestureRail = null;
-  let gestureVideoLastTime = -1;
 
   const digitalTwin = createLocalDigitalTwin({
     getCanvas: () => (mode === 'entity' && entityCanvas?.dataset.ready === 'true' ? entityCanvas : null),
@@ -1095,16 +1029,6 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
         <progress class="model-load-meter" aria-labelledby="model-load-stage"></progress>
         <output class="model-load-reading" aria-hidden="true" hidden></output>
       </div>
-      <div class="we2-stage-gesture-hud" data-gesture-hud hidden>
-        <div class="we2-stage-gesture-view">
-          <video data-gesture-video muted playsinline></video>
-          <canvas data-gesture-canvas width="142" height="96"></canvas>
-        </div>
-        <div class="we2-stage-gesture-foot">
-          <span data-gesture-status>手势待命</span>
-          <button type="button" class="we2-key" data-gesture-stop style="min-height:18px;padding:0 4px;font-size:9px">关闭</button>
-        </div>
-      </div>
       <div class="we2-stage-fallback" data-entity-fallback hidden>
         <span class="we2-code-badge" data-tone="signal">550W 3D · 降级待命</span>
         <p class="we2-stage-fallback__msg" data-entity-fallback-msg></p>
@@ -1125,7 +1049,8 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
         </div>
         <div class="we2-keys" data-joined>
           <button type="button" class="we2-key" data-rail-btn aria-pressed="true" title="切换顶部顶座显隐（默认完整显示；隐藏可省 51,632 面与 6 Draw Calls）">RAIL</button>
-          <button type="button" class="we2-key" data-gesture-btn aria-pressed="false" title="开启本地摄像头手势控机">手势</button>
+          <button type="button" class="we2-key" data-cam-preview-btn aria-pressed="false" title="打开独立光学摄像头预览舱 (/cam)">光镜</button>
+          <button type="button" class="we2-key" data-gesture-btn aria-pressed="false" title="开启离屏手势控机与光学战术舱 (Alt+G)">手势</button>
           <button type="button" class="we2-key" data-cam-reset title="复位主镜头">RESET</button>
         </div>
       </div>
@@ -1198,12 +1123,8 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
   const entityRetryBtn = entityLayer.querySelector('[data-entity-retry]');
   const revealBtns = [...entityLayer.querySelectorAll('[data-reveal-btn]')];
   const railBtn = entityLayer.querySelector('[data-rail-btn]');
+  const camPreviewBtn = entityLayer.querySelector('[data-cam-preview-btn]');
   const gestureBtn = entityLayer.querySelector('[data-gesture-btn]');
-  const gestureHudEl = entityLayer.querySelector('[data-gesture-hud]');
-  const gestureVideoEl = entityLayer.querySelector('[data-gesture-video]');
-  const gestureCanvasEl = entityLayer.querySelector('[data-gesture-canvas]');
-  const gestureStatusEl = entityLayer.querySelector('[data-gesture-status]');
-  const gestureStopBtn = entityLayer.querySelector('[data-gesture-stop]');
   const camButtons = [...entityLayer.querySelectorAll('[data-cam-id]')];
   const camResetBtn = entityLayer.querySelector('[data-cam-reset]');
 
@@ -2070,272 +1991,42 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     });
   }
 
-  // ── Optional Webcam Hand Gestures & Snapshot Capture (Strict track.stop()) ──
-  function stopGestureEngine(silent = false) {
-    gestureActive = false;
-    if (gestureRaf) {
-      cancelAnimationFrame(gestureRaf);
-      gestureRaf = 0;
-    }
-    if (gestureStream) {
-      for (const track of gestureStream.getTracks()) {
-        try { track.stop(); } catch { /* ignore */ }
-      }
-      gestureStream = null;
-    }
-    if (gestureVideoEl) {
-      try { gestureVideoEl.pause(); } catch { /* ignore */ }
-      gestureVideoEl.srcObject = null;
-    }
-    if (gestureCanvasEl) {
-      const ctx = gestureCanvasEl.getContext('2d');
-      ctx?.clearRect(0, 0, gestureCanvasEl.width, gestureCanvasEl.height);
-    }
-    if (gestureLandmarker) {
-      try { gestureLandmarker.close?.(); } catch { /* ignore */ }
-      gestureLandmarker = null;
-    }
-    gestureHold = { name: 'none', since: 0, fired: false };
-    gesturePalm = null;
-    gesturePinch = null;
-    gestureRail = null;
-    gestureVideoLastTime = -1;
-    if (gestureHudEl) gestureHudEl.hidden = true;
-    if (gestureBtn) gestureBtn.setAttribute('aria-pressed', 'false');
-    if (gestureStatusEl) gestureStatusEl.textContent = '手势已关闭';
-    if (!silent) logStage('Webcam hand gesture stopped (tracks released)', 'info');
+  // ── Independent WE2 Optical Tactical Camera & Off-Main-Thread Gesture Deck ──
+  const cameraDeck = createCameraGestureDeck({
+    doc,
+    api,
+    getEntityCanvas: () => entityCanvas,
+    getLastOptics: () => lastOptics,
+    onCycleCamera: (step) => cycleCamera(step),
+    onSetCamera: (id) => setCamera(id),
+    onCameraCapture,
+    onStateChange(st) {
+      if (gestureBtn) gestureBtn.setAttribute('aria-pressed', String(Boolean(st.gestureActive)));
+      if (camPreviewBtn) camPreviewBtn.setAttribute('aria-pressed', String(Boolean(st.open && st.mode === 'preview')));
+      onGestureStateChange?.(st);
+    },
+    onToast,
+    onLog,
+  });
+
+  function setGestureEnabled(on) {
+    return cameraDeck.setGestureEnabled(Boolean(on));
   }
 
-  function drawGestureSkeleton(points, gesture) {
-    const ctx = gestureCanvasEl?.getContext('2d');
-    if (!ctx) return;
-    const w = gestureCanvasEl.width;
-    const h = gestureCanvasEl.height;
-    ctx.clearRect(0, 0, w, h);
-    if (!points?.length) return;
-    const cs = getComputedStyle(doc.documentElement);
-    const stroke = gesture === 'rail'
-      ? (cs.getPropertyValue('--we2-ok').trim() || '#46d99a')
-      : gesture === 'fist'
-        ? (cs.getPropertyValue('--we2-alert').trim() || '#ff4f45')
-        : (cs.getPropertyValue('--we2-focus').trim() || '#5ad7f5');
-    ctx.lineWidth = 1.4;
-    ctx.strokeStyle = stroke;
-    ctx.beginPath();
-    for (const [a, b] of HAND_CONNECTIONS) {
-      const pa = points[a], pb = points[b];
-      if (!pa || !pb) continue;
-      ctx.moveTo((1 - pa.x) * w, pa.y * h);
-      ctx.lineTo((1 - pb.x) * w, pb.y * h);
-    }
-    ctx.stroke();
+  function openCameraPreview() {
+    return cameraDeck.openPreview();
   }
 
-  function applyHandControl(hand, gesture, now) {
-    if (gesture !== 'palm') gesturePalm = null;
-    if (gesture !== 'pinch') gesturePinch = null;
-    if (gesture !== 'rail') gestureRail = null;
-
-    if (gesture === 'point' || gesture === 'peace' || gesture === 'fist') {
-      if (gestureHold.name !== gesture) {
-        gestureHold = { name: gesture, since: now, fired: false };
-      } else if (!gestureHold.fired && now - gestureHold.since >= (gesture === 'fist' ? 420 : 320)) {
-        gestureHold.fired = true;
-        if (gesture === 'point') cycleCamera(1);
-        else if (gesture === 'peace') cycleCamera(-1);
-        else setCamera('interview');
-      }
-      return;
-    }
-    gestureHold = { name: 'none', since: 0, fired: false };
-
-    if (!entityCanvas || entityCanvas.dataset.ready !== 'true') return;
-    if (gesture === 'palm') {
-      const x = 1 - hand[9].x, y = hand[9].y;
-      if (!gesturePalm) {
-        gesturePalm = { x, y };
-        return;
-      }
-      const dx = (x - gesturePalm.x) * 420;
-      const dy = (y - gesturePalm.y) * 900;
-      gesturePalm = { x, y };
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-        entityCanvas.dispatchEvent(new CustomEvent('moss-palm-drag', {
-          detail: { dx: clamp(dx, -80, 80), dy: clamp(dy, -70, 70) },
-        }));
-      }
-    } else if (gesture === 'pinch') {
-      const py = (hand[4].y + hand[8].y) * 0.5;
-      if (gesturePinch === null) {
-        gesturePinch = py;
-        return;
-      }
-      const dy = py - gesturePinch;
-      gesturePinch = py;
-      if (Math.abs(dy) > 0.005) {
-        entityCanvas.dispatchEvent(new CustomEvent('moss-pinch-zoom', {
-          detail: { deltaY: clamp(dy * 1400, -160, 160) },
-        }));
-      }
-    } else if (gesture === 'rail') {
-      const hx = 1 - hand[9].x;
-      if (!gestureRail) {
-        gestureRail = { x: hx, travel: clamp(Number(lastOptics.x) || 0.5, 0.08, 0.92) };
-        return;
-      }
-      const dx = hx - gestureRail.x;
-      gestureRail.x = hx;
-      if (Math.abs(dx) > 0.002) {
-        gestureRail.travel = clamp(gestureRail.travel + dx * 1.6, 0.08, 0.92);
-        entityCanvas.dispatchEvent(new CustomEvent('moss-rail-slide', { detail: { x: gestureRail.travel } }));
-      }
-    }
+  function closeCameraDeck(silent = false) {
+    cameraDeck.close({ silent });
   }
 
-  async function setGestureEnabled(on) {
-    const target = Boolean(on);
-    if (!target) {
-      stopGestureEngine(false);
-      return false;
-    }
-    if (gestureActive) return true;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      onToast?.('当前浏览器不支持摄像头采集。', 'warn');
-      return false;
-    }
-    try {
-      gestureActive = true;
-      if (gestureBtn) gestureBtn.setAttribute('aria-pressed', 'true');
-      if (gestureHudEl) gestureHudEl.hidden = false;
-      if (gestureStatusEl) gestureStatusEl.textContent = '正在请求摄像头…';
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
-        audio: false,
-      });
-      if (!gestureActive || destroyed) {
-        stream.getTracks().forEach((t) => t.stop());
-        return false;
-      }
-      gestureStream = stream;
-      for (const track of stream.getTracks()) {
-        track.addEventListener('ended', () => stopGestureEngine(false), { once: true });
-      }
-      if (gestureVideoEl) {
-        gestureVideoEl.srcObject = stream;
-        await gestureVideoEl.play();
-      }
-      if (gestureStatusEl) gestureStatusEl.textContent = '加载手势引擎…';
-
-      // Lazy-load MediaPipe HandLandmarker only when user enabled gesture control
-      try {
-        const vision = await import('/conversation-assets/hand-gesture/vision_bundle.mjs');
-        if (!gestureActive || destroyed) return false;
-        const fileset = await vision.FilesetResolver.forVisionTasks('/conversation-assets/hand-gesture/wasm');
-        gestureLandmarker = await vision.HandLandmarker.createFromOptions(fileset, {
-          baseOptions: {
-            modelAssetPath: '/conversation-assets/hand-gesture/hand_landmarker.task',
-            delegate: 'GPU',
-          },
-          runningMode: 'VIDEO',
-          numHands: 1,
-        });
-        if (!gestureActive || destroyed) {
-          gestureLandmarker?.close?.();
-          gestureLandmarker = null;
-          return false;
-        }
-        if (gestureStatusEl) gestureStatusEl.textContent = '手势控机就绪';
-      } catch {
-        if (gestureStatusEl) gestureStatusEl.textContent = '摄像头预览就绪';
-      }
-
-      const loop = () => {
-        if (!gestureActive || destroyed) return;
-        if (gestureLandmarker && gestureVideoEl && gestureVideoEl.readyState >= 2) {
-          const vt = gestureVideoEl.currentTime;
-          if (vt !== gestureVideoLastTime) {
-            gestureVideoLastTime = vt;
-            try {
-              const now = performance.now();
-              const result = gestureLandmarker.detectForVideo(gestureVideoEl, now);
-              const hand = result?.landmarks?.[0] || null;
-              const gesture = hand ? classifyHandGesture(hand) : 'none';
-              drawGestureSkeleton(hand, gesture);
-              applyHandControl(hand, gesture, now);
-              if (gestureStatusEl) {
-                gestureStatusEl.textContent = gesture === 'none' ? '等待手势' : `手势 · ${gesture.toUpperCase()}`;
-              }
-            } catch {
-              // Ignore single-frame detection glitches
-            }
-          }
-        }
-        gestureRaf = requestAnimationFrame(loop);
-      };
-      gestureRaf = requestAnimationFrame(loop);
-      logStage('Webcam hand gesture enabled', 'ok');
-      return true;
-    } catch (err) {
-      stopGestureEngine(true);
-      onToast?.(`摄像头启动失败：${err?.message || '权限被拒绝'}`, 'warn');
-      return false;
-    }
+  function captureCameraFrame() {
+    return cameraDeck.captureCameraFrame({ fromDeck: false });
   }
 
-  async function captureCameraFrame() {
-    // Path 1: grab directly from live gesture video without opening a second camera
-    if (gestureActive && gestureVideoEl && gestureVideoEl.readyState >= 2 && gestureVideoEl.videoWidth > 0) {
-      const c = doc.createElement('canvas');
-      c.width = gestureVideoEl.videoWidth;
-      c.height = gestureVideoEl.videoHeight;
-      c.getContext('2d')?.drawImage(gestureVideoEl, 0, 0, c.width, c.height);
-      const dataUrl = c.toDataURL('image/jpeg', 0.86);
-      onCameraCapture?.(dataUrl);
-      return dataUrl;
-    }
-
-    // Path 2: one-shot capture with immediate strict track.stop() in finally
-    if (!navigator.mediaDevices?.getUserMedia) {
-      onToast?.('当前环境不支持摄像头拍照。', 'warn');
-      return null;
-    }
-    let tempStream = null;
-    try {
-      tempStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
-        audio: false,
-      });
-      const video = doc.createElement('video');
-      video.muted = true;
-      video.playsInline = true;
-      video.srcObject = tempStream;
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('camera frame timeout')), 5000);
-        video.onloadeddata = () => { clearTimeout(timer); resolve(); };
-        video.onerror = () => { clearTimeout(timer); reject(new Error('camera video error')); };
-        video.play().catch((e) => { clearTimeout(timer); reject(e); });
-      });
-      const c = doc.createElement('canvas');
-      c.width = Math.max(1, video.videoWidth || 640);
-      c.height = Math.max(1, video.videoHeight || 480);
-      c.getContext('2d')?.drawImage(video, 0, 0, c.width, c.height);
-      const dataUrl = c.toDataURL('image/jpeg', 0.86);
-      video.pause();
-      video.srcObject = null;
-      onCameraCapture?.(dataUrl);
-      logStage('Single-frame camera snapshot captured', 'ok');
-      return dataUrl;
-    } catch (err) {
-      onToast?.(`摄像头抓拍失败：${err?.message || '权限拒绝'}`, 'warn');
-      return null;
-    } finally {
-      if (tempStream) {
-        for (const track of tempStream.getTracks()) {
-          try { track.stop(); } catch { /* ignore */ }
-        }
-      }
-    }
+  function captureCameraToSag() {
+    return cameraDeck.captureToSag();
   }
 
   // ── Public Controller Methods ──
@@ -2588,6 +2279,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
   function setFrozen(on) {
     isFrozen = Boolean(on);
     shell.dataset.frozen = isFrozen ? 'true' : 'false';
+    if (isFrozen) cameraDeck.close({ silent: true });
     digitalTwin.setFrozen(isFrozen);
     bootWireViewer?.setFrozen?.(isFrozen);
     postWorkerCommand({ type: 'we2-pause', paused: mode !== 'entity' || isFrozen });
@@ -2654,10 +2346,12 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     const currentlyHidden = effectiveRailHiddenForCamera(activeCamera);
     setRailHidden(!currentlyHidden, { explicit: true });
   });
-  gestureBtn?.addEventListener('click', () => {
-    void setGestureEnabled(!gestureActive);
+  camPreviewBtn?.addEventListener('click', () => {
+    void openCameraPreview();
   });
-  gestureStopBtn?.addEventListener('click', () => stopGestureEngine(false));
+  gestureBtn?.addEventListener('click', () => {
+    void setGestureEnabled(!cameraDeck.isGestureActive());
+  });
   camButtons.forEach((btn) => {
     btn.addEventListener('click', () => setCamera(btn.dataset.camId));
   });
@@ -2676,7 +2370,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
   };
   const onVisibilityChange = () => {
     if (doc.hidden) {
-      if (gestureActive) stopGestureEngine(true);
+      if (cameraDeck.isOpen()) cameraDeck.close({ silent: true });
       postWorkerCommand({ type: 'we2-pause', paused: true });
     } else if (mode === 'entity' && !isFrozen) {
       postWorkerCommand({ type: 'we2-pause', paused: false });
@@ -2692,7 +2386,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     setOpeningStartupLock(false);
     cancelNeuralPrewarm();
     stopOpticalLoop();
-    stopGestureEngine(true);
+    cameraDeck.close({ silent: true });
     stopNeuralLoop();
     destroyCadWire();
     destroyEntityOnTeardown();
@@ -2728,12 +2422,17 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
     setScene,
     triggerDigitalTwin,
     setGestureEnabled,
+    openCameraPreview,
+    closeCameraDeck,
     captureCameraFrame,
+    captureCameraToSag,
     getRevealMode: () => activeRevealMode,
     getRailHidden: () => effectiveRailHiddenForCamera(activeCamera),
     getOledPreset: () => oledPreset,
     getEmotionResonance: () => (emotionResonance ? { ...emotionResonance } : null),
-    isGestureEnabled: () => gestureActive,
+    isGestureEnabled: () => cameraDeck.isGestureActive(),
+    isCameraDeckOpen: () => cameraDeck.isOpen(),
+    getCameraDeckStatus: () => cameraDeck.getStatus(),
     getStatus: () => ({
       mode,
       camera: activeCamera,
@@ -2742,7 +2441,8 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
       railHidden: effectiveRailHiddenForCamera(activeCamera),
       ready: entityCanvas?.dataset?.ready === 'true',
       oledPreset,
-      gestureActive,
+      gestureActive: cameraDeck.isGestureActive(),
+      cameraDeckOpen: cameraDeck.isOpen(),
       openViewerAvailable: typeof onOpenViewer === 'function',
     }),
     destroy() {
@@ -2751,7 +2451,7 @@ export function createStageController(rootEl, { onModeChange, onLog, onToast, on
       setOpeningStartupLock(false);
       cancelNeuralPrewarm();
       stopOpticalLoop();
-      stopGestureEngine(true);
+      cameraDeck.destroy();
       digitalTwin.destroy();
       stopNeuralLoop();
       destroyCadWire();
