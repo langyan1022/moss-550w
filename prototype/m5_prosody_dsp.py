@@ -20,24 +20,25 @@ import numpy as np
 DEFAULT_M5_USER_SPEED = 1.00
 MIN_SPEECH_SPEED = 0.75
 MAX_SPEECH_SPEED = 1.35
-# R335 s150 speaks natively at ~5.15 chars/s; 0.80 base scale calibrates UI 1.00x to unhurried ~3.85 chars/s.
-_M5_BASE_CADENCE_SCALE = 0.80
+# R336b speaks natively at ~3.99 chars/s; 0.92 base scale calibrates UI 1.00x to unhurried ~3.9 chars/s without WSOLA smearing.
+_M5_BASE_CADENCE_SCALE = 0.92
+_M5_MASTER_GAIN_DB = 8.2
 _M5_CATEGORY_MULTIPLIERS: dict[str, float] = {
     "reply": 1.00, "confirm": 1.00, "notice": 1.00, "media": 1.02,
-    "warm": 0.96, "verse": 0.92, "verse-warm": 0.90,
+    "warm": 0.96, "verse": 0.94, "verse-warm": 0.92,
 }
 # 18 UI emotions -> (neural_caption_bucket, speed_scale, pause_scale, gain_db, tilt, room_scale)
 _M5_EMOTION_PROFILES: dict[str, tuple[str, float, float, float, float, float]] = {
-    "calm": ("calm", 1.00, 1.00, 0.0, 0.0, 1.00), "focused": ("calm", 1.02, 0.96, 0.2, 0.05, 0.95),
-    "analytical": ("calm", 0.98, 1.04, 0.0, 0.0, 1.00), "whisper": ("warm", 0.91, 1.28, -4.8, -0.30, 0.42),
-    "warm": ("warm", 0.95, 1.18, -0.5, -0.15, 0.95), "empathetic": ("warm", 0.93, 1.24, -0.8, -0.18, 0.95),
-    "encouraging": ("warm", 1.01, 1.04, 0.3, -0.06, 1.00), "proud": ("happy", 1.03, 0.96, 0.5, 0.08, 1.00),
-    "happy": ("happy", 1.05, 0.90, 0.6, 0.14, 0.95), "amused": ("happy", 1.04, 0.92, 0.5, 0.12, 0.95),
-    "playful": ("happy", 1.06, 0.88, 0.5, 0.14, 0.92), "sarcastic": ("sarcastic", 0.95, 1.22, 0.0, 0.06, 0.95),
-    "curious": ("happy", 1.03, 0.94, 0.3, 0.10, 0.95), "surprised": ("happy", 1.07, 0.86, 0.8, 0.16, 0.92),
-    "awe": ("somber", 0.92, 1.26, -0.4, -0.12, 1.28), "somber": ("somber", 0.90, 1.30, -1.0, -0.22, 1.22),
-    "alert": ("urgent", 1.04, 0.84, 0.9, 0.16, 0.80), "urgent": ("urgent", 1.08, 0.78, 1.4, 0.22, 0.72),
-    "story": ("story", 0.95, 1.16, 0.0, -0.06, 1.10),
+    "calm": ("calm", 1.00, 1.00, 0.4, 0.08, 1.00), "focused": ("calm", 1.02, 0.96, 0.7, 0.12, 0.95),
+    "analytical": ("calm", 0.99, 1.04, 0.4, 0.08, 1.00), "whisper": ("warm", 0.94, 1.24, -5.0, -0.16, 0.42),
+    "warm": ("warm", 0.96, 1.16, 0.0, -0.02, 0.95), "empathetic": ("warm", 0.95, 1.20, -0.3, -0.04, 0.95),
+    "encouraging": ("warm", 1.01, 1.02, 0.8, 0.06, 1.00), "proud": ("happy", 1.03, 0.96, 1.1, 0.14, 1.00),
+    "happy": ("happy", 1.04, 0.90, 1.4, 0.18, 0.95), "amused": ("happy", 1.03, 0.92, 1.1, 0.14, 0.95),
+    "playful": ("happy", 1.05, 0.88, 1.2, 0.16, 0.92), "sarcastic": ("sarcastic", 0.97, 1.18, 0.6, 0.12, 0.95),
+    "curious": ("happy", 1.03, 0.94, 0.9, 0.12, 0.95), "surprised": ("happy", 1.06, 0.86, 1.5, 0.18, 0.92),
+    "awe": ("somber", 0.94, 1.22, -0.2, -0.02, 1.26), "somber": ("somber", 0.92, 1.26, -1.0, -0.06, 1.20),
+    "alert": ("urgent", 1.04, 0.84, 1.6, 0.18, 0.82), "urgent": ("urgent", 1.07, 0.78, 2.4, 0.24, 0.74),
+    "story": ("story", 0.96, 1.14, 0.5, 0.04, 1.12),
 }
 
 _CONTROL_TOKENS: tuple[str, ...] = (
@@ -341,7 +342,7 @@ class M5ClauseStreamProcessor:
         self._max_sil_frames = max(8, int(round(max_internal_pause_ms / 10)))
         self._keep_lead_frames = 2  # 20 ms attack lead
         self._wsola = StreamingWsola(speed, sample_rate=self.sr)
-        self._gain = float(10.0 ** (max(-8.0, min(3.0, float(gain_db))) / 20.0))
+        self._gain = float(10.0 ** ((_M5_MASTER_GAIN_DB + max(-8.0, min(3.0, float(gain_db)))) / 20.0))
         self._tilt = max(-0.35, min(0.28, float(tilt)))
         self._prev_x = 0.0
         self._hold = np.empty(0, dtype=np.float32)
@@ -413,7 +414,7 @@ class M5ClauseStreamProcessor:
                 out = out + self._tilt * (out - prev)
             if abs(self._gain - 1.0) > 1e-3:
                 out = out * self._gain
-            out = np.clip(out, -0.98, 0.98)
+            out = (0.95 * np.tanh(out / 0.95)).astype(np.float32, copy=False)
         fade = min(120, out.size // 4)  # 5 ms click-free ramp
         if not self._faded_in and fade > 1:
             out = out.copy() if out is pcm else out
