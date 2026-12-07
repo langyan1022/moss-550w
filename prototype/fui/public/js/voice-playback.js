@@ -210,8 +210,8 @@ export function createVoicePlayback(deps) {
         }
       }
 
-      async function playStreamedSentence(index) {
-        const { spoken, caption } = sentences[index];
+      async function playStreamedSentence(index, groupList = sentences) {
+        const { spoken, caption } = groupList[index];
         const voiceText = index === 0 && !isVerseCategory(category) ? expressiveText(spoken, expression, emotion) : spoken;
         const resp = await requestVoiceStream(voiceText, category, controller.signal, space, emotion);
         if (resp.status === 409) {
@@ -224,7 +224,7 @@ export function createVoicePlayback(deps) {
         }
         const sampleRate = Math.max(8000, Number(resp.headers.get('X-MOSS-Sample-Rate')) || 24000);
         const sentence = index + 1;
-        const count = sentences.length;
+        const count = groupList.length;
         const activeSources = new Set();
         let carryByte = null;
         let nextPlayAt = 0;
@@ -293,6 +293,68 @@ export function createVoicePlayback(deps) {
         };
 
         const reader = resp.body.getReader();
+        const minChunkBytes = Math.round(sampleRate * 0.08) * 2;
+        const preRollBytes = Math.round(sampleRate * 0.18) * 2;
+        let pendingChunks = [];
+        let pendingBytes = 0;
+
+        const flushPending = (force = false) => {
+          if (!pendingBytes) return;
+          if (!started && !force && pendingBytes < preRollBytes) return;
+          if (started && !force && pendingBytes < minChunkBytes) return;
+          const merged = new Uint8Array(pendingBytes);
+          let off = 0;
+          for (const piece of pendingChunks) {
+            merged.set(piece, off);
+            off += piece.byteLength;
+          }
+          pendingChunks = [];
+          pendingBytes = 0;
+          const sampleCount = merged.byteLength >> 1;
+          if (!sampleCount) return;
+          const view = new DataView(merged.buffer, merged.byteOffset, sampleCount * 2);
+          const audioBuf = tts.ctx.createBuffer(1, sampleCount, sampleRate);
+          const ch = audioBuf.getChannelData(0);
+          for (let i = 0; i < sampleCount; i += 1) ch[i] = view.getInt16(i * 2, true) / 32768;
+
+          if (!started) {
+            started = true;
+            startedClock = tts.ctx.currentTime + 0.06;
+            nextPlayAt = startedClock;
+            for (const mediaNode of getActiveMediaNodes()) if (!mediaNode.paused) duckMusic(mediaNode);
+            tts.spokenText = caption;
+            tts.recentSpoken.push({ text: caption, at: performance.now() });
+            if (tts.recentSpoken.length > 8) tts.recentSpoken.shift();
+            const activeEmo = emotionMeta || (emotion ? { id: emotion } : null);
+            onSpeechState?.({ active: true, turnId: id, ...(activeEmo ? { emotion: activeEmo } : {}) });
+            onStatus?.('voice.speaking', emotion ? String(emotion) : '');
+            const startMeta = { text: caption, progress: 0, cueIndex: index, cueCount: count, category };
+            onCaption?.(caption);
+            onCaptionMeta?.(startMeta);
+            emitSpeech('start', {
+              id, text: caption, category, sentence, count, seconds: audioBuf.duration, shortCue: false,
+              ...(emotion ? { emotion } : {}), epoch: myEpoch, statement: isStatementSpeech(caption),
+              position: 0, progress: 0, cueIndex: index, cueCount: count, caption,
+            });
+            pumpStream(performance.now());
+          }
+
+          const src = tts.ctx.createBufferSource();
+          src.buffer = audioBuf;
+          src.connect(tts.analyser);
+          const startAt = Math.max(tts.ctx.currentTime + 0.02, nextPlayAt);
+          activeSources.add(src);
+          tts.source = src;
+          src.onended = () => {
+            try { src.disconnect(); } catch { /* ignore */ }
+            activeSources.delete(src);
+            maybeFinish();
+          };
+          src.start(startAt);
+          nextPlayAt = startAt + audioBuf.duration;
+          tts.audioEnd = nextPlayAt;
+        };
+
         try {
           while (true) {
             const { done, value } = await reader.read();
@@ -314,50 +376,12 @@ export function createVoicePlayback(deps) {
               carryByte = bytes[bytes.byteLength - 1];
               bytes = bytes.subarray(0, bytes.byteLength - 1);
             }
-            const sampleCount = bytes.byteLength >> 1;
-            if (!sampleCount) continue;
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            const audioBuf = tts.ctx.createBuffer(1, sampleCount, sampleRate);
-            const ch = audioBuf.getChannelData(0);
-            for (let i = 0; i < sampleCount; i += 1) ch[i] = view.getInt16(i * 2, true) / 32768;
-
-            if (!started) {
-              started = true;
-              startedClock = tts.ctx.currentTime + 0.05;
-              nextPlayAt = startedClock;
-              for (const mediaNode of getActiveMediaNodes()) if (!mediaNode.paused) duckMusic(mediaNode);
-              tts.spokenText = caption;
-              tts.recentSpoken.push({ text: caption, at: performance.now() });
-              if (tts.recentSpoken.length > 8) tts.recentSpoken.shift();
-              const activeEmo = emotionMeta || (emotion ? { id: emotion } : null);
-              onSpeechState?.({ active: true, turnId: id, ...(activeEmo ? { emotion: activeEmo } : {}) });
-              onStatus?.('voice.speaking', emotion ? String(emotion) : '');
-              const startMeta = { text: caption, progress: 0, cueIndex: index, cueCount: count, category };
-              onCaption?.(caption);
-              onCaptionMeta?.(startMeta);
-              emitSpeech('start', {
-                id, text: caption, category, sentence, count, seconds: audioBuf.duration, shortCue: false,
-                ...(emotion ? { emotion } : {}), epoch: myEpoch, statement: isStatementSpeech(caption),
-                position: 0, progress: 0, cueIndex: index, cueCount: count, caption,
-              });
-              pumpStream(performance.now());
-            }
-
-            const src = tts.ctx.createBufferSource();
-            src.buffer = audioBuf;
-            src.connect(tts.analyser);
-            const startAt = Math.max(tts.ctx.currentTime + 0.012, nextPlayAt);
-            activeSources.add(src);
-            tts.source = src;
-            src.onended = () => {
-              try { src.disconnect(); } catch { /* ignore */ }
-              activeSources.delete(src);
-              maybeFinish();
-            };
-            src.start(startAt);
-            nextPlayAt = startAt + audioBuf.duration;
-            tts.audioEnd = nextPlayAt;
+            if (!bytes.byteLength) continue;
+            pendingChunks.push(bytes);
+            pendingBytes += bytes.byteLength;
+            flushPending(false);
           }
+          flushPending(true);
           streamDone = true;
           maybeFinish();
           await playDone;
@@ -373,17 +397,30 @@ export function createVoicePlayback(deps) {
         isStreamSpeechReady?.() && !incremental && !useGreetingCache && !lead && category !== 'media' && !isVerseCategory(category),
       );
       if (useDirectStream) {
+        const streamGroups = [];
+        for (let si = 0; si < sentences.length; si += 1) {
+          const item = sentences[si];
+          const prev = streamGroups[streamGroups.length - 1];
+          if (prev && !item.pauseBefore && prev.spoken.length + item.spoken.length <= 480) {
+            prev.spoken += item.spoken;
+            prev.caption += item.caption;
+          } else {
+            streamGroups.push({
+              spoken: item.spoken, caption: item.caption, pauseBefore: item.pauseBefore || 0, startIndex: si,
+            });
+          }
+        }
         let fallbackIdx = -1;
-        for (let index = 0; index < sentences.length; index++) {
+        for (let gi = 0; gi < streamGroups.length; gi += 1) {
           if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
-          const pauseBefore = sentences[index]?.pauseBefore;
+          const pauseBefore = streamGroups[gi].pauseBefore;
           if (pauseBefore) {
             await pauseIfNeeded(pauseBefore);
             if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
           }
-          const ok = await playStreamedSentence(index);
+          const ok = await playStreamedSentence(gi, streamGroups);
           if (controller.signal.aborted || !outputEpoch.isCurrent(myEpoch)) return 'stopped';
-          if (!ok) { fallbackIdx = index; break; }
+          if (!ok) { fallbackIdx = streamGroups[gi].startIndex; break; }
         }
         if (fallbackIdx < 0) {
           if (plan?.finalPause) {

@@ -492,7 +492,7 @@ def install_voice_routes(
                 "X-MOSS-Sample-Rate": "24000",
                 "X-MOSS-Channels": "1",
                 "X-MOSS-Stream-Format": "pcm_s16le",
-                "X-MOSS-Speed": f"{getattr(speech, '_last_stream_speed', 1.05):.2f}",
+                "X-MOSS-Speed": f"{getattr(speech, '_last_stream_speed', 1.00):.2f}",
             }
             if emotion:
                 headers["X-MOSS-Emotion"] = emotion

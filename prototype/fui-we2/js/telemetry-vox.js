@@ -26,7 +26,7 @@ const MIC_SEG_COUNT = 16;
 const AUTOSPEAK_KEY = 'moss.we2.autospeak';
 const SPEAKER_KEY = 'moss-fui.speaker';
 const SPEECH_SPEED_KEY = 'moss.speech.speed';
-const DEFAULT_SPEECH_SPEED = 1.05;
+const DEFAULT_SPEECH_SPEED = 1.0;
 const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
 const SPEEDS = [1, 1.25, 1.5, 2, 0.75];
 const SLEEP_STEPS = [0, 15, 30, 60];
@@ -1696,6 +1696,61 @@ export function createTelemetryVox({
     };
 
     const reader = resp.body.getReader();
+    const minChunkBytes = Math.round(sampleRate * 0.08) * 2;
+    const preRollBytes = Math.round(sampleRate * 0.18) * 2;
+    let pendingChunks = [];
+    let pendingBytes = 0;
+
+    const flushPending = async (force = false) => {
+      if (!pendingBytes) return true;
+      if (!started && !force && pendingBytes < preRollBytes) return true;
+      if (started && !force && pendingBytes < minChunkBytes) return true;
+      const merged = new Uint8Array(pendingBytes);
+      let off = 0;
+      for (const piece of pendingChunks) {
+        merged.set(piece, off);
+        off += piece.byteLength;
+      }
+      pendingChunks = [];
+      pendingBytes = 0;
+      const sampleCount = merged.byteLength >> 1;
+      if (!sampleCount) return true;
+      if (ctx.state !== 'running') {
+        await ctx.resume().catch(() => {});
+        if (ctx.state !== 'running') {
+          abortSeg();
+          return false;
+        }
+      }
+      const view = new DataView(merged.buffer, merged.byteOffset, sampleCount * 2);
+      const audioBuf = ctx.createBuffer(1, sampleCount, sampleRate);
+      const ch = audioBuf.getChannelData(0);
+      for (let i = 0; i < sampleCount; i += 1) {
+        ch[i] = view.getInt16(i * 2, true) / 32768;
+      }
+      if (!started) {
+        started = true;
+        startedClock = ctx.currentTime + 0.06;
+        nextPlayAt = startedClock;
+        pump(performance.now());
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(ttsAnalyser);
+      const startAt = Math.max(ctx.currentTime + 0.02, nextPlayAt);
+      segSources.add(src);
+      activeStreamSources.add(src);
+      src.onended = () => {
+        try { src.disconnect(); } catch { /* ignore */ }
+        segSources.delete(src);
+        activeStreamSources.delete(src);
+        maybeFinish();
+      };
+      src.start(startAt);
+      nextPlayAt = startAt + audioBuf.duration;
+      return true;
+    };
+
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -1717,42 +1772,12 @@ export function createTelemetryVox({
           carryByte = bytes[bytes.byteLength - 1];
           bytes = bytes.subarray(0, bytes.byteLength - 1);
         }
-        const sampleCount = bytes.byteLength >> 1;
-        if (!sampleCount) continue;
-        if (ctx.state !== 'running') {
-          await ctx.resume().catch(() => {});
-          if (ctx.state !== 'running') {
-            abortSeg();
-            return 'fallback';
-          }
-        }
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const audioBuf = ctx.createBuffer(1, sampleCount, sampleRate);
-        const ch = audioBuf.getChannelData(0);
-        for (let i = 0; i < sampleCount; i += 1) {
-          ch[i] = view.getInt16(i * 2, true) / 32768;
-        }
-        if (!started) {
-          started = true;
-          startedClock = ctx.currentTime + 0.05;
-          nextPlayAt = startedClock;
-          pump(performance.now());
-        }
-        const src = ctx.createBufferSource();
-        src.buffer = audioBuf;
-        src.connect(ttsAnalyser);
-        const startAt = Math.max(ctx.currentTime + 0.012, nextPlayAt);
-        segSources.add(src);
-        activeStreamSources.add(src);
-        src.onended = () => {
-          try { src.disconnect(); } catch { /* ignore */ }
-          segSources.delete(src);
-          activeStreamSources.delete(src);
-          maybeFinish();
-        };
-        src.start(startAt);
-        nextPlayAt = startAt + audioBuf.duration;
+        if (!bytes.byteLength) continue;
+        pendingChunks.push(bytes);
+        pendingBytes += bytes.byteLength;
+        if (!(await flushPending(false))) return 'fallback';
       }
+      if (!(await flushPending(true))) return 'fallback';
       streamDone = true;
       maybeFinish();
       return await playDone;
@@ -1807,8 +1832,22 @@ export function createTelemetryVox({
     }
     const category = opts.category || 'reply';
     const speed = opts.speed !== undefined ? clampSpeechSpeed(opts.speed) : readSpeechSpeed();
-    const segs = rawSegs.flatMap((s) => splitSpeechSentences(typeof s === 'string' ? s : (s?.spoken || s?.text || ''), 120, category));
-    if (!segs.length) return 'empty';
+    const isLive = api?.getMode?.() === 'live';
+    let useStream = isLive && typeof api?.speakStream === 'function';
+    const rawParts = rawSegs.flatMap((s) => splitSpeechSentences(typeof s === 'string' ? s : (s?.spoken || s?.text || ''), 120, category));
+    if (!rawParts.length) return 'empty';
+    const segs = [];
+    if (useStream) {
+      for (const p of rawParts) {
+        if (segs.length && segs[segs.length - 1].length + p.length <= 480) {
+          segs[segs.length - 1] += p;
+        } else {
+          segs.push(p);
+        }
+      }
+    } else {
+      segs.push(...rawParts);
+    }
     if (opts.optional && !autoSpeak) return 'disabled';
 
     stopSpeak({ restoreMedia: false });
@@ -1851,9 +1890,6 @@ export function createTelemetryVox({
     };
 
     try {
-      const isLive = api?.getMode?.() === 'live';
-      let useStream = isLive && typeof api?.speakStream === 'function';
-
       for (let i = 0; i < segs.length; i += 1) {
         if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
         const seg = segs[i];
@@ -1881,17 +1917,22 @@ export function createTelemetryVox({
           runCaptionSweep();
           return 'simulated';
         }
-        const blob = await api.speakText(seg, { ...reqOpts, signal: myAbort.signal });
-        if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
-        if (!(blob instanceof Blob) || blob.size <= 0) {
-          runCaptionSweep();
-          return 'simulated';
-        }
-        const res = await playWavBlob(blob, fullText, category, myAbort, i, segs.length);
-        if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
-        if (voxObjectUrl) {
-          try { URL.revokeObjectURL(voxObjectUrl); } catch { /* ignore */ }
-          voxObjectUrl = '';
+        const wavPieces = splitLongPiece(seg, 180);
+        let res = 'ended';
+        for (const piece of wavPieces) {
+          const blob = await api.speakText(piece, { ...reqOpts, signal: myAbort.signal });
+          if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
+          if (!(blob instanceof Blob) || blob.size <= 0) {
+            runCaptionSweep();
+            return 'simulated';
+          }
+          res = await playWavBlob(blob, fullText, category, myAbort, i, segs.length);
+          if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
+          if (voxObjectUrl) {
+            try { URL.revokeObjectURL(voxObjectUrl); } catch { /* ignore */ }
+            voxObjectUrl = '';
+          }
+          if (res !== 'ended') break;
         }
         if (res === 'autoplay_blocked') {
           cleanupVoxResources();

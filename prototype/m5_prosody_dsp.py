@@ -17,17 +17,19 @@ import re
 import numpy as np
 
 
-DEFAULT_M5_USER_SPEED = 1.05
+DEFAULT_M5_USER_SPEED = 1.00
 MIN_SPEECH_SPEED = 0.75
 MAX_SPEECH_SPEED = 1.35
+# R335 s150 speaks natively at ~5.15 chars/s; 0.89 base scale calibrates UI 1.00x to calm ~4.6 chars/s.
+_M5_BASE_CADENCE_SCALE = 0.89
 _M5_CATEGORY_MULTIPLIERS: dict[str, float] = {
     "reply": 1.00,
     "confirm": 1.00,
     "notice": 1.00,
     "media": 1.03,
     "warm": 0.95,
-    "verse": 0.86,
-    "verse-warm": 0.86,
+    "verse": 0.88,
+    "verse-warm": 0.88,
 }
 
 _CONTROL_TOKENS: tuple[str, ...] = (
@@ -80,10 +82,10 @@ def clamp_speech_speed(value: float | int | None, *, default: float = DEFAULT_M5
 
 
 def resolve_m5_speed(category: str = "reply", user_speed: float | None = None) -> float:
-    """Compute effective M5 WSOLA rate combining user speed (default 1.05x) and delivery category."""
+    """Compute effective M5 WSOLA rate combining user speed (default 1.00x), base calibration, and category."""
     base = DEFAULT_M5_USER_SPEED if user_speed is None else clamp_speech_speed(user_speed)
     mult = _M5_CATEGORY_MULTIPLIERS.get(str(category or "reply").strip().lower(), 1.00)
-    return round(max(MIN_SPEECH_SPEED, min(MAX_SPEECH_SPEED, base * mult)), 3)
+    return round(max(0.70, min(MAX_SPEECH_SPEED, base * _M5_BASE_CADENCE_SCALE * mult)), 3)
 
 
 def _cn_small_number(raw: str) -> str:
@@ -221,8 +223,8 @@ def split_m5_prosodic_units(
 
 def inter_unit_pause_samples(boundary_kind: str, *, speed: float = 1.0, sample_rate: int = 24000) -> int:
     """Return calibrated inter-clause / inter-sentence breath pause samples scaled by speed."""
-    base_s = 0.235 if boundary_kind == "period" else 0.115
-    eff_s = max(0.075, min(0.32, base_s / max(0.80, min(1.30, float(speed)))))
+    base_s = 0.310 if boundary_kind == "period" else 0.175
+    eff_s = max(0.100, min(0.420, base_s / max(0.75, min(1.30, float(speed)))))
     return int(round(sample_rate * eff_s))
 
 
@@ -276,14 +278,12 @@ class StreamingWsola:
                 ref = self._in[self._prev_nat : ref_end] if self._prev_nat < ref_end else np.empty(0, np.float32)
                 best = self._ana_pos
                 if hi > lo and ref.size == self.syn_hop:
-                    r_norm = float(np.sqrt(np.dot(ref, ref))) + 1e-8
-                    best_score = -1e30
-                    for cand in range(lo, hi + 1, 2):
-                        sl = self._in[cand : cand + self.syn_hop]
-                        score = float(np.dot(ref, sl)) / (r_norm * (float(np.sqrt(np.dot(sl, sl))) + 1e-8))
-                        if score > best_score:
-                            best_score = score
-                            best = cand
+                    span = self._in[lo : hi + self.syn_hop]
+                    if span.size >= self.syn_hop:
+                        win_view = np.lib.stride_tricks.sliding_window_view(span, self.syn_hop)[::2]
+                        dots = win_view @ ref
+                        norms = np.sqrt(np.einsum("ij,ij->i", win_view, win_view)) + 1e-8
+                        best = lo + int(np.argmax(dots / norms)) * 2
             pieces.append(self._emit_step(self._in[best : best + self.win]))
             self._prev_nat = best + self.syn_hop
             self._ana_pos += self.ana_hop
@@ -312,7 +312,7 @@ class M5ClauseStreamProcessor:
 
     def __init__(
         self, *, speed: float = 1.0, sample_rate: int = 24000,
-        trim_codec_tail: int = 2400, max_internal_pause_ms: int = 240,
+        trim_codec_tail: int = 2400, max_internal_pause_ms: int = 340,
     ) -> None:
         self.sr = int(sample_rate)
         self.trim_tail = max(0, int(trim_codec_tail))

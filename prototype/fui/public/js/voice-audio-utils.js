@@ -11,7 +11,7 @@ import { safeUuid } from './safe-web.js';
 
 export const SPEECH_ROOM_KEY = 'moss.speech.space.percent';
 export const SPEECH_SPEED_KEY = 'moss.speech.speed';
-export const DEFAULT_SPEECH_SPEED = 1.05;
+export const DEFAULT_SPEECH_SPEED = 1.0;
 
 export function clampSpeechSpeed(raw) {
   const n = Number(raw);

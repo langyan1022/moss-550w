@@ -199,7 +199,7 @@ class M5ZeroPrefixRuntime:
         return self._depth.run(None, {"hidden": last, "noise": noise, "allow_eos": np.array([allow_eos])})
 
     def synthesize_stream(
-        self, text: str, *, seed: int | None = None, first_frames: int = 3, chunk_frames: int = 4,
+        self, text: str, *, seed: int | None = None, first_frames: int = 4, chunk_frames: int = 6,
         cancel_event: Event | None = None,
     ) -> Iterator[np.ndarray]:
         """Yield 24 kHz mono float32 PCM chunks incrementally with per-frame cancellation."""

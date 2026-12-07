@@ -623,8 +623,8 @@ def verify_m5_zero_prefix(root: Path) -> None:
     ark_units = split_m5_prosodic_units(ark)
     assert len(ark_units) == 4 and all(len(u) <= 36 for u, _ in ark_units), ark_units
     assert any("设备平台、轨上往返检修滑台" in u for u, _ in ark_units), ark_units  # never breaks enumeration 、
-    assert resolve_m5_speed("reply", None) == 1.05
-    assert resolve_m5_speed("verse", 1.05) < resolve_m5_speed("warm", 1.05) < resolve_m5_speed("reply", 1.05)
+    assert 0.85 <= resolve_m5_speed("reply", None) <= 0.95
+    assert resolve_m5_speed("verse", 1.0) < resolve_m5_speed("warm", 1.0) < resolve_m5_speed("reply", 1.0)
     assert clamp_speech_speed(1.15) == 1.15
     try:
         clamp_speech_speed(2.5)

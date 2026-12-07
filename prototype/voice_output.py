@@ -431,11 +431,11 @@ class MossSpeech(OmniVoiceWorkerMixin):
     def _valid_status_wave(data):
         return is_valid_wav_bytes(data)
 
-    def _prepare_spoken_input(self, text, category):
+    def _prepare_spoken_input(self, text, category, *, max_chars: int = 220):
         if not isinstance(category, str) or category not in SPEECH_RATES:
             raise SpeechInputError("未知播报语气")
-        if not isinstance(text, str) or not text.strip() or len(text) > 220:
-            raise SpeechInputError("每次播报需要 1 至 220 个字符")
+        if not isinstance(text, str) or not text.strip() or len(text) > max_chars:
+            raise SpeechInputError(f"每次播报需要 1 至 {max_chars} 个字符")
         cleaned = text.strip()
         if (category, cleaned) in RECORDED_LINES or (
                 category == "reply" and cleaned.startswith(("电量", "系统音量"))
@@ -658,7 +658,7 @@ class MossSpeech(OmniVoiceWorkerMixin):
                 text = stripped_text
                 if emotion is None:
                     emotion = inline_tag
-        cleaned, _ = self._prepare_spoken_input(text, category)
+        cleaned, _ = self._prepare_spoken_input(text, category, max_chars=800)
         if type(room_amount) is not int or not 0 <= room_amount <= 150:
             raise SpeechInputError("空间感需要为 0 到 150 之间的整数百分比")
         try:
