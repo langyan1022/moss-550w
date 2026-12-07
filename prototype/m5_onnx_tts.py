@@ -45,7 +45,7 @@ _CONTROL_TOKENS: tuple[str, ...] = (
 _DEFAULT_CUDA_DLL_DIRS: tuple[str, ...] = (
     r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.1\bin\x64",
     r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin",
-    r"E:\VoiceStudio\project\.venv\Lib\site-packages\torch\lib",
+    str(Path(sys.prefix) / "Lib" / "site-packages" / "torch" / "lib"),
 )
 _ERR_MARKER = 0xFFFFFFFF
 
@@ -97,7 +97,8 @@ def _build_prompt(text: str, lang: str, caption: str = "") -> str:
 def _register_cuda_dlls() -> None:
     if os.name != "nt":
         return
-    for folder in _DEFAULT_CUDA_DLL_DIRS:
+    env_dirs = [p.strip() for p in os.environ.get("MOSS_CUDA_DLL_DIRS", "").split(os.pathsep) if p.strip()]
+    for folder in (*env_dirs, *_DEFAULT_CUDA_DLL_DIRS):
         if os.path.isdir(folder):
             try:
                 os.add_dll_directory(folder)

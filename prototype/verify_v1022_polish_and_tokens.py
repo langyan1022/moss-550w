@@ -262,6 +262,19 @@ async def test_cloud_core_routing_discovery_and_budget() -> None:
     schema_chars = len(json.dumps(api_tools, ensure_ascii=False, separators=(",", ":")))
     total_chars = len(prompt) + schema_chars
     _check(total_chars <= 9500, "plain cloud prompt and core schema budget", total_chars)
+    # Multi-step tool-loop compaction: older bulky tool outputs compact on wire without mutating source history
+    from holojarvis_runtime.brain import _compact_older_tool_messages
+    bulky = "A" * 1800
+    orig_msgs = [
+        {"role": "user", "content": "查一下"},
+        {"role": "tool", "tool_call_id": "t1", "content": bulky},
+        {"role": "tool", "tool_call_id": "t2", "content": "B" * 1600},
+        {"role": "tool", "tool_call_id": "t3", "content": "C" * 1500},
+    ]
+    comp = _compact_older_tool_messages(orig_msgs)
+    _check(len(comp[1]["content"]) < 500 and "已折叠" in comp[1]["content"], "older tool compacted", len(comp[1]["content"]))
+    _check(comp[2]["content"] == orig_msgs[2]["content"] and comp[3]["content"] == orig_msgs[3]["content"], "recent 2 tools preserved")
+    _check(orig_msgs[1]["content"] == bulky, "source messages never mutated")
     print(f"  [OK] cloud_core_routing_discovery_and_budget (core={len(core_names)}, "
           f"prompt={len(prompt)}, schema={schema_chars}, total={total_chars})")
 

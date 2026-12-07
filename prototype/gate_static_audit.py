@@ -804,14 +804,19 @@ def audit_js_contracts(root: Path = ROOT, fui_public: Path = FUI_PUBLIC):
 def check_i18n_parity():
     script = (
         "import { MESSAGES } from './fui/public/js/i18n.js';"
+        "import { DICT as WE2_DICT } from './fui-we2/js/i18n-we2.js';"
         "const en = Object.keys(MESSAGES.en).sort();"
         "const zh = Object.keys(MESSAGES['zh-CN']).sort();"
         "const missZh = en.filter(k => !(k in MESSAGES['zh-CN']));"
         "const missEn = zh.filter(k => !(k in MESSAGES.en));"
-        "console.log(JSON.stringify({ en: en.length, zh: zh.length, missZh, missEn }));"
-        "if (missZh.length || missEn.length) process.exit(2);"
+        "const we2En = Object.keys(WE2_DICT.en).sort();"
+        "const we2Zh = Object.keys(WE2_DICT['zh-CN']).sort();"
+        "const we2MissZh = we2En.filter(k => !(k in WE2_DICT['zh-CN']));"
+        "const we2MissEn = we2Zh.filter(k => !(k in WE2_DICT.en));"
+        "console.log(JSON.stringify({ en: en.length, zh: zh.length, missZh, missEn, we2En: we2En.length, we2Zh: we2Zh.length, we2MissZh, we2MissEn }));"
+        "if (missZh.length || missEn.length || we2MissZh.length || we2MissEn.length) process.exit(2);"
     )
-    res = run_cmd(["node", "--input-type=module", "-e", script], label="i18n EN/ZH parity")
+    res = run_cmd(["node", "--input-type=module", "-e", script], label="i18n EN/ZH parity (WE1+WE2)")
     return json.loads(res["tail"])
 
 
@@ -839,19 +844,21 @@ def run_stage_static():
     results["py_compile"] = f"{len(py_files)} files OK"
     print(f"  [PASS] py_compile ({len(py_files)} core Python files)")
 
+    we2_js_dir = ROOT / "fui-we2" / "js"
     js_files = (
         sorted((FUI_PUBLIC / "js").rglob("*.js"))
         + ([FUI_PUBLIC / "sw.js"] if (FUI_PUBLIC / "sw.js").is_file() else [])
+        + (sorted(we2_js_dir.rglob("*.js")) if we2_js_dir.is_dir() else [])
         + sorted((ROOT / "static").glob("*.js"))
     )
     for jf in js_files:
         run_cmd(["node", "--check", str(jf)], label=f"node --check {jf.name}")
     results["node_check"] = f"{len(js_files)} JS files OK"
-    print(f"  [PASS] node --check ({len(js_files)} JS files)")
+    print(f"  [PASS] node --check ({len(js_files)} JS files incl. WE2)")
 
     i18n_info = check_i18n_parity()
     results["i18n"] = i18n_info
-    print(f"  [PASS] i18n parity (EN={i18n_info['en']}, ZH={i18n_info['zh']}, diff=0)")
+    print(f"  [PASS] i18n parity (WE1 EN={i18n_info['en']}/ZH={i18n_info['zh']}, WE2 EN={i18n_info['we2En']}/ZH={i18n_info['we2Zh']}, diff=0)")
 
     arch_info = audit_python_architecture()
     results["python_arch"] = arch_info

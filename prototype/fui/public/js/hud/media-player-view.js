@@ -22,7 +22,7 @@ function setFavState(favBtn, active) {
 
 function metaHeaderHtml({ coverSrc, badgeAttr = '', badgeState, badgeLabel, artist, timeAttr, timeText, miniSkip, hasPrev, hasNext, miniPlayAttr }) {
   return `<div class="moss-hud-media-meta">
-    ${coverSrc ? `<img class="moss-hud-cover" data-media-cover src="${escapeHtml(coverSrc)}" alt="" loading="lazy">` : ''}
+    ${coverSrc ? `<img class="moss-hud-cover" data-media-cover src="${escapeHtml(coverSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
     <span class="fui-badge" ${badgeAttr} data-state="${badgeState}">${escapeHtml(badgeLabel)}</span>
     <span class="moss-hud-media-artist">${escapeHtml(artist)}</span>
     <span class="fui-num" ${timeAttr}>${timeText}</span>

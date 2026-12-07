@@ -132,6 +132,7 @@ def install_runtime_loops(
     async def proactive_heartbeat_loop():
         headless_tick = 0
         last_err_disk: dict[str, float] = {}
+        last_dream_activity: list[float | None] = [None]
 
         def _emit_pulse_err(key: str, text: str, level: str = "warn"):
             now_m = _mono()
@@ -297,9 +298,11 @@ def install_runtime_loops(
                                 _emit_pulse_err(f"routine:{rtask.get('id')}", f"Routine dispatch error ({rtask.get('id')}): {exc}", level="warn")
                         if not moss.pulse.config.get("enabled"):
                             continue
-                        idle_sec = perf_counter() - getattr(moss, "_last_activity", perf_counter())
+                        cur_activity = getattr(moss, "_last_activity", perf_counter())
+                        idle_sec = perf_counter() - cur_activity
                         now_t = perf_counter()
-                        if idle_sec >= 900 and (last_auto_dream[0] == 0.0 or now_t - last_auto_dream[0] >= 3600):
+                        has_new_activity = last_dream_activity[0] is None or cur_activity != last_dream_activity[0]
+                        if has_new_activity and idle_sec >= 900 and (last_auto_dream[0] == 0.0 or now_t - last_auto_dream[0] >= 3600):
                             dream_ran = False
                             for active_owner in moss.known_owners():
                                 if has_pending_only() if callable(has_pending_only) else moss.any_active_turn():
@@ -329,6 +332,7 @@ def install_runtime_loops(
                                     _emit_pulse_err(f"dream:{active_owner}", f"Idle sleep/RSI error ({active_owner}): {exc}", level="warn")
                             if dream_ran:
                                 last_auto_dream[0] = now_t
+                                last_dream_activity[0] = cur_activity
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:

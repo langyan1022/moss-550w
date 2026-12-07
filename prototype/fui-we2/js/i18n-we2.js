@@ -9,7 +9,7 @@ const LOCALE_KEY = 'moss.we2.locale';
 const FALLBACK_LOCALE_KEY = 'moss-fui.locale';
 const SUPPORTED = new Set(['zh-CN', 'en']);
 
-const DICT = {
+export const DICT = {
   'zh-CN': {
     'app.title': '550W MOSS 智能量子终端 · WE2 FUI Console',
     'brand.title_zh': '550W 智能量子终端',

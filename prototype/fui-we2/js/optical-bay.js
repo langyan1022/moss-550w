@@ -552,6 +552,7 @@ export function createOpticalBay(_legacyHostEl, {
           if (curSrc !== cover) {
             bmCoverImg.hidden = true;
             bmCoverBox.dataset.hasCover = 'false';
+            bmCoverImg.referrerPolicy = 'no-referrer';
             bmCoverImg.src = cover;
           }
           if (alreadyReady) {
@@ -844,7 +845,7 @@ export function createOpticalBay(_legacyHostEl, {
           <div class="we2-ruler we2-bi-ruler-y" data-axis="y" aria-hidden="true"></div>
           <div class="we2-bi-crosshair" aria-hidden="true"></div>
           <div class="we2-bi-canvas-wrap" data-bi-pan-wrap>
-            <img class="we2-bi-img" data-bi-img alt="" hidden draggable="false">
+            <img class="we2-bi-img" data-bi-img alt="" hidden draggable="false" referrerpolicy="no-referrer">
             <div class="we2-bi-empty" data-bi-empty>
               <span class="we2-code-badge" data-tone="ueg">OPTICAL BAY · NO FRAME</span>
               <p>点击对话影像或直接拖入本地图片，即可在此悬浮倍镜复核。</p>
@@ -929,7 +930,7 @@ export function createOpticalBay(_legacyHostEl, {
         if (!biStrip.hidden) {
           biStrip.innerHTML = imageGallery.map((im, i) => (
             `<button type="button" class="we2-bi-thumb" data-bi-idx="${i}" aria-current="${im.url === curUrl ? 'true' : 'false'}" title="${escapeHtml(im.title)}">`
-            + `<img src="${escapeHtml(im.url)}" alt="" loading="lazy"><span>${String(i + 1).padStart(2, '0')}</span></button>`
+            + `<img src="${escapeHtml(im.url)}" alt="" loading="lazy" referrerpolicy="no-referrer"><span>${String(i + 1).padStart(2, '0')}</span></button>`
           )).join('');
           biStrip.querySelectorAll('[data-bi-idx]').forEach((b) => {
             b.addEventListener('click', () => {

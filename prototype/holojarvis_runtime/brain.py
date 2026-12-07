@@ -170,6 +170,27 @@ def _signature_args(value):
     return value
 
 
+def _compact_older_tool_messages(messages: list[dict], *, keep_recent_tools: int = 2, old_cap: int = 420) -> list[dict]:
+    """Compact bulky tool outputs from earlier iterations without mutating the source list."""
+    tool_indices = [idx for idx, msg in enumerate(messages) if msg.get("role") == "tool"]
+    if len(tool_indices) <= keep_recent_tools:
+        return messages
+    protected = set(tool_indices[-keep_recent_tools:])
+    compacted: list[dict] = []
+    changed = False
+    for idx, msg in enumerate(messages):
+        if idx not in protected and msg.get("role") == "tool":
+            raw = str(msg.get("content") or "")
+            if len(raw) > old_cap:
+                head = raw[: max(180, old_cap - 140)].rstrip()
+                tail = raw[-100:].lstrip()
+                compacted.append({**msg, "content": f"{head}\n…[早期工具输出已折叠，原始长度 {len(raw)} 字]…\n{tail}"})
+                changed = True
+                continue
+        compacted.append(msg)
+    return compacted if changed else messages
+
+
 class Brain:
     def __init__(self, system, history, tools, stream_once, dispatch, *,
                  parallel_tools=(), idempotent_tools=None, on_tool_trace=None,
@@ -545,7 +566,7 @@ class Brain:
             ):
                 body_msgs = self._tool_free_messages()
             else:
-                body_msgs = self._messages
+                body_msgs = _compact_older_tool_messages(self._messages) if iteration >= 2 else self._messages
             if self._compact_tools:
                 schema_chars = sum(len(json.dumps(t, ensure_ascii=False)) for t in active_tools)
                 total_chars = len(sys_prompt) + schema_chars + sum(len(str(m.get("content") or "")) for m in body_msgs)

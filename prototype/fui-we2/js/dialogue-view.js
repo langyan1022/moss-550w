@@ -79,7 +79,10 @@ function nextOperationId() {
 }
 
 export function stripEmoTags(raw) {
-  return String(raw || '').replace(/\[EMO:[^\]]+\]\s*/gi, '').trim();
+  return String(raw || '')
+    .replace(/\[(?:emo|emotion)\s*[:=]\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[(?:emo|emotion)\s*[:=][^\]]*$/gi, '')
+    .trim();
 }
 
 function formatClock(iso) {
@@ -1496,7 +1499,7 @@ export function createDialogueView(rootEl, {
           <span class="we2-tcard__title">待审批操作 · PENDING APPROVAL</span>
           <span class="we2-tag" data-state="warn">AUTH REQ</span>
         </div>
-        ${turn.preview ? `<pre class="we2-tcard__pre">${escapeHtml(turn.preview)}</pre>` : ''}
+        ${turn.preview ? `<pre class="we2-tcard__pre">${escapeHtml(stripEmoTags(turn.preview))}</pre>` : ''}
         <div class="we2-keys">
           <button type="button" class="we2-key we2-moss-key-sm" data-tone="primary" data-cs-only="true" data-act="approve">批准执行 APPROVE</button>
           <button type="button" class="we2-key we2-moss-key-sm" data-act="cancel">取消 CANCEL</button>
@@ -1636,7 +1639,7 @@ export function createDialogueView(rootEl, {
     // Always render crisp instrument glyph immediately; reveal remote cover inside engineered frame ONLY after verified load
     slip.innerHTML = `
       <span class="we2-dispatch__glyph" data-dispatch-glyph aria-hidden="true">${isBili ? '▶' : '♪'}</span>
-      ${cover ? `<span class="we2-dispatch__thumb-wrap" data-dispatch-cover-wrap hidden><img class="we2-dispatch__thumb" data-dispatch-cover src="${escapeHtml(cover)}" alt=""><i class="we2-dispatch__thumb-pip" aria-hidden="true">${isBili ? '▶' : '♪'}</i></span>` : ''}
+      ${cover ? `<span class="we2-dispatch__thumb-wrap" data-dispatch-cover-wrap hidden><img class="we2-dispatch__thumb" data-dispatch-cover src="${escapeHtml(cover)}" alt="" referrerpolicy="no-referrer"><i class="we2-dispatch__thumb-pip" aria-hidden="true">${isBili ? '▶' : '♪'}</i></span>` : ''}
       <div class="we2-dispatch__main">
         <div class="we2-dispatch__top">
           <span class="we2-tag" data-state="ok">${isBili ? 'BILI' : 'MEDIA'} · ${list.length} 项</span>
@@ -1731,7 +1734,7 @@ export function createDialogueView(rootEl, {
         tb.type = 'button';
         tb.className = 'we2-dispatch__mini-frame';
         tb.title = im.title;
-        tb.innerHTML = `<img src="${escapeHtml(im.url)}" alt="${escapeHtml(im.title)}" loading="lazy">`;
+        tb.innerHTML = `<img src="${escapeHtml(im.url)}" alt="${escapeHtml(im.title)}" loading="lazy" referrerpolicy="no-referrer">`;
         tb.addEventListener('click', () => onOpenViewer?.({ kind: 'image', images: parsedImages, index: idx }));
         strip?.append(tb);
       });

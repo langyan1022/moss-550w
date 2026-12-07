@@ -418,7 +418,7 @@ async def _h_play_song(ctx: BrainTurnContext, args: dict) -> ToolResult:
             moss._update(moss._get(ctx.turn["id"]), media_in_flight=False)
     action = "bilibili_search" if (view or {}).get("provider") == "bilibili" else intent["action"]
     moss._update(ctx.current_row(), source="media", media=view, media_actions=[action])
-    return _playback_result(reply, view)
+    return _playback_result(reply, view, requested_play=intent.get("play", True) is not False)
 
 
 async def _h_play_bilibili_video(ctx: BrainTurnContext, args: dict) -> ToolResult:
@@ -476,10 +476,10 @@ async def _h_play_bilibili_video(ctx: BrainTurnContext, args: dict) -> ToolResul
         if picked_from_queue and len(prior_items) > len(view["items"]):
             view = {**view, "items": list(prior_items)}
         moss._update(ctx.current_row(), source="media", media=view, media_actions=[intent["action"]])
-    return _playback_result(reply, view)
+    return _playback_result(reply, view, requested_play=play)
 
 
-def _playback_result(reply: str, view: dict | None) -> ToolResult:
+def _playback_result(reply: str, view: dict | None, *, requested_play: bool = True) -> ToolResult:
     if isinstance(reply, ToolResult) and not reply.ok:
         return reply
     view = view or {}
@@ -488,7 +488,7 @@ def _playback_result(reply: str, view: dict | None) -> ToolResult:
     if view.get("autoplay") is True and media_id:
         return ToolResult.success(reply, target=media_id)
     if view.get("items"):
-        return ToolResult.noop(reply, target=media_id)
+        return ToolResult.success(reply, target=media_id) if not requested_play else ToolResult.noop(reply, target=media_id)
     if view.get("unavailable_sources"):
         return ToolResult.failed(reply, target=media_id)
     return ToolResult.soft_error(reply, target=media_id)

@@ -16,7 +16,6 @@ CPU_TTS_DEFAULT_CONFIG = PROTOTYPE / "cpu-onnx-tts.default.json"
 DEFAULT_ROOTS = (
     PROTOTYPE / "data" / "models" / "moss-m5-r336-onnx",
     PROTOTYPE / "data" / "models" / "moss-m5-r335-onnx",
-    PROTOTYPE / "data" / "models" / "moss-m5-r331-onnx",
     PROTOTYPE / "data" / "models" / "moss-solo-onnx",
     VOICE_TRIALS / "zipvoice-model" / "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia",
     VOICE_TRIALS / "nano-model" / "models" / "MOSS-TTS-Nano-100M-ONNX",
