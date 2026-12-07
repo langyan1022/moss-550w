@@ -32,21 +32,35 @@ export function createSettingsController({ onPreviewEmotion, stage } = {}) {
 
   const stageReveal = get('set-stage-reveal');
   const themeGroup = get('set-theme-group');
+  const stripThemeBar = get('strip-theme-bar');
   const themeButtons = themeGroup ? [...themeGroup.querySelectorAll('[data-theme-switch]')] : [];
+  const stripThemeButtons = stripThemeBar ? [...stripThemeBar.querySelectorAll('[data-strip-theme]')] : [];
   const syncThemeButtons = (active = 'we1') => {
     for (const btn of themeButtons) btn.setAttribute('aria-checked', String(btn.dataset.themeSwitch === active));
+    for (const btn of stripThemeButtons) btn.setAttribute('aria-pressed', String(btn.dataset.stripTheme === active));
+  };
+  const switchConsoleTheme = (next, { preserveSettings = false } = {}) => {
+    if (!['we1', 'we2-a', 'we2-b'].includes(next)) return;
+    try {
+      localStorage.setItem('moss.theme', next);
+      if (next !== 'we1') localStorage.setItem('moss.we2.layout', next === 'we2-b' ? 'cinema-stage' : 'tri-wing');
+      sessionStorage.setItem('moss-fui.opened', '1');
+      if (preserveSettings) sessionStorage.setItem('moss.settings.reopen', JSON.stringify({ tab: 'display', ts: Date.now() }));
+      else sessionStorage.removeItem('moss.settings.reopen');
+    } catch { /* ignore */ }
+    document.cookie = `moss_fui_theme=${encodeURIComponent(next)}; Path=/; SameSite=Lax; Max-Age=31536000`;
+    syncThemeButtons(next);
+    if (next !== 'we1') location.assign(`/?theme=${encodeURIComponent(next)}`);
   };
   syncThemeButtons('we1');
-  for (const btn of themeButtons) {
-    btn.addEventListener('click', () => {
-      const next = btn.dataset.themeSwitch;
-      if (!['we1', 'we2-a', 'we2-b'].includes(next)) return;
-      try { localStorage.setItem('moss.theme', next); } catch { /* ignore */ }
-      document.cookie = `moss_fui_theme=${encodeURIComponent(next)}; Path=/; SameSite=Lax; Max-Age=31536000`;
-      syncThemeButtons(next);
-      if (next !== 'we1') location.assign(`/?theme=${encodeURIComponent(next)}`);
-    });
-  }
+  for (const btn of themeButtons) btn.addEventListener('click', () => switchConsoleTheme(btn.dataset.themeSwitch, { preserveSettings: true }));
+  for (const btn of stripThemeButtons) btn.addEventListener('click', () => switchConsoleTheme(btn.dataset.stripTheme, { preserveSettings: false }));
+  document.addEventListener('keydown', (ev) => {
+    if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    const t = ev.target?.tagName;
+    if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || ev.target?.isContentEditable || document.querySelector('dialog[open]')) return;
+    if (ev.key === '1' || ev.key === '2' || ev.key === '3') { ev.preventDefault(); switchConsoleTheme(ev.key === '1' ? 'we1' : (ev.key === '2' ? 'we2-a' : 'we2-b')); }
+  });
   let pendingRevealMode = null;
   stageReveal?.addEventListener('change', () => { pendingRevealMode = stageReveal.value; });
   dialog.addEventListener('close', () => {

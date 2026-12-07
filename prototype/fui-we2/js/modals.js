@@ -295,10 +295,10 @@ export function createModalsController({
     all.push({
       badge: 'THEME',
       label: '切换主题皮肤 · WE1 经典驾驶舱',
-      meta: 'WE1',
+      meta: 'WE1 · ALT+1',
       keywords: 'theme skin we1 皮肤 主题 切回 原版 经典 驾驶舱',
       run: () => {
-        if (typeof themeStore?.switchToWe1 === 'function') themeStore.switchToWe1();
+        if (typeof themeStore?.switchToWe1 === 'function') themeStore.switchToWe1({ preserveSettings: false });
         else window.location.href = '/?theme=we1';
       },
     });
@@ -309,7 +309,7 @@ export function createModalsController({
       all.push({
         badge: 'THEME',
         label: `切换主题皮肤 · ${ly.label}`,
-        meta: `${themeCode} · ALT+${i + 1}`,
+        meta: `${themeCode} · ALT+${i + 2}`,
         keywords: `theme skin layout 皮肤 主题 布局 版式 ${themeCode.toLowerCase()} ${ly.id} ${ly.code} ${ly.label} ${ly.labelEn} ${ly.desc}`,
         run: () => {
           themeStore?.setLayout?.(ly.id);

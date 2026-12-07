@@ -286,11 +286,7 @@ function syncSceneButtons(sceneId) {
 }
 
 function syncLayoutButtons(layoutId, meta = null) {
-  themeWe1Btn?.addEventListener('click', () => {
-  switchToWe1();
-});
-
-layoutBtns.forEach((btn) => {
+  layoutBtns.forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.dataset.layoutBtn === layoutId));
   });
   // Layout-specific reactive mode orchestration
@@ -313,11 +309,7 @@ layoutBtns.forEach((btn) => {
     // Force Chromium to repaint segmented buttons cleanly after display:contents <-> display:flex masthead toggle
     const bar = document.getElementById('we2-layout-bar');
     if (bar) {
-      themeWe1Btn?.addEventListener('click', () => {
-  switchToWe1();
-});
-
-layoutBtns.forEach((btn) => {
+      layoutBtns.forEach((btn) => {
         btn.setAttribute('aria-pressed', String(btn.dataset.layoutBtn === layoutId));
       });
       bar.style.display = 'none';
@@ -1412,6 +1404,18 @@ layoutBtns.forEach((btn) => {
 onLayoutChange((layoutId, meta) => syncLayoutButtons(layoutId, meta));
 syncLayoutButtons(getLayout());
 
+// Preserve open Settings dialog seamlessly when user switched into WE2 from WE1 Settings
+try {
+  const rawReopen = sessionStorage.getItem('moss.settings.reopen');
+  if (rawReopen) {
+    sessionStorage.removeItem('moss.settings.reopen');
+    const parsed = JSON.parse(rawReopen);
+    if (parsed && Date.now() - Number(parsed.ts || 0) < 15000) {
+      modals?.openSettings?.(String(parsed.tab || 'display'));
+    }
+  }
+} catch { /* ignore */ }
+
 brandReplayBtn?.addEventListener('click', () => {
   modals?.openViewer?.({ kind: 'opening', title: '550W · MOSS 开机引导序列', url: '/conversation-assets/moss-opening.mp4' });
 });
@@ -1570,8 +1574,13 @@ window.addEventListener('keydown', (ev) => {
   }
 
   if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !inEditable && !anyDialogOpen) {
-    if (key === '1' || key === '2') {
-      const idx = Number(key) - 1;
+    if (key === '1') {
+      ev.preventDefault();
+      switchToWe1({ preserveSettings: false });
+      return;
+    }
+    if (key === '2' || key === '3') {
+      const idx = Number(key) - 2;
       const target = (themeStore.LAYOUTS || [])[idx];
       if (target) {
         ev.preventDefault();

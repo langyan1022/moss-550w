@@ -714,6 +714,24 @@ const cmdkPalette = createCmdkPaletteController({
 });
 
 /* ── Boot Sequence ── */
+// Normalize ?theme=we1 out of the URL once cookie is active so later skin switches persist cleanly on refresh
+try {
+  const bootQs = new URLSearchParams(location.search);
+  if (bootQs.has('theme') && /(?:^|;\s*)moss_fui_theme=we1(?:;|$)/.test(document.cookie || '')) {
+    bootQs.delete('theme');
+    const qsText = bootQs.toString();
+    history.replaceState(history.state, '', `${location.pathname}${qsText ? `?${qsText}` : ''}${location.hash || ''}`);
+  }
+} catch { /* ignore */ }
+let reopenSettingsTab = '';
+try {
+  const rawReopen = sessionStorage.getItem('moss.settings.reopen');
+  if (rawReopen) {
+    sessionStorage.removeItem('moss.settings.reopen');
+    const parsed = JSON.parse(rawReopen);
+    if (parsed && Date.now() - Number(parsed.ts || 0) < 15000) reopenSettingsTab = String(parsed.tab || 'display');
+  }
+} catch { /* ignore */ }
 benben = createBenBenController();
 controllersReady = true;
 miniMoss.setPreset(stage.getStatus().cameraId);
@@ -725,7 +743,7 @@ void authPrefs.init().then((ident) => {
     badge.applyExternalConfig(null, { storageScope: 'MOSS', silent: true });
   }
   if (ident?.statusUnavailable || ident?.authorized !== false) api.start();
-  if (!opening.isActive()) authPrefs.maybePromptAfterOpening();
+  if (!opening.isActive() && !reopenSettingsTab) authPrefs.maybePromptAfterOpening();
   if (ident?.role === 'CS') void authPrefs.refreshUsersList();
 });
 window.addEventListener('moss-auth-switched', () => {
@@ -742,7 +760,11 @@ if (savedCity) telemetry.setManualCity(savedCity, { fetchWeather: false });
 statusDeck.syncAuthorityDeck();
 tacticalModes.render();
 opening.start(false);
-if (new URLSearchParams(location.search).get('badge') === '1') badge.open({ mode: 'dual' });
+if (reopenSettingsTab) {
+  modals.open('settings', { tab: reopenSettingsTab });
+} else if (new URLSearchParams(location.search).get('badge') === '1') {
+  badge.open({ mode: 'dual' });
+}
 if ('serviceWorker' in navigator && !new URLSearchParams(location.search).has('sim')) {
   void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
 }

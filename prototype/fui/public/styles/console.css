@@ -213,6 +213,39 @@ body[data-frozen="true"] .moss-strip__live .fui-live__dot {
   flex: 1 1 auto;
   min-width: var(--fui-space-1);
 }
+.moss-strip__theme-bar {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--fui-line-2);
+  border-radius: var(--fui-radius-control);
+  background: var(--fui-void);
+  overflow: hidden;
+  flex: none;
+}
+.moss-strip__theme-bar > button {
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-right: 1px solid var(--fui-line-1);
+  background: transparent;
+  color: var(--fui-text-dim);
+  font-family: var(--fui-font-mono);
+  font-size: var(--fui-text-micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--fui-dur-fast) var(--fui-ease), color var(--fui-dur-fast) var(--fui-ease);
+}
+.moss-strip__theme-bar > button:last-child { border-right: 0; }
+.moss-strip__theme-bar > button:hover:not([aria-pressed="true"]) {
+  background: var(--fui-surface-2);
+  color: var(--fui-text-hi);
+}
+.moss-strip__theme-bar > button[aria-pressed="true"] {
+  background: var(--fui-surface-3) var(--fui-lit-bar);
+  color: var(--fui-act);
+}
 .moss-strip__group {
   display: inline-flex;
   align-items: center;
@@ -282,13 +315,25 @@ body[data-frozen="true"] .moss-strip__live .fui-live__dot {
 .moss-chrono--compact .moss-chrono__major { font-size: 1.2rem; }
 .moss-chrono--compact .moss-chrono__minor { font-size: 0.9rem; }
 
-@media (max-width: 1260px) {
+@media (max-width: 1460px) {
   .moss-chrono--strip .moss-chrono__major,
   .moss-chrono--strip .moss-chrono__unit {
     display: none;
   }
   .moss-chrono--strip .moss-chrono__minor {
     display: inline;
+  }
+}
+@media (max-width: 1380px) {
+  .moss-strip,
+  .moss-strip__group {
+    gap: var(--fui-space-1);
+  }
+  .moss-strip__theme-bar > button {
+    padding: 0 6px;
+  }
+  .moss-strip__model {
+    display: none;
   }
 }
 @media (max-width: 1100px) {

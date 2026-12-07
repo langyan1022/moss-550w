@@ -43,8 +43,8 @@ const BADGE_KEY = 'moss-fui.badge.v1';
 const CITY_KEY = 'moss-fui.city.v1';
 const SPATIAL_KEY = 'moss-fui.voice-spatial';
 const SPEECH_SPEED_KEY = 'moss.speech.speed';
-const DEFAULT_SPEECH_SPEED = 1.05;
-const SPEECH_SPEED_PRESETS = [0.85, 0.95, 1.0, 1.05, 1.15, 1.25];
+const DEFAULT_SPEECH_SPEED = 1.0;
+const SPEECH_SPEED_PRESETS = [0.85, 0.9, 1.0, 1.1, 1.2, 1.25];
 const DEFAULT_LEXICON_MODEL = 'omnivoice';
 
 const VALID_TABS = ['display', 'voice', 'providers', 'media', 'geo', 'badge', 'system'];
@@ -636,7 +636,7 @@ export function createSettingsTabsController({
         </div>
 
         <div class="we2-set-kbd-strip" aria-label="${localized('全局快捷键与手势', 'Global Keyboard Shortcuts')}">
-          <span><b>ALT+1/2</b> ${localized('布局切换', 'Layout')}</span>
+          <span><b>ALT+1/2/3</b> ${localized('三套皮肤', '3 Skins')}</span>
           <span><b>CTRL+K</b> ${localized('指令面板', 'Command')}</span>
           <span><b>ALT+Z</b> ${localized('沉浸专注', 'Zen Mode')}</span>
           <span><b>ALT+S</b> ${localized('截屏读图', 'Screen OCR')}</span>
@@ -1360,7 +1360,7 @@ export function createSettingsTabsController({
     });
     mountEl.querySelectorAll('[data-tab-theme-we1]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (typeof themeStore?.switchToWe1 === 'function') themeStore.switchToWe1();
+        if (typeof themeStore?.switchToWe1 === 'function') themeStore.switchToWe1({ preserveSettings: true });
         else window.location.href = '/?theme=we1';
       });
     });

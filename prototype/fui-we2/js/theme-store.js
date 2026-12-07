@@ -365,8 +365,19 @@ export function getConsoleHref() {
   return isNativeThemeHost() ? '/' : './index.html';
 }
 
-export function switchToWe1() {
+export function switchToWe1({ preserveSettings = false } = {}) {
   writeThemeCookie('we1');
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem('moss.theme', 'we1');
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem('moss-fui.opened', '1');
+      if (preserveSettings) {
+        sessionStorage.setItem('moss.settings.reopen', JSON.stringify({ tab: 'display', ts: Date.now() }));
+      } else {
+        sessionStorage.removeItem('moss.settings.reopen');
+      }
+    }
+  } catch { /* ignore */ }
   if (typeof window !== 'undefined') {
     window.location.href = '/?theme=we1';
   }
