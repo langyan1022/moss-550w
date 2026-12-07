@@ -184,7 +184,7 @@ SEARCH_MEMORY_TOOL = schema(
 )
 FORGET_MEMORY_TOOL = schema(
     "forget_user_memory",
-    "响应用户明确的遗忘、删除或作废指令，按关键词移除相应的长期个人记忆并同步清理知识库。",
+    "当用户要求忘掉、删掉、移除或作废以前记住的个人偏好、饮食习惯、忌口或长期记忆时，按关键词彻底清除并同步清理知识库。",
     {"keyword": {"type": "string", "description": "用于匹配待删除记忆条目的关键词。"}},
     ["keyword"],
 )

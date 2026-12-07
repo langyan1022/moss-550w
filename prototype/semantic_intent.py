@@ -188,6 +188,7 @@ _LOOKUP_REQUESTS = (
     "检索文档里记录的规格参数和单位。",
     "帮我查询一条已有的笔记并读出内容。",
     "请直接查阅信息并回答问题。",
+    "查看日历排期，只看有哪些安排。",
 )
 _NOTE_CREATION_REQUESTS = (
     "创建一条便签。", "保存便签。", "写入备忘录。",
@@ -481,17 +482,25 @@ def _action_clauses(reply: str) -> Iterable[tuple[str, str, bool]]:
 
 def detect_semantic_action_claim(
     user_text: str, reply_text: str, available_tools: Iterable[str | dict], done_tools: Iterable[str],
-    *, protect_note_write: bool = False, note_creation_tools: frozenset[str] = frozenset(),
+    *, protect_note_write: bool = False, protect_memory_write: bool = False,
+    note_creation_tools: frozenset[str] = frozenset(),
     note_mutation_tools: frozenset[str] = frozenset(),
+    memory_mutation_tools: frozenset[str] = frozenset({"save_user_memory", "forget_user_memory"}),
 ) -> SemanticActionClaim | None:
     """Find an asserted action that belongs to an available tool without a receipt."""
     done = set(done_tools)
     allowed = _tool_names(available_tools) | done
     if protect_note_write:
+        competing_writes = done & _ACTION_DOMAINS.keys()
         for tool in (allowed - done) & note_creation_tools & _ACTION_DOMAINS.keys():
+            extra_kw = {"done_tools": done} if competing_writes else {}
             if not is_semantic_action_request(
-                user_text, tool, note_creation=True, note_mutation_tools=note_mutation_tools,
+                user_text, tool, note_creation=True, note_mutation_tools=note_mutation_tools, **extra_kw,
             ):
+                allowed.discard(tool)
+    if protect_memory_write:
+        for tool in (allowed - done) & memory_mutation_tools & _ACTION_DOMAINS.keys():
+            if not is_semantic_action_request(user_text, tool, done_tools=done):
                 allowed.discard(tool)
     candidates = tuple(tool for tool in _ACTION_DOMAINS if tool in allowed)
     if not (set(candidates) - done):

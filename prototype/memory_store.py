@@ -376,6 +376,40 @@ def concept_bridge_match(question, items):
     return [index for _, index in hits]
 
 
+@lru_cache(maxsize=256)
+def _neural_mem_vec(text: str):
+    from sag_embedding import embed_text_neural
+
+    return embed_text_neural(text)
+
+
+def neural_memory_match(question: str, items: list[dict]) -> list[int]:
+    """Augment personal-intent memory recall with local BGE 512d clause-level cosine similarity."""
+    if not items or len(items) > 48:
+        return []
+    q_norm = unicodedata.normalize("NFKC", str(question or "")).strip()
+    if len(q_norm) < 3:
+        return []
+    clauses = [c.strip() for c in re.split(r"[、，,;；。！？!?]+", q_norm) if len(c.strip()) >= 3]
+    q_vecs = [v for v in (_neural_mem_vec(c) for c in dict.fromkeys((q_norm, *clauses))) if v is not None]
+    if not q_vecs:
+        return []
+    q_low = q_norm.casefold()
+    scored: list[tuple[float, int]] = []
+    for idx, item in enumerate(items):
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        mv = _neural_mem_vec(text)
+        if mv is None:
+            continue
+        best = max(float(qv @ mv) for qv in q_vecs)
+        if best >= 0.52 and not _polarity_conflict(q_low, text.casefold()):
+            scored.append((best, idx))
+    scored.sort(key=lambda pair: (-pair[0], pair[1]))
+    return [idx for _, idx in scored]
+
+
 def select_memories(question, items):
     if general_question(question) or ignore_personal_memory(question):
         return []
@@ -436,6 +470,11 @@ def select_memories(question, items):
         elif bridge:
             seen = set(order)
             order = order + [idx for idx in bridge if idx not in seen]
+        if not subject and not detail and not prop:
+            neural_hits = neural_memory_match(details, items)
+            if neural_hits:
+                seen = set(order)
+                order = order + [idx for idx in neural_hits if idx not in seen]
     if not order and not subject and not detail and not prop and not seat_query and PERSONAL_ADVICE.search(question):
         order = [i for i, item in enumerate(items)
                  if person_subject(item["text"]) is None and not identifiers(item["text"])]

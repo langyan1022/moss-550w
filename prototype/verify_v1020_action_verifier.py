@@ -832,6 +832,44 @@ def test_held_out_readonly_computation_and_status_replies() -> None:
     )
     _check(fgt_claim is not None and fgt_claim.tool_name == "forget_user_memory",
            f"Genuine forget_user_memory claim missed: {fgt_claim}")
+    # Sibling recording tools (save_note, create_calendar_event, ingest_knowledge) must not hijack each other
+    for user, reply, done_tool in (
+        (
+            "顺手帮我记张便签：明早去物业领门禁卡，顺带买袋大米。",
+            "记好了，已经帮你存进便签：明早领门禁卡并买大米。",
+            "save_note",
+        ),
+        (
+            "帮我在明天下午三点到四点排个「牙科复查」，记日历里",
+            "记好了，明天下午三点到四点已排进日历。",
+            "create_calendar_event",
+        ),
+        (
+            "把这段备忘存进知识库吧：满载续航 4.5 小时，温度上限 26 度。",
+            "存好了，这份设备参数备忘已经录入知识库。",
+            "ingest_knowledge",
+        ),
+    ):
+        hijack = detect_unverified_action_claim(
+            user_text=user, reply_text=reply, available_tools=all_tools,
+            executed_tools={done_tool}, receipts=[TurnActionReceipt(done_tool, True, "ok")],
+        )
+        _check(hijack is None, f"Completed {done_tool} was hijacked: {hijack}")
+    # Colloquial calendar reschedule/cancel with "改点/改天再约" must never be stripped as a farewell
+    from brain.router import has_any_tool_topic
+    for cal_req, expected_tool in (
+        ("医生刚发消息说改点了，把明天那个牙科复查挪到后天上午十点半呗", "reschedule_calendar_event"),
+        ("行吧牙科复查先取消了，我改天再约", "cancel_calendar_event"),
+    ):
+        _check(has_any_tool_topic(cal_req, cal_req, cal_req), f"Calendar edit treated as farewell: {cal_req}")
+        routed = {s["name"] for s in select_tools_for_turn("aliyun", cal_req)}
+        _check(expected_tool in routed, f"Missing {expected_tool} in routed tools for {cal_req}: {routed}")
+    # Read-only calendar peek must never authorize destructive cancel_calendar_event
+    from semantic_intent import is_semantic_action_request
+    _check(
+        not is_semantic_action_request("帮我瞄一眼这两天日历里都排了啥事儿", "cancel_calendar_event", done_tools={"query_calendar"}),
+        "Read-only calendar peek authorized destructive cancel_calendar_event",
+    )
     print("  [OK] held_out_readonly_computation_and_status_replies")
 
 

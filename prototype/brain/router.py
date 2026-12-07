@@ -152,9 +152,13 @@ def has_any_tool_topic(colloquial_text: str, weather_text: str, text: str, earli
     if (_protocol_tools(colloquial_text) or detect_correction_signal(text, earlier)
             or SONG_TOOL_REQUEST.search(colloquial_text) and not _CONCEPTUAL_COMPARISON.search(colloquial_text)):
         return True
-    if is_farewell(text) or is_emotion_vent(text):
+    if is_emotion_vent(text):
         return False
-    return bool(WEATHER_TOPIC.search(weather_text) or has_discovery_alias(colloquial_text))
+    if has_discovery_alias(colloquial_text):
+        return True
+    if is_farewell(text):
+        return False
+    return bool(WEATHER_TOPIC.search(weather_text))
 
 
 def _related(name: str) -> tuple[str, ...]:
@@ -206,7 +210,7 @@ def select_tools_for_turn(
     farewell = is_farewell(text)
     vent = is_emotion_vent(text)
     if (plain_prose and not (required or compound_request or keepalive_tool_names)
-            and (farewell or (vent and not _protocol_tools(text) and not has_discovery_alias(text)))):
+            and ((farewell or vent) and not _protocol_tools(text) and not has_discovery_alias(text))):
         return []
     conceptual = bool(_CONCEPTUAL_COMPARISON.search(text))
     video_continuation = "play_bilibili_video" in keepalive_tool_names

@@ -73,12 +73,22 @@ def detect_unverified_action_claim(
     attempted = {receipt.tool_name for receipt in receipts} if receipts is not None else done
     if receipts is None and (media or {}).get("selected"):
         done.update(_MEDIA_TOOLS)
+    note_creation = tools_with_effect(resource="notes", effect="create")
     note_mutations = tools_with_effect(resource="notes", effect="mutate")
+    memory_mutations = tools_with_effect(resource="memory", effect="mutate")
+    sibling_writes = (
+        note_creation | note_mutations | memory_mutations
+        | {"ingest_knowledge", "create_calendar_event", "reschedule_calendar_event",
+           "create_timer", "reschedule_timer"}
+    )
+    readonly_or_recorded = bool((done & sibling_writes) or (attempted & IDEMPOTENT_READONLY_TOOLS))
     claim = detect_semantic_action_claim(
         user_text, reply_text, available_tools, done,
-        protect_note_write=bool((done & note_mutations) or (attempted & IDEMPOTENT_READONLY_TOOLS)),
-        note_creation_tools=tools_with_effect(resource="notes", effect="create"),
+        protect_note_write=readonly_or_recorded,
+        protect_memory_write=readonly_or_recorded,
+        note_creation_tools=note_creation,
         note_mutation_tools=note_mutations,
+        memory_mutation_tools=memory_mutations,
     )
     if claim is None:
         return None
