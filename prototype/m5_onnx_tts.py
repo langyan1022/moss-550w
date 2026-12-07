@@ -42,11 +42,16 @@ _CONTROL_TOKENS: tuple[str, ...] = (
     "<|caption_begin|>", "<|caption_end|>", "<|lang_begin|>", "<|lang_end|>",
     "<|accent_begin|>", "<|accent_end|>", "<|speaker_start|>", "<|speaker_end|>",
 )
-_DEFAULT_CUDA_DLL_DIRS: tuple[str, ...] = (
-    r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.1\bin\x64",
-    r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin",
-    str(Path(sys.prefix) / "Lib" / "site-packages" / "torch" / "lib"),
-)
+def _cuda_dll_dirs() -> tuple[str, ...]:
+    env_dirs = [p.strip() for p in os.environ.get("MOSS_CUDA_DLL_DIRS", "").split(os.pathsep) if p.strip()]
+    studio = Path(os.environ.get("MOSS_VOICESTUDIO_ROOT") or r"E:\VoiceStudio") / "project" / ".venv" / "Lib" / "site-packages" / "torch" / "lib"
+    return (
+        *env_dirs, r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.1\bin\x64",
+        r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin",
+        str(studio), str(Path(sys.prefix) / "Lib" / "site-packages" / "torch" / "lib"),
+    )
+
+
 _ERR_MARKER = 0xFFFFFFFF
 
 
@@ -97,8 +102,7 @@ def _build_prompt(text: str, lang: str, caption: str = "") -> str:
 def _register_cuda_dlls() -> None:
     if os.name != "nt":
         return
-    env_dirs = [p.strip() for p in os.environ.get("MOSS_CUDA_DLL_DIRS", "").split(os.pathsep) if p.strip()]
-    for folder in (*env_dirs, *_DEFAULT_CUDA_DLL_DIRS):
+    for folder in _cuda_dll_dirs():
         if os.path.isdir(folder):
             try:
                 os.add_dll_directory(folder)
@@ -353,7 +357,7 @@ class M5WorkerClient:
         extra_paths = [str(self.ort_gpu_dir), str(Path(__file__).resolve().parent)]
         prev_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = os.pathsep.join((*extra_paths, *([prev_pp] if prev_pp else ())))
-        dll_dirs = [d for d in _DEFAULT_CUDA_DLL_DIRS if os.path.isdir(d)]
+        dll_dirs = [d for d in _cuda_dll_dirs() if os.path.isdir(d)]
         if dll_dirs:
             env["PATH"] = os.pathsep.join((*dll_dirs, env.get("PATH", "")))
         cmd = [
