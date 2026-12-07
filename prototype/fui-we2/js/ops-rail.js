@@ -1794,6 +1794,8 @@ export function createOpsRail(rootEl, {
   });
 
   chatsNewBtn?.addEventListener('click', async () => {
+    if (chatsNewBtn.disabled) return;
+    chatsNewBtn.disabled = true;
     try {
       await api?.postAction?.('new-chat', {});
       chatSearchHits = null;
@@ -1802,6 +1804,8 @@ export function createOpsRail(rootEl, {
       onToast?.('已新建会话。', 'ok');
     } catch (err) {
       onToast?.(err?.message || '新建会话失败', 'alert');
+    } finally {
+      chatsNewBtn.disabled = false;
     }
   });
 

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import py_compile
 import re
+import shutil
 import subprocess
 import sys
 from time import perf_counter
@@ -890,6 +891,45 @@ def check_i18n_parity():
 audit_i18n = check_i18n_parity
 
 
+def _find_oxlint_bin(root: Path = ROOT) -> str | None:
+    exe = shutil.which("oxlint")
+    if exe:
+        return exe
+    names = ("oxlint.cmd", "oxlint.exe", "oxlint") if os.name == "nt" else ("oxlint",)
+    for base in (root / "node_modules" / ".bin", root.parent / "node_modules" / ".bin"):
+        for n in names:
+            cand = base / n
+            if cand.is_file():
+                return str(cand)
+    local_app = os.environ.get("LOCALAPPDATA")
+    npx_root = Path(local_app) / "npm-cache" / "_npx" if local_app else Path.home() / ".npm" / "_npx"
+    if npx_root.is_dir():
+        for n in names:
+            hits = sorted(npx_root.glob(f"*/node_modules/.bin/{n}"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if hits:
+                return str(hits[0])
+    return None
+
+
+def audit_js_undef(root: Path = ROOT) -> dict:
+    """Run offline oxlint AST scope check (no-undef, no-const-assign, no-dupe-keys, import/named)."""
+    ox_bin = _find_oxlint_bin(root)
+    if not ox_bin:
+        return {"skipped": True, "reason": "oxlint not cached"}
+    targets = [str(root / rel) for rel in ("fui-core", "fui-we2/js", "fui/public/js") if (root / rel).is_dir()]
+    if not targets:
+        return {"skipped": True, "reason": "no JS roots"}
+    cfg = root / ".oxlintrc.json"
+    cmd = [ox_bin, *(("-c", str(cfg)) if cfg.is_file() else ()), "-A", "all", "-D", "no-undef", "-D", "no-const-assign",
+           "-D", "no-dupe-keys", "--import-plugin", "-D", "import/named", *targets]
+    proc = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    out = (proc.stdout + "\n" + proc.stderr).strip()
+    if proc.returncode != 0:
+        raise RuntimeError(f"JS scope/undef audit failed:\n{out}")
+    m = re.search(r"on\s+(\d+)\s+files", out)
+    return {"skipped": False, "files_checked": int(m.group(1)) if m else 0, "errors": 0, "bin": Path(ox_bin).name}
+
+
 def audit_active_verifier_count(root: Path = ROOT) -> int:
     count = sum(path.is_file() for path in root.glob("verify_*.py"))
     if count > MAX_ACTIVE_VERIFIERS:
@@ -941,6 +981,13 @@ def run_stage_static():
         f"  [PASS] JS ESM hygiene ({esm_info['js_files_checked']} files, "
         f"{esm_info['imports_checked']} imports, 0 cycles/eval)"
     )
+
+    undef_info = audit_js_undef()
+    results["js_undef"] = undef_info
+    if undef_info.get("skipped"):
+        print(f"  [SKIP] JS scope/undef ({undef_info.get('reason')})")
+    else:
+        print(f"  [PASS] JS scope/undef ({undef_info['files_checked']} files, 0 undef/dupe-keys/bad-imports)")
 
     contract_info = audit_js_contracts()
     results["js_contracts"] = contract_info

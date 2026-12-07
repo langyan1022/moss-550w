@@ -886,6 +886,14 @@ export function createTelemetryVox({
     return list;
   }
 
+  let lastSlotActionsSig = '';
+
+  function syncSlotActions(sig, buildNodes) {
+    if (!slotActionsEl || sig === lastSlotActionsSig) return;
+    lastSlotActionsSig = sig;
+    slotActionsEl.replaceChildren(...buildNodes());
+  }
+
   function renderSlot() {
     if (!slotEl || destroyed) return;
 
@@ -901,10 +909,11 @@ export function createTelemetryVox({
       slotExtraEl.replaceChildren();
       slotRailEl.hidden = false;
       slotRailFillEl.style.width = `${(currentVoxProgress * 100).toFixed(1)}%`;
-      slotActionsEl.replaceChildren(
+      const dpxOn = Boolean(voiceDuplex?.isDuplexActive?.());
+      syncSlotActions(`vox:${dpxOn}`, () => [
         makeKey('停播 STOP', () => stopSpeak(), { tone: 'alert' }),
         ...makeDuplexButtons(),
-      );
+      ]);
       return;
     }
 
@@ -928,10 +937,10 @@ export function createTelemetryVox({
       micTimeEl.textContent = '00:00';
       row.append(micSegEl, micTimeEl);
       slotExtraEl.replaceChildren(row);
-      slotActionsEl.replaceChildren(
+      syncSlotActions(`mic:${micOpening}`, () => [
         makeKey('完成转写', () => stopMic({ transcribe: true }), { tone: 'focus', disabled: micOpening }),
         makeKey('取消', () => stopMic({ transcribe: false })),
-      );
+      ]);
       return;
     }
 
@@ -1015,6 +1024,7 @@ export function createTelemetryVox({
           actions.push(makeKey('POP', () => onOpenViewer({ kind: 'bilibili', url: activeMedia.biliSrc, title }), { title: '大窗检视器播放' }));
         }
         actions.push(makeKey('关闭', () => clearMedia()));
+        lastSlotActionsSig = '';
         slotActionsEl.replaceChildren(...actions);
         return;
       }
@@ -1060,7 +1070,7 @@ export function createTelemetryVox({
         actions.push(makeKey('播放舱', () => onOpenViewer({ kind: 'media-bay' }), { tone: 'focus', title: '在独立光学媒体舱中展开' }));
       }
       actions.push(makeKey('关闭', () => clearMedia()));
-      slotActionsEl.replaceChildren(...actions);
+      syncSlotActions(`media:${activeMedia.items.length > 1}:${hasPrev}:${hasNext}:${isPlaying}:${mediaSpeedIdx}:${remSleep}:${typeof onOpenViewer === 'function'}`, () => actions);
       notifyMediaSubscribers();
       return;
     }
@@ -1087,11 +1097,11 @@ export function createTelemetryVox({
     slotExtraEl.replaceChildren();
     slotRailEl.hidden = true;
     slotRailFillEl.style.width = '0%';
-    slotActionsEl.replaceChildren(
+    syncSlotActions(`idle:${isEn}:${autoSpeak}:${dpxOn}`, () => [
       makeKey(isEn ? 'MIC' : '麦采', () => toggleMic(), { title: isEn ? 'Voice Capture (16kHz PCM)' : '语音采音转写' }),
       makeKey(isEn ? 'AUTO' : '自动播报', () => setAutoSpeak(!autoSpeak), { pressed: autoSpeak }),
       ...makeDuplexButtons(),
-    );
+    ]);
     drawSpectrum(specLevels, liveOn || dpxOn ? 'focus' : 'idle');
     notifyMediaSubscribers();
   }

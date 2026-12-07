@@ -124,7 +124,15 @@ async def _h_get_device_status(ctx: BrainTurnContext, args: dict) -> ToolResult:
     gpu = gpu_info or {}
     if gpu.get("percent") is not None:
         gt = f"（{gpu['temperature_c']:.1f}°C）" if gpu.get("temperature_c") is not None else ""
-        parts.append(f"GPU {gpu.get('name') or ''} 负载 {gpu['percent']:.0f}%{gt}")
+        vram_used, vram_total, vram_free = gpu.get("used_vram_mib"), gpu.get("total_vram_mib"), gpu.get("free_vram_mib")
+        vram_txt = ""
+        if vram_used is not None and vram_total:
+            vram_pct = round((vram_used / vram_total) * 100)
+            free_part = f"，剩余 {vram_free:.0f} MiB" if vram_free is not None else ""
+            vram_txt = f"，显存 {vram_used/1024:.2f} / {vram_total/1024:.2f} GiB（{vram_pct}%，已用 {vram_used:.0f} MiB{free_part}）"
+        elif vram_free is not None:
+            vram_txt = f"，剩余显存 {vram_free:.0f} MiB"
+        parts.append(f"GPU {gpu.get('name') or ''} 负载 {gpu['percent']:.0f}%{gt}{vram_txt}")
     mem = sample.get("memory") or {}
     if mem.get("available") is not None and mem.get("total"):
         parts.append(f"可用内存 {mem['available']/GIB:.1f} / {mem['total']/GIB:.1f} GiB")

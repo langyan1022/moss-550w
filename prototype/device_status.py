@@ -284,15 +284,19 @@ def panel_cpu_temperature():
 
 def nvidia_readings(output):
     for row in csv.reader(output.splitlines(), skipinitialspace=True):
-        if len(row) not in (4, 5):
+        if len(row) not in (4, 5, 6, 7):
             continue
         index, name, load, heat, *memory = (item.strip() for item in row)
         if not index.isdecimal() or not name:
             continue
         reading = {"name": name, "percent": bounded_reading(load, 0, 100),
                    "temperature_c": bounded_reading(heat, -20, 125), "source": "NVIDIA"}
-        if memory:
+        if len(memory) >= 1:
             reading["free_vram_mib"] = bounded_reading(memory[0], 0, 1024 * 1024)
+        if len(memory) >= 2:
+            reading["used_vram_mib"] = bounded_reading(memory[1], 0, 1024 * 1024)
+        if len(memory) >= 3:
+            reading["total_vram_mib"] = bounded_reading(memory[2], 0, 1024 * 1024)
         return reading
     return None
 
@@ -304,7 +308,7 @@ def panel_gpu():
     if executable is None:
         return None
     try:
-        output = subprocess.check_output([str(executable), "--query-gpu=index,name,utilization.gpu,temperature.gpu,memory.free",
+        output = subprocess.check_output([str(executable), "--query-gpu=index,name,utilization.gpu,temperature.gpu,memory.free,memory.used,memory.total",
                                           "--format=csv,noheader,nounits"],
                                          encoding="utf-8", errors="replace", stderr=subprocess.DEVNULL,
                                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=1.2)

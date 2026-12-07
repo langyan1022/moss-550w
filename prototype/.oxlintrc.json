@@ -1,0 +1,13 @@
+{
+  "env": {
+    "browser": true,
+    "es2024": true,
+    "worker": true,
+    "serviceworker": true
+  },
+  "rules": {
+    "no-undef": "error",
+    "no-const-assign": "error",
+    "no-dupe-keys": "error"
+  }
+}

@@ -443,4 +443,5 @@ def merge_wireframe_items(
             else:
                 by_id[wf_id] = len(out)
                 out.append(dict(item))
+    out.sort(key=lambda it: float(it.get("score") or 0.0), reverse=True)
     return out[: max(1, int(max_items))]

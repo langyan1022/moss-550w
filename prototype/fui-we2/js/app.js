@@ -557,20 +557,17 @@ api = createWe2Api({
       let staggerIdx = 0;
       const nextStagger = () => (staggerIdx++) * 130;
 
-      // 1) Multi-card 3D Engineering Wireframe hits (up to 2 distinct models per turn!)
+      // 1) Auto-pop only the #1 highest-scoring 3D wireframe card (zero stacked window clutter;
+      //    secondary SAG hits stay 1-click accessible inside the card's catalogue & bay shelf)
       if (Array.isArray(last.wireframes) && last.wireframes.length) {
-        const picked = [];
-        for (const wf of last.wireframes) {
-          if (!wf?.id || picked.some((x) => x.id === wf.id)) continue;
-          picked.push(wf);
-          if (picked.length >= 2) break;
+        const primary = last.wireframes.find((wf) => wf?.id);
+        if (primary) {
+          const k = `${last.id}:wire:${primary.id}`;
+          if (!seenAutoTurnKeys.has(k)) {
+            seenAutoTurnKeys.add(k);
+            opticalBay?.openWireframe?.(primary, { list: last.wireframes, autoAnimate: true, auto: true, staggerMs: nextStagger() });
+          }
         }
-        picked.forEach((wf) => {
-          const k = `${last.id}:wire:${wf.id}`;
-          if (seenAutoTurnKeys.has(k)) return;
-          seenAutoTurnKeys.add(k);
-          opticalBay?.openWireframe?.(wf, { list: last.wireframes, autoAnimate: true, auto: true, staggerMs: nextStagger() });
-        });
       }
 
       // 2) Weather telemetry floating projection card

@@ -217,7 +217,7 @@ CANCEL_TIMER = schema(
     },
     [],
 )
-DEVICE_STATUS = schema("get_device_status", "查询本机 CPU、GPU 负载与温度、内存与磁盘余量、笔记本电池电量及供电状态，可辅助判断电脑发热、风扇噪声和电池续航。")
+DEVICE_STATUS = schema("get_device_status", "查询本机 CPU、GPU 负载与温度、GPU 显存已用/总量/余量（VRAM）、内存与磁盘余量、笔记本电池电量及供电状态，可辅助判断电脑发热、显存占用、风扇噪声和电池续航。")
 QUERY_CALENDAR = schema(
     "query_calendar",
     "只读查询本机日历中的日程安排，支持今天、明天、后天、本周、未来 7 天或下周。",
