@@ -1366,7 +1366,9 @@ export function createSettingsTabsController({
     });
     mountEl.querySelectorAll('[data-tab-layout]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        themeStore?.setLayout?.(btn.dataset.tabLayout);
+        const nextId = themeStore?.setLayout?.(btn.dataset.tabLayout);
+        const meta = (themeStore?.LAYOUTS || []).find((l) => l.id === nextId);
+        if (meta) toast(`已切换皮肤：${meta.label}（刷新后默认保持）`, 'focus');
         render();
       });
     });

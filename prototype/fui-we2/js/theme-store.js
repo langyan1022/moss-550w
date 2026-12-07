@@ -196,6 +196,29 @@ export function getScene() {
   return activeScene;
 }
 
+function syncUrlQueryParam(paramNames, { deleteIfPersisted = false, updates = null } = {}) {
+  try {
+    if (typeof location === 'undefined' || typeof history === 'undefined' || typeof history.replaceState !== 'function') return;
+    const qs = new URLSearchParams(location.search);
+    let touched = false;
+    for (const name of paramNames) {
+      if (!qs.has(name)) continue;
+      if (deleteIfPersisted) {
+        qs.delete(name);
+      } else if (updates && Object.hasOwn(updates, name)) {
+        qs.set(name, updates[name]);
+      }
+      touched = true;
+    }
+    if (!touched) return;
+    const search = qs.toString();
+    const nextUrl = `${location.pathname}${search ? `?${search}` : ''}${location.hash || ''}`;
+    history.replaceState(history.state, '', nextUrl);
+  } catch {
+    // Ignore history API errors in restricted contexts
+  }
+}
+
 export function setScene(id, { persist = true } = {}) {
   const next = normalizeSceneId(id);
   if (!next) return getScene();
@@ -203,7 +226,10 @@ export function setScene(id, { persist = true } = {}) {
     || (typeof document !== 'undefined' && document.documentElement?.dataset?.scene !== next);
   activeScene = next;
   applyDomScene(next);
-  if (persist) writeStoredScene(next);
+  if (persist) {
+    writeStoredScene(next);
+    syncUrlQueryParam(['scene'], { deleteIfPersisted: readStoredScene() === next, updates: { scene: next } });
+  }
   if (changed) notifyListeners(next);
   return next;
 }
@@ -285,6 +311,8 @@ export function writeThemeCookie(themeOrLayout) {
     const raw = String(themeOrLayout || '').trim().toLowerCase();
     const val = raw === 'we1' ? 'we1' : layoutToTheme(raw);
     document.cookie = `${THEME_COOKIE_NAME}=${val}; Path=/; SameSite=Lax; Max-Age=${THEME_COOKIE_MAX_AGE}`;
+    const meta = document.querySelector('meta[name="we2-initial-theme"]');
+    if (meta && val !== 'we1') meta.setAttribute('content', val);
   } catch {
     // Ignore cookie errors in restricted contexts
   }
@@ -357,9 +385,19 @@ function writeStoredLayout(id) {
   try {
     if (typeof localStorage === 'undefined') return;
     localStorage.setItem(LAYOUT_STORAGE_KEY, id);
+    localStorage.setItem('moss.theme', layoutToTheme(id));
   } catch {
     // Ignore storage quota or private-mode errors
   }
+}
+
+function syncUrlLayout(nextLayout) {
+  const targetTheme = layoutToTheme(nextLayout);
+  const persisted = readThemeCookie() === nextLayout || readStoredLayout() === nextLayout;
+  syncUrlQueryParam(['theme', 'layout'], {
+    deleteIfPersisted: persisted && readThemeCookie() === nextLayout,
+    updates: { theme: targetTheme, layout: nextLayout },
+  });
 }
 
 function readUrlLayout() {
@@ -410,6 +448,7 @@ export function setLayout(id, { persist = true } = {}) {
   if (persist) {
     writeStoredLayout(next);
     writeThemeCookie(next);
+    syncUrlLayout(next);
   }
   if (changed) notifyLayoutListeners(next);
   return next;
@@ -440,6 +479,9 @@ export function initLayout(defaultLayout = null) {
     writeStoredLayout(chosen);
   }
   writeThemeCookie(chosen);
+  if (urlLayout) {
+    syncUrlLayout(chosen);
+  }
   notifyLayoutListeners(chosen);
   return chosen;
 }
