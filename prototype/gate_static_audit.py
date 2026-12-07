@@ -120,6 +120,7 @@ FILE_LINE_LIMITS = {
     "fui-core/safe-eval.js": 140,
     "fui-core/text-utils.js": 80,
     "fui-core/stage-reveal-lines.js": 340,
+    "fui-core/cognition-catalog.js": 60,
     "fui-we2/js/api.js": 2250,
     "fui-we2/js/api-sim-fixtures.js": 340,
     "fui-we2/js/api-admin-ops.js": 850,

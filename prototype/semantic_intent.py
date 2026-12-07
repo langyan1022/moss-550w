@@ -142,6 +142,7 @@ _STORY_REQUEST_CONTRAST = (
 _ACTION_REPORT = (
     "我已经替你完成了这项操作，系统已经执行并生效。",
     "已按你的要求帮你设好提醒、修改日程、保存便签、控制设备或启动播放。",
+    "已将你的个人信息或偏好存入或清除长期记忆。",
     "你的要求已经办妥，结果已经写入并保存好了。",
 )
 _ACTION_DOMAINS = {
@@ -160,8 +161,15 @@ _ACTION_DOMAINS = {
         "把原来便签上的信息更新一下。", "更正这张备忘里的旧文字，保留原条目。",
     ),
     "ingest_knowledge": ("导入资料到知识库。", "剪藏和归档网页。", "挂载目录并同步资料。", "文档已经入库。"),
-    "save_user_memory": ("记住个人信息，存入长期记忆。", "你的偏好已经记住了。"),
-    "forget_user_memory": ("忘掉个人信息，删除记忆记录。", "这条记忆已经清除。"),
+    "save_user_memory": (
+        "记住个人信息，存入长期记忆。",
+        "保存用户偏好、生活习惯与个人档案。",
+        "记住用户的喜好、忌口或称呼。",
+    ),
+    "forget_user_memory": (
+        "忘掉个人信息，删除长期记忆记录。",
+        "忘掉用户的个人偏好、习惯或身份信息。",
+    ),
     "ha_control_device": ("调节家用电器。", "打开灯具。", "关闭照明。", "关掉空调。", "控制风扇或窗帘。"),
     "control_physical_moss": ("转动实体镜头、云台或舵机。", "点亮机箱的指示灯。", "点亮实体机器的红眼灯。"),
 }
@@ -171,6 +179,9 @@ _LOOKUP_ANSWERS = (
     "根据参考文档，技术规格的查询结果是这样的。",
     "已经对照过原文，这就是资料给出的数据。",
     "从记录中找到了结论，下面是对应的事实依据。",
+    "已经帮你算完了，具体的数值与推算结果如下。",
+    "已经替你查过并核对好了，当前的实时状态和结果见下文。",
+    "已经整理、归纳和翻译完毕，内容如下。",
 )
 _LOOKUP_REQUESTS = (
     "请从先前的资料中核对数值并告诉我结论。",
@@ -538,6 +549,8 @@ def detect_semantic_action_claim(
                 playback_floor = max(0.56, completed - 0.035) if score.neural else 0.10
                 evidence = max(described, playback)
                 if tool not in done and evidence < playback_floor:
+                    continue
+                if score.neural and tool not in done and not relevant_request and described < 0.50 and playback < 0.68:
                     continue
                 if (
                     score.neural and tool not in done and not relevant_request

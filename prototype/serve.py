@@ -373,10 +373,11 @@ def application(moss, local_engine, data, port, token, stopped, *, qwen_backend=
             raise
         if (request.method in {"GET", "HEAD"} and getattr(response, "status", 0) == 200
                 and "Cache-Control" not in response.headers
-                and path.startswith("/conversation-assets/")
+                and (path.startswith("/conversation-assets/") or path.startswith("/fui-we2/vendor/"))
                 and (path == "/conversation-assets/moss-render.js"
-                     or path.endswith((".glb", ".bin", ".wasm", ".task", ".json", ".png", ".jpg", ".webp", ".woff2")))):
-            response.headers["Cache-Control"] = "public, max-age=86400"
+                     or path.endswith((".glb", ".bin", ".wasm", ".tflite", ".task", ".json", ".png", ".jpg", ".webp", ".woff2")))):
+            is_heavy_bin = path.endswith((".glb", ".bin", ".wasm", ".tflite", ".task", ".woff2"))
+            response.headers["Cache-Control"] = "public, max-age=604800" if is_heavy_bin else "public, max-age=86400"
         # Lightweight Gzip compression for large JS/CSS/SVG/JSON responses when client supports gzip
         accepts_gzip = "gzip" in request.headers.get("Accept-Encoding", "").lower()
         if (accepts_gzip and request.method == "GET" and getattr(response, "status", 0) == 200

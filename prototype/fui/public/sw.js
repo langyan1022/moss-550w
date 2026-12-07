@@ -1,5 +1,5 @@
 const MOSS_CACHE_PREFIX = 'moss-fui-';
-const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.8-shell-v1`;
+const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.9-shell-v1`;
 const PUSH_SESSION_CACHE = 'moss-push-session-v1';
 const PUSH_OWNER_KEY = '/moss-push-owner';
 const PRECACHE_URLS = [
@@ -35,7 +35,7 @@ const PRECACHE_URLS = [
   '/js/mobile/delegated-vox-queue.js',
 ];
 
-const IMMUTABLE_EXT_RE = /\.(?:glb|wasm|tflite|task|svg|woff2?|png|webp)$/i;
+const IMMUTABLE_EXT_RE = /\.(?:glb|bin|wasm|tflite|task|svg|woff2?|png|webp)$/i;
 const SHELL_EXT_RE = /\.(?:css|js|mjs|html)$/i;
 
 self.addEventListener('install', (event) => {

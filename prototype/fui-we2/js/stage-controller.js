@@ -17,6 +17,7 @@
  *    toggle mounting `vendor/we2/we2-wire.js` (`quantum550w`) with cutaway scan & pick
  */
 import { digits } from '../vendor/we2/we2.js';
+import { EMO_FAM as EMO_FAMILY_MAP } from '../../fui-core/cognition-catalog.js';
 import { Wire } from '../vendor/we2/we2-wire.js';
 import { catalogue, models } from '../vendor/we2/we2-wire-models.js';
 import { createBootHologramWire } from './boot-hologram-wire.js';
@@ -75,14 +76,6 @@ const SCENE_WIRE_HEX = {
   'earth-wall': 0x60dcf6,
   elevator: 0x6dc7e8,
   optical: 0x7ae6de,
-};
-
-const EMO_FAMILY_MAP = {
-  calm: 'core', focused: 'core', analytical: 'core', whisper: 'core',
-  warm: 'warmth', empathetic: 'warmth', encouraging: 'warmth', proud: 'warmth',
-  happy: 'joy', amused: 'joy', playful: 'joy', sarcastic: 'joy',
-  curious: 'wonder', surprised: 'wonder', awe: 'wonder',
-  somber: 'gravity', alert: 'gravity', urgent: 'gravity',
 };
 
 const EMOTION_RESONANCE = {

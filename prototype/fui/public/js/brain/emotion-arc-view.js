@@ -5,17 +5,9 @@
  * strict 1px #010305 Wandering Earth FUI canvas rendering.
  */
 import { getLocale, t } from '../i18n.js';
+import { FAMILIES, FAMILY_SHORT, FAMILY_VALENCE, EMO_FAM } from '../../../../fui-core/cognition-catalog.js';
 
-const FAMILIES = ['core', 'warmth', 'joy', 'wonder', 'gravity'];
-const FAMILY_SHORT = { core: 'CORE', warmth: 'WARM', joy: 'JOY', wonder: 'WNDR', gravity: 'GRAV' };
 const FAMILY_COLOR = { core: '#4ad8f5', warmth: '#ffbe4f', joy: '#52e58c', wonder: '#5ce6ff', gravity: '#ff4d3d' };
-const FAMILY_VALENCE = { core: 0.05, warmth: 0.55, joy: 0.75, wonder: 0.35, gravity: -0.68 };
-const EMO_FAM = {
-  calm: 'core', focused: 'core', analytical: 'core', whisper: 'core',
-  warm: 'warmth', empathetic: 'warmth', encouraging: 'warmth', proud: 'warmth',
-  happy: 'joy', amused: 'joy', playful: 'joy', sarcastic: 'joy',
-  curious: 'wonder', surprised: 'wonder', awe: 'wonder', somber: 'gravity', alert: 'gravity', urgent: 'gravity',
-};
 const PAL = {
   bg: '#010305', grid: 'rgba(92, 230, 255, 0.06)', rail: '#173240',
   dimLine: '#1d3c4d', dimText: '#557280', text: '#a9c0cc', hi: '#dfeaf0', act: '#ff9a2e',

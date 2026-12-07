@@ -4,6 +4,7 @@
  * Extracted from fui-we2/js/brain-hub.js.
  */
 import { escapeHtml } from './markdown.js';
+export { FAMILIES, FAMILY_SHORT, FAMILY_VALENCE, EMO_FAM } from '../../fui-core/cognition-catalog.js';
 
 export const TABS = [
   { id: 'soul',     code: '01', label: '灵魂与记忆 SOUL' },
@@ -12,17 +13,6 @@ export const TABS = [
   { id: 'autonomy', code: '04', label: 'v11 自治调度' },
   { id: 'iot',      code: '05', label: '硬件与 MCP/HA' },
 ];
-
-export const FAMILIES = ['core', 'warmth', 'joy', 'wonder', 'gravity'];
-export const FAMILY_SHORT = { core: 'CORE', warmth: 'WARM', joy: 'JOY', wonder: 'WNDR', gravity: 'GRAV' };
-export const FAMILY_VALENCE = { core: 0.05, warmth: 0.55, joy: 0.75, wonder: 0.35, gravity: -0.68 };
-export const EMO_FAM = {
-  calm: 'core', focused: 'core', analytical: 'core', whisper: 'core',
-  warm: 'warmth', empathetic: 'warmth', encouraging: 'warmth', proud: 'warmth',
-  happy: 'joy', amused: 'joy', playful: 'joy', sarcastic: 'joy',
-  curious: 'wonder', surprised: 'wonder', awe: 'wonder',
-  somber: 'gravity', alert: 'gravity', urgent: 'gravity',
-};
 
 export const HEARTBEAT_KINDS = [
   { id: 'morning_briefing', label: '晨间简报 · BRIEF' },

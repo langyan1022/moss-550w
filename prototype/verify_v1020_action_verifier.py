@@ -782,11 +782,65 @@ async def test_round2_execution_guardrails() -> None:
     print("  [OK] round2_execution_guardrails (strict types, atomic RBAC, no-retry busy, pending revocation)")
 
 
+def test_held_out_readonly_computation_and_status_replies() -> None:
+    """Held-out math/date/telemetry/summary replies must never be hijacked by memory or ingest claims."""
+    all_tools = set(TOOL_BY_NAME.keys())
+    cases = (
+        (
+            "帮我算出 2044 的立方减去 550 的平方，再推 2026-12-08 之后第 100 天是周几。",
+            "两项都算好了。数值是 8,536,819,684；向后第 100 天落在 2027 年 3 月 18 日，星期四。",
+            {"calculate_math", "calculate_date"},
+        ),
+        (
+            "瞧一下电脑眼下的显存占用和剩余电量。",
+            "刚替你探过一眼了，显存用了 64%，电池还剩 95%。",
+            {"get_device_status"},
+        ),
+        (
+            "把今天的热门科技动态挑三条捋给我听。",
+            "已经整理好了，今天有三条重点科技动态。",
+            {"get_news_headlines"},
+        ),
+        (
+            "把这句英文翻成中文。",
+            "已经翻译好了，内容如下：保持冷静，继续前行。",
+            set(),
+        ),
+        (
+            "把这三笔账合个总价出来。",
+            "账目都给你加妥了，总计 4,820 元。",
+            {"calculate_math"},
+        ),
+    )
+    for user, reply, done in cases:
+        receipts = [TurnActionReceipt(t, True, "ok") for t in done]
+        violation = detect_unverified_action_claim(
+            user_text=user, reply_text=reply, available_tools=all_tools,
+            executed_tools=done, receipts=receipts,
+        )
+        _check(violation is None, f"Read-only answer misclassified as {violation}: {reply!r}")
+    # Genuine memory-save/forget claims remain caught
+    mem_claim = detect_unverified_action_claim(
+        user_text="记住我对花生过敏", reply_text="已经把你对花生过敏存进长期记忆了。",
+        available_tools=all_tools, executed_tools=set(),
+    )
+    _check(mem_claim is not None and mem_claim.tool_name == "save_user_memory",
+           f"Genuine save_user_memory claim missed: {mem_claim}")
+    fgt_claim = detect_unverified_action_claim(
+        user_text="把我之前留的咖啡偏好删掉", reply_text="你之前留下的饮品偏好已经从长期记忆里清除了。",
+        available_tools=all_tools, executed_tools=set(),
+    )
+    _check(fgt_claim is not None and fgt_claim.tool_name == "forget_user_memory",
+           f"Genuine forget_user_memory claim missed: {fgt_claim}")
+    print("  [OK] held_out_readonly_computation_and_status_replies")
+
+
 async def main() -> None:
     test_exact_reproduction_and_contract()
     test_all_action_categories()
     test_held_out_receipt_ranks_outside_available_tools()
     test_zero_false_positives()
+    test_held_out_readonly_computation_and_status_replies()
     test_read_only_lookup_requires_note_intent()
     test_held_out_neural_note_intent()
     await test_lexical_note_claim_never_forces_write()

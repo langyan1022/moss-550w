@@ -13,6 +13,7 @@ import { t } from './i18n.js';
 import { createStageDigitalTwin } from './stage-digital-twin.js';
 import { createStageAudioViz } from './stage-audio-viz.js';
 import { createBootWireLifecycle } from './stage-boot-wire.js';
+import { EMO_FAM } from '../../../fui-core/cognition-catalog.js';
 
 export const CAMERAS = [
   { id: 'interview',   code: '01 · MAIN',   short: 'MAIN',   key: 'cam.interview' },
@@ -23,12 +24,6 @@ export const CAMERAS = [
   { id: 'whole',       code: '06 · WHOLE',  short: 'WHOLE',  key: 'cam.whole' },
 ];
 
-const EMO_FAM = {
-  calm: 'core', focused: 'core', analytical: 'core', whisper: 'core',
-  warm: 'warmth', empathetic: 'warmth', encouraging: 'warmth', proud: 'warmth',
-  happy: 'joy', amused: 'joy', playful: 'joy', sarcastic: 'joy',
-  curious: 'wonder', surprised: 'wonder', awe: 'wonder', somber: 'gravity', alert: 'gravity', urgent: 'gravity',
-};
 const EMOTION_RESONANCE = {
   warmth: { color: '#ffbe4f', orbitState: 'warn', cadence: 0.88 }, joy: { color: '#52e58c', orbitState: undefined, cadence: 1.18 },
   wonder: { color: '#5ce6ff', orbitState: undefined, cadence: 1.08 }, gravity: { color: '#ff4d3d', orbitState: 'crit', cadence: 1.24 },

@@ -1644,7 +1644,12 @@ const unlockAudioOnce = () => { telemetryVox?.prepareOutput?.(); };
 window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
 window.addEventListener('keydown', unlockAudioOnce, { passive: true });
 
-// 18. Start Live / Simulated Feed (GEO weather triggers once onLink enters live/simulated)
+// 18. Register Service Worker (Cache-First 41MB 3D GLB & 128KB Contour Binary + WebPush)
+if ('serviceWorker' in navigator && !new URLSearchParams(location.search).has('sim')) {
+  void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+}
+
+// 19. Start Live / Simulated Feed (GEO weather triggers once onLink enters live/simulated)
 we2Motion = createWe2Motion();
 syncVoiceControlPills();
 syncVisualFreeze();
