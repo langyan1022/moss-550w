@@ -80,6 +80,7 @@ export function createWe2Api({
 
   let eventSource = null;
   let runtimeLogSource = null;
+  let runtimeLogRetryTimer = 0;
   let deviceTimer = 0;
   let reconnectTimer = 0;
   let simTimer = 0;
@@ -342,6 +343,10 @@ export function createWe2Api({
   }
 
   function unsubscribeLogs() {
+    if (runtimeLogRetryTimer) {
+      clearTimeout(runtimeLogRetryTimer);
+      runtimeLogRetryTimer = 0;
+    }
     if (runtimeLogSource) {
       try { runtimeLogSource.close(); } catch {}
       runtimeLogSource = null;
@@ -351,6 +356,10 @@ export function createWe2Api({
   function subscribeLogs() {
     if (mode !== 'live' || !isCsRole()) return false;
     if (runtimeLogSource) return true;
+    if (runtimeLogRetryTimer) {
+      clearTimeout(runtimeLogRetryTimer);
+      runtimeLogRetryTimer = 0;
+    }
     const connection = connectionVersion;
     const es = new EventSource('/api/runtime-log/stream');
     runtimeLogSource = es;
@@ -364,6 +373,7 @@ export function createWe2Api({
             source: entry.source || 'CORE',
             text: entry.text,
             level: entry.level || (entry.error ? 'warn' : 'info'),
+            error: Boolean(entry.error || entry.level === 'crit'),
             file: entry.file || null,
           });
         }
@@ -371,9 +381,21 @@ export function createWe2Api({
         // Ignore malformed log frames
       }
     };
+    es.addEventListener('auth-required', () => {
+      if (connection !== connectionVersion || runtimeLogSource !== es) return;
+      unsubscribeLogs();
+    });
     es.onerror = () => {
       if (connection !== connectionVersion || runtimeLogSource !== es) return;
       unsubscribeLogs();
+      if (mode === 'live' && currentAuth.authorized && isCsRole() && !runtimeLogRetryTimer) {
+        runtimeLogRetryTimer = setTimeout(() => {
+          runtimeLogRetryTimer = 0;
+          if (connection === connectionVersion && mode === 'live' && currentAuth.authorized && isCsRole()) {
+            subscribeLogs();
+          }
+        }, 4000);
+      }
     };
     return true;
   }

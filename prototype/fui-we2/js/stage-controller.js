@@ -171,6 +171,7 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
       setEmotionResonance: noop,
       setMemoryFragments: noop,
       setOledPreset: noop,
+      pushOledLog: noop,
       setRevealMode: noop,
       setRailHidden: noop,
       setMode: noop,
@@ -255,6 +256,11 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
   let lastOptics = { yaw: 0, pitch: 0, x: 0.445, y: 0.497, grip: null };
   let neuralPrewarmCancel = null;
   let openingLockOwned = false;
+  const OLED_LOG_BUFFER_MAX = 16;
+  const oledLogBuffer = [];
+  let oledLogSink = null;
+  let lastOledLogKey = '';
+  let lastOledLogTs = 0;
 
   function setOpeningStartupLock(locked) {
     const mainEl = entityCanvas?.closest?.('main') || doc.querySelector('main');
@@ -853,32 +859,115 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
     }
   }
 
+  function normalizeOledLogEntry(entry) {
+    if (!entry || typeof entry !== 'object') return null;
+    const text = String(entry.text || '').replace(/\s+/g, ' ').trim();
+    if (!text) return null;
+    const rawTime = Number(entry.time);
+    const time = Number.isFinite(rawTime) && rawTime > 0 ? rawTime : Date.now();
+    const level = typeof entry.level === 'string' ? entry.level.toLowerCase() : 'info';
+    const error = Boolean(entry.error || level === 'crit' || level === 'error');
+    return {
+      time,
+      source: typeof entry.source === 'string' ? entry.source.slice(0, 16) : 'CORE',
+      level,
+      text: text.slice(0, 160),
+      error,
+    };
+  }
+
+  function pushOledLog(entry) {
+    if (destroyed) return;
+    const payload = normalizeOledLogEntry(entry);
+    if (!payload) return;
+    const now = Date.now();
+    const key = `${payload.source}|${payload.text}`;
+    if (key === lastOledLogKey && now - lastOledLogTs < 1200) return;
+    lastOledLogKey = key;
+    lastOledLogTs = now;
+    oledLogBuffer.push(payload);
+    if (oledLogBuffer.length > OLED_LOG_BUFFER_MAX) oledLogBuffer.shift();
+    if (oledLogSink && !oledLogSink.closed) {
+      oledLogSink.dispatch(payload);
+    }
+  }
+
+  function createOledEventSourceBridge(url, NativeEventSource) {
+    let onMessageHandler = null;
+    let hydrated = false;
+    const listeners = new Set();
+    const bridge = {
+      url: String(url || '/api/runtime-log/stream'),
+      readyState: NativeEventSource?.OPEN ?? 1,
+      closed: false,
+      onerror: null,
+      onopen: null,
+      dispatch(payload) {
+        if (bridge.closed || (!onMessageHandler && !listeners.size)) return false;
+        const ev = { data: JSON.stringify(payload) };
+        if (onMessageHandler) {
+          try { onMessageHandler(ev); } catch { /* ignore */ }
+        }
+        for (const fn of listeners) {
+          try { fn(ev); } catch { /* ignore */ }
+        }
+        return true;
+      },
+      get onmessage() {
+        return onMessageHandler;
+      },
+      set onmessage(fn) {
+        onMessageHandler = typeof fn === 'function' ? fn : null;
+        if (onMessageHandler && !bridge.closed && !hydrated) {
+          hydrated = true;
+          for (const item of oledLogBuffer) bridge.dispatch(item);
+        }
+      },
+      addEventListener(type, fn) {
+        if (type === 'message' && typeof fn === 'function') {
+          listeners.add(fn);
+          if (!bridge.closed && !hydrated) {
+            hydrated = true;
+            for (const item of oledLogBuffer) bridge.dispatch(item);
+          }
+        }
+      },
+      removeEventListener(type, fn) {
+        if (type === 'message') listeners.delete(fn);
+      },
+      close() {
+        bridge.closed = true;
+        bridge.readyState = NativeEventSource?.CLOSED ?? 2;
+        onMessageHandler = null;
+        listeners.clear();
+        if (oledLogSink === bridge) oledLogSink = null;
+      },
+    };
+    if (oledLogSink && oledLogSink !== bridge) {
+      try { oledLogSink.close(); } catch { /* ignore */ }
+    }
+    oledLogSink = bridge;
+    return bridge;
+  }
+
   function mountMossViewWithRoleGuard(mountFn, canvasEl) {
-    const isAdmin = doc.body?.dataset?.authRole === 'CS';
     const NativeEventSource = globalThis.EventSource;
-    if (isAdmin || typeof NativeEventSource !== 'function') {
+    if (typeof NativeEventSource !== 'function') {
       return mountFn(canvasEl);
     }
-    // Prevent locked moss-view.js from opening CS-only /api/runtime-log/stream in C-role or pre-auth boot.
-    function GuardedEventSource(url, init) {
+    // Bridge locked moss-view.js /api/runtime-log/stream to our auth-aware console log feed:
+    // avoids pre-auth 401 & C-role 403, eliminates duplicate SSE sockets, and feeds live logs
+    // into the 550W H50 OLED screen seamlessly once auth resolves or in C/SIM modes.
+    function BridgedEventSource(url, init) {
       if (String(url || '').includes('/api/runtime-log/stream')) {
-        return {
-          url: String(url || ''),
-          readyState: 2,
-          onmessage: null,
-          onerror: null,
-          onopen: null,
-          close() {},
-          addEventListener() {},
-          removeEventListener() {},
-        };
+        return createOledEventSourceBridge(url, NativeEventSource);
       }
       return new NativeEventSource(url, init);
     }
-    GuardedEventSource.CONNECTING = NativeEventSource.CONNECTING;
-    GuardedEventSource.OPEN = NativeEventSource.OPEN;
-    GuardedEventSource.CLOSED = NativeEventSource.CLOSED;
-    globalThis.EventSource = GuardedEventSource;
+    BridgedEventSource.CONNECTING = NativeEventSource.CONNECTING;
+    BridgedEventSource.OPEN = NativeEventSource.OPEN;
+    BridgedEventSource.CLOSED = NativeEventSource.CLOSED;
+    globalThis.EventSource = BridgedEventSource;
     try {
       return mountFn(canvasEl);
     } finally {
@@ -983,6 +1072,10 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
     if (entityUnmount) {
       try { entityUnmount(); } catch { /* ignore */ }
       entityUnmount = null;
+    }
+    if (oledLogSink) {
+      try { oledLogSink.close(); } catch { /* ignore */ }
+      oledLogSink = null;
     }
     entityMounted = false;
   }
@@ -1835,6 +1928,7 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
     setEmotionResonance,
     setMemoryFragments,
     setOledPreset,
+    pushOledLog,
     setRevealMode,
     setRailHidden,
     setMode,
@@ -1881,6 +1975,7 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
       stopNeuralLoop();
       destroyCadWire();
       destroyEntityOnTeardown();
+      oledLogBuffer.length = 0;
       disposeGpuRenderer('we2-neural-stage');
       try { stageChannel?.close?.(); } catch { /* ignore */ }
       stageChannel = null;

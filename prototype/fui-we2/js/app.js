@@ -196,6 +196,7 @@ let prefsSyncedForCode = '';
 let geoWeatherLoadedForMode = '';
 let txBurstTimer = 0;
 let rxBurstTimer = 0;
+let lastOledDevPushMs = 0;
 
 function pulseTxRx(dir = 'rx') {
   if (!txrxEl || frozen()) return;
@@ -466,6 +467,7 @@ function showPulseStrip(alert) {
 
 function appendSystemLog(entry) {
   opsRail?.appendLog?.(entry);
+  stage?.pushOledLog?.(entry);
 }
 
 async function refreshInitialGeoWeather() {
@@ -654,6 +656,24 @@ api = createWe2Api({
     latestDeviceSnap = dev;
     cinemaBulletins?.updateDevice?.(dev);
     syncCinemaRadial();
+    if (dev && !meta?.stale && (!isAdmin() || meta?.simulated)) {
+      const nowMs = Date.now();
+      if (nowMs - lastOledDevPushMs >= 4500) {
+        lastOledDevPushMs = nowMs;
+        const parts = [];
+        if (Number.isFinite(dev.cpu_percent)) parts.push(`CPU ${Math.round(dev.cpu_percent)}%`);
+        if (Number.isFinite(dev.gpu?.percent)) {
+          const gt = Number.isFinite(dev.gpu?.temperature_c) ? `/${Math.round(dev.gpu.temperature_c)}C` : '';
+          parts.push(`GPU ${Math.round(dev.gpu.percent)}%${gt}`);
+        }
+        if (Number.isFinite(dev.memory?.available) && Number.isFinite(dev.memory?.total) && dev.memory.total > 0) {
+          parts.push(`RAM ${(dev.memory.available / (1024 ** 3)).toFixed(1)}/${Math.round(dev.memory.total / (1024 ** 3))}G`);
+        }
+        if (parts.length) {
+          stage?.pushOledLog?.({ time: nowMs, source: 'DEV', level: 'info', text: parts.join(' · ') });
+        }
+      }
+    }
   },
   onModels(data) {
     opsRail?.updateModels?.(data);
