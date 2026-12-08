@@ -118,7 +118,7 @@ class JevHandoffs:
         self.job = None
         self.operation = None
         self.closing = False
-        with moss.db:
+        with moss._db_lock, moss.db:
             moss.db.execute("""CREATE TABLE IF NOT EXISTS jev_handoffs (
                 operation TEXT PRIMARY KEY, chat_id TEXT NOT NULL, turn_id TEXT NOT NULL, result TEXT)""")
 

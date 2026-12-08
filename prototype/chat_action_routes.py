@@ -94,7 +94,7 @@ def install_chat_action_routes(
     async def timer_dismiss(request):
         try:
             body = await request.json()
-            with moss.db:
+            with moss._db_lock, moss.db:
                 moss.timers.dismiss(body.get("id") if isinstance(body, dict) else None)
                 moss.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
             moss._notify()
@@ -116,7 +116,7 @@ def install_chat_action_routes(
         if (type(key) is not int or not 0 < key < 2**63 or type(delivered) is not bool
                 or type(generation) is not int or not 0 <= generation < 2**63):
             raise web.HTTPBadRequest()
-        with moss.db:
+        with moss._db_lock, moss.db:
             item = moss.timers.notification(key, delivered=delivered, generation=generation)
         return web.json_response({"timer": item})
 

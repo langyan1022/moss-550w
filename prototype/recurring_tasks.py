@@ -125,10 +125,11 @@ def parse_schedule_spec(raw: str) -> dict:
 
 
 class RecurringTaskStore:
-    def __init__(self, db: sqlite3.Connection, *, on_log=None):
+    def __init__(self, db: sqlite3.Connection, *, on_log=None, db_lock=None):
         self.db = db
         self.on_log = on_log
-        with (nullcontext() if self.db.in_transaction else self.db):
+        self._lock = db_lock or nullcontext()
+        with self._lock, (nullcontext() if self.db.in_transaction else self.db):
             self.db.execute(
                 """CREATE TABLE IF NOT EXISTS recurring_tasks (
                     id TEXT PRIMARY KEY,
@@ -204,7 +205,7 @@ class RecurringTaskStore:
         owner = self._norm_owner(owner_code)
         tid = uuid.uuid4().hex[:10]
         created = datetime.now().isoformat(timespec="seconds")
-        with (nullcontext() if self.db.in_transaction else self.db):
+        with self._lock, (nullcontext() if self.db.in_transaction else self.db):
             self.db.execute(
                 "INSERT INTO recurring_tasks (id, name, schedule_json, action_kind, payload, enabled, last_run_at, created_at, owner_code) "
                 "VALUES (?, ?, ?, ?, ?, 1, '', ?, ?)",
@@ -231,7 +232,7 @@ class RecurringTaskStore:
         return self._row_to_dict(row) if row else None
 
     def toggle_task(self, task_id: str, enabled: bool, *, owner_code: str | None = None) -> dict | None:
-        with (nullcontext() if self.db.in_transaction else self.db):
+        with self._lock, (nullcontext() if self.db.in_transaction else self.db):
             if owner_code is not None:
                 self.db.execute(
                     "UPDATE recurring_tasks SET enabled=? WHERE id=? AND COALESCE(owner_code, 'MOSS')=?",
@@ -267,7 +268,7 @@ class RecurringTaskStore:
         if not row:
             return None
         item = self._row_to_dict(row)
-        with (nullcontext() if self.db.in_transaction else self.db):
+        with self._lock, (nullcontext() if self.db.in_transaction else self.db):
             self.db.execute("DELETE FROM recurring_tasks WHERE id=?", (item["id"],))
         return item
 
@@ -310,7 +311,7 @@ class RecurringTaskStore:
                 task["last_run_at"] = stamp
                 due.append(task)
         if updates:
-            with (nullcontext() if self.db.in_transaction else self.db):
+            with self._lock, (nullcontext() if self.db.in_transaction else self.db):
                 for stamp, task_id in updates:
                     self.db.execute("UPDATE recurring_tasks SET last_run_at=? WHERE id=?", (stamp, task_id))
         return due

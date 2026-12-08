@@ -12,9 +12,10 @@ from cognitive_utils import normalize_owner_code
 
 
 class MusicPrefsStore:
-    def __init__(self, db: sqlite3.Connection):
+    def __init__(self, db: sqlite3.Connection, *, db_lock=None):
         self.db = db
-        with (nullcontext() if self.db.in_transaction else self.db):
+        self._lock = db_lock or nullcontext()
+        with self._lock, (nullcontext() if self.db.in_transaction else self.db):
             self.db.execute(
                 """CREATE TABLE IF NOT EXISTS music_prefs (
                     media_id TEXT PRIMARY KEY,
@@ -53,12 +54,12 @@ class MusicPrefsStore:
         skey = self._storage_key(mid, owner)
         now_s = datetime.now().isoformat(timespec="seconds")
         if status in {"none", "clear", ""}:
-            with (nullcontext() if self.db.in_transaction else self.db):
+            with self._lock, (nullcontext() if self.db.in_transaction else self.db):
                 self.db.execute("DELETE FROM music_prefs WHERE media_id=? AND COALESCE(owner_code, 'MOSS')=?", (skey, owner))
             return {"media_id": mid, "status": "none"}
         if status not in {"favorite", "blocked"}:
             raise ValueError("状态仅支持 favorite、blocked 或 clear")
-        with (nullcontext() if self.db.in_transaction else self.db):
+        with self._lock, (nullcontext() if self.db.in_transaction else self.db):
             self.db.execute(
                 "INSERT INTO music_prefs (media_id, status, title, artist, updated_at, owner_code) VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(media_id) DO UPDATE SET status=excluded.status, title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE music_prefs.title END, "

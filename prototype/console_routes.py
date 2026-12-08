@@ -157,7 +157,7 @@ def install_console_routes(
                 return web.json_response(result, headers={"Cache-Control": "no-store"})
             body = await request.json()
             note_id = request.match_info.get("note_id")
-            with moss.db:
+            with moss._db_lock, moss.db:
                 if note_id:
                     key = int(note_id)
                     if not 0 < key < 2**63:

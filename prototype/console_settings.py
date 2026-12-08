@@ -648,7 +648,7 @@ def install_console_settings(app, moss, *, lan_exposed=lambda: False):
             moss.provider_health.reset(provider_id)
         if moss.model_id == provider_id:
             moss.agent = None
-        with moss.db:
+        with moss._db_lock, moss.db:
             moss.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
         moss._notify()
         if retired:
