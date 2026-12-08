@@ -289,7 +289,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
 
     async def message(self, text, chat_id=None, *, _selection=None, player=None, transport_request_id=None, queued_player=None,
                       reply_context_turn=None, reply_context_goal=None, reply_context_request_id=None,
-                      window_context=None, image_context=None, browser_location=None, configured_location=None,
+                      window_context=None, image_context=None, voice_acoustics=None, browser_location=None, configured_location=None,
                       owner_code=None, background_weather=False, weather_request_id=None,
                       background_delegate=False, delegate_request_id=None, trusted_loopback=False):
         owner = self.normalize_owner(owner_code)
@@ -352,6 +352,11 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
             return self._record_transport(turn, transport, player, transport_request_id, queued_player)
         if trusted_loopback is True:
             turn["_screen_trusted_loopback"] = True
+        if voice_acoustics is not None:
+            from voice.asr_acoustics import sanitize_voice_acoustics
+            clean_acoustics = sanitize_voice_acoustics(voice_acoustics)
+            if clean_acoustics is not None:
+                turn["voice_acoustics"] = clean_acoustics
         if image_context is not None:
             source_id, image, (width, height) = image_context
             if source_id != "composer_attach":

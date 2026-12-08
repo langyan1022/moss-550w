@@ -784,7 +784,7 @@ export function createVoiceDuplex({
           return;
         }
         if (isSpeaking?.()) onBargeIn?.({ kind: 'interrupt', text });
-        onTranscript?.(text, { source: 'duplex', final: true });
+        onTranscript?.(text, { source: 'duplex', final: true, acoustics: msg.acoustics || null });
       }
       return;
     }

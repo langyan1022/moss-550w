@@ -1,5 +1,5 @@
 const MOSS_CACHE_PREFIX = 'moss-fui-';
-const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.10-shell-v1`;
+const MOSS_CACHE = `${MOSS_CACHE_PREFIX}v12.11-shell-v1`;
 const PUSH_SESSION_CACHE = 'moss-push-session-v1';
 const PUSH_OWNER_KEY = '/moss-push-owner';
 const PRECACHE_URLS = [
@@ -17,6 +17,7 @@ const PRECACHE_URLS = [
   '/fui-core/oled-log-bridge.js',
   '/fui-core/safe-eval.js',
   '/fui-core/speech-utils.js',
+  '/fui-core/streaming-vox-queue.js',
   '/fui-core/text-utils.js',
   '/fui-core/vox-arbiter.js',
   '/js/mobile.js',

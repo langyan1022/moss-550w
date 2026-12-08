@@ -117,7 +117,14 @@ def install_voice_routes(
             await voice.stream_reset(sid)
             for start in range(0, len(pcm), MAX_STREAM_CHUNK_BYTES):
                 await voice.stream_chunk(sid, bytes(pcm[start:start + MAX_STREAM_CHUNK_BYTES]))
-        return {"text": await voice.stream_commit(sid, preview=preview)}
+        text = await voice.stream_commit(sid, preview=preview)
+        res = {"text": text}
+        if not preview and text:
+            pop_fn = getattr(voice, "pop_last_acoustics", None)
+            acoustics = pop_fn() if callable(pop_fn) else None
+            if isinstance(acoustics, dict):
+                res["acoustics"] = acoustics
+        return res
 
     async def voice_ws(request):
         """Full-duplex binary PCM16 voice WebSocket (/ws/voice): single upload drives VAD, Smart-Turn, and ASR."""
@@ -243,6 +250,11 @@ def install_voice_routes(
                 return web.json_response(_voiceprint_rejection(check, include_scores=_is_cs_admin(request)))
             text = await voice.transcribe(audio_bytes, preview=preview)
             result = {"text": text}
+            if not preview and text:
+                pop_fn = getattr(voice, "pop_last_acoustics", None)
+                acoustics = pop_fn() if callable(pop_fn) else None
+                if isinstance(acoustics, dict):
+                    result["acoustics"] = acoustics
             if preview and check is not None and check["gated"]:
                 result["voiceprint_checked"] = True
             return web.json_response(result)

@@ -14,6 +14,11 @@ from pathlib import Path
 
 import numpy as np
 
+try:
+    from voice.asr_acoustics import extract_voice_acoustics
+except ImportError:
+    from asr_acoustics import extract_voice_acoustics
+
 
 STUDIO = Path(os.getenv("VOICESTUDIO_ROOT", r"E:\VoiceStudio"))
 SAMPLE_RATE = 16000
@@ -232,6 +237,7 @@ def _worker():
         stripped = line.strip()
         if not stripped:
             continue
+        with_meta = False
         if stripped.startswith(b"{"):
             try:
                 cmd = json.loads(stripped.decode("utf-8"))
@@ -239,6 +245,7 @@ def _worker():
                 print('""', file=output, flush=True)
                 continue
             op = cmd.get("op")
+            with_meta = bool(cmd.get("with_meta"))
             sid = str(cmd.get("session") or "default")[:64]
             now_m = _mono()
             stale = [k for k, (_, ts) in stream_buffers.items() if now_m - ts > 300.0]
@@ -279,14 +286,22 @@ def _worker():
                 stream_buffers[sid] = (buf, now_m)
                 print(json.dumps({"buffered_bytes": len(buf)}), file=output, flush=True)
                 continue
-            if op == "stream_commit":
+            if op == "transcribe":
+                try:
+                    pcm = base64.b64decode(cmd.get("b64") or "", validate=True)
+                except (ValueError, TypeError):
+                    print(json.dumps({"text": "", "acoustics": None}) if with_meta else '""', file=output, flush=True)
+                    continue
+                if len(pcm) % 2:
+                    pcm = pcm[:-1]
+            elif op == "stream_commit":
                 is_preview = bool(cmd.get("preview"))
                 entry = stream_buffers.get(sid) if is_preview else stream_buffers.pop(sid, None)
                 pcm = bytes(entry[0]) if entry else b""
                 if len(pcm) % 2:
                     pcm = pcm[:-1]
                 if not pcm:
-                    print('""', file=output, flush=True)
+                    print(json.dumps({"text": "", "acoustics": None}) if with_meta else '""', file=output, flush=True)
                     continue
             else:
                 print('""', file=output, flush=True)
@@ -300,7 +315,7 @@ def _worker():
             if len(pcm) % 2:
                 pcm = pcm[:-1]
         if len(pcm) < 2:
-            print('""', file=output, flush=True)
+            print(json.dumps({"text": "", "acoustics": None}) if with_meta else '""', file=output, flush=True)
             continue
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
         # Silero 检测人声区间并带 240ms 安全缓冲裁切前后静音，同时对轻声输入做防削波软增益归一化。
@@ -308,14 +323,18 @@ def _worker():
         normalized = samples * max(gain, 1.0)
         speech_ts = backend.get_speech_timestamps(normalized, vad, sampling_rate=SAMPLE_RATE)
         if not speech_ts:
-            print('""', file=output, flush=True)
+            print(json.dumps({"text": "", "acoustics": None}) if with_meta else '""', file=output, flush=True)
             continue
         decode_samples = prepare_speech_segment(samples, speech_ts, sample_rate=SAMPLE_RATE)
         stream = recognizer.create_stream()
         stream.accept_waveform(SAMPLE_RATE, decode_samples)
         recognizer.decode_stream(stream)
         text = _spoken_text(stream.result, lambda: backend.get_speech_timestamps(normalized, confirmed_vad, sampling_rate=SAMPLE_RATE))
-        print(json.dumps(text, ensure_ascii=False), file=output, flush=True)
+        if with_meta:
+            acoustics = extract_voice_acoustics(stream.result, samples, speech_ts, text, sample_rate=SAMPLE_RATE) if text else None
+            print(json.dumps({"text": text, "acoustics": acoustics}, ensure_ascii=False), file=output, flush=True)
+        else:
+            print(json.dumps(text, ensure_ascii=False), file=output, flush=True)
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--worker"]:

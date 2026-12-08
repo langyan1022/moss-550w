@@ -532,6 +532,7 @@ export function createTelemetryVox({
   let ttsSource = null;
   let ttsVizRaf = 0;
   const activeStreamSources = new Set();
+  let turnPipe = null;
 
   // Mic capture state
   let micActive = false;
@@ -984,7 +985,6 @@ export function createTelemetryVox({
               activeMedia.biliStartS = 0;
               activeMedia.biliSrc = buildBilibiliSrc(activeMedia.bvid, { autoplay: true, page: pNum, startS: 0 });
               renderSlot();
-  startIdleCarrier();
             }, { pressed: pNum === (activeMedia.biliPage || 1), title: pg?.part || `P${pNum}` }));
           });
           extraNodes.push(pWrap);
@@ -1015,18 +1015,15 @@ export function createTelemetryVox({
           activeMedia.biliSrc = buildBilibiliSrc(activeMedia.bvid, { autoplay: true, page: activeMedia.biliPage || 1, startS: activeMedia.biliStartS });
           mediaEmbedOpen = true;
           renderSlot();
-  startIdleCarrier();
         }));
         actions.push(makeKey('00:00', () => {
           activeMedia.biliStartS = 0;
           activeMedia.biliSrc = buildBilibiliSrc(activeMedia.bvid, { autoplay: true, page: activeMedia.biliPage || 1, startS: 0 });
           renderSlot();
-  startIdleCarrier();
         }));
         actions.push(makeKey(mediaEmbedOpen ? '收起' : '展开', () => {
           mediaEmbedOpen = !mediaEmbedOpen;
           renderSlot();
-  startIdleCarrier();
         }, { pressed: mediaEmbedOpen }));
         if (typeof onOpenViewer === 'function') {
           actions.push(makeKey('POP', () => onOpenViewer({ kind: 'bilibili', url: activeMedia.biliSrc, title }), { title: '大窗检视器播放' }));
@@ -1067,7 +1064,6 @@ export function createTelemetryVox({
         mediaSpeedIdx = (mediaSpeedIdx + 1) % SPEEDS.length;
         if (mediaEl) mediaEl.playbackRate = SPEEDS[mediaSpeedIdx];
         renderSlot();
-  startIdleCarrier();
       }, { title: '切换倍速' }));
       actions.push(makeKey(remSleep > 0 ? `${remSleep}m` : '定时', () => {
         const nextMin = SLEEP_STEPS.find((m) => m > remSleep) ?? 0;
@@ -1112,6 +1108,7 @@ export function createTelemetryVox({
     ]);
     drawSpectrum(specLevels, liveOn || dpxOn ? 'focus' : 'idle');
     notifyMediaSubscribers();
+    startIdleCarrier();
   }
 
   /* ── 3. TTS Speech Output (Streaming PCM16 + Fallback WAV + setSinkId + Analyser) ── */
@@ -1124,21 +1121,12 @@ export function createTelemetryVox({
   }
 
   function releaseTtsAudioGraph() {
-    cancelAnimationFrame(ttsVizRaf);
-    ttsVizRaf = 0;
+    cancelAnimationFrame(ttsVizRaf); ttsVizRaf = 0;
     stopStreamSources();
-    if (ttsSource) {
-      try { ttsSource.disconnect(); } catch { /* ignore */ }
-      ttsSource = null;
-    }
-    if (ttsAnalyser) {
-      try { ttsAnalyser.disconnect(); } catch { /* ignore */ }
-      ttsAnalyser = null;
-    }
+    if (ttsSource) { try { ttsSource.disconnect(); } catch { /* ignore */ } ttsSource = null; }
+    if (ttsAnalyser) { try { ttsAnalyser.disconnect(); } catch { /* ignore */ } ttsAnalyser = null; }
     if (ttsAudioCtx) {
-      const ctx = ttsAudioCtx;
-      ttsAudioCtx = null;
-      ttsAppliedSinkId = null;
+      const ctx = ttsAudioCtx; ttsAudioCtx = null; ttsAppliedSinkId = null;
       if (ctx.state !== 'closed') ctx.close().catch(() => {});
     }
   }
@@ -1157,6 +1145,12 @@ export function createTelemetryVox({
   }
 
   function cleanupVoxResources() {
+    if (turnPipe) {
+      const tp = turnPipe;
+      turnPipe = null;
+      tp.wake?.();
+      tp.clock.onEmpty?.();
+    }
     if (voxSimTimer) {
       clearInterval(voxSimTimer);
       voxSimTimer = 0;
@@ -1204,7 +1198,6 @@ export function createTelemetryVox({
       mediaPausedByVox = false;
     }
     renderSlot();
-    startIdleCarrier();
   }
 
   function prepareOutput() {
@@ -1292,7 +1285,7 @@ export function createTelemetryVox({
     }
   }
 
-  async function playStreamedSegment(segText, fullText, opts, myAbort, segIdx = 0, segTotal = 1) {
+  async function playStreamedSegment(segText, fullText, opts, myAbort, segIdx = 0, segTotal = 1, pipeline = null) {
     if (typeof api?.speakStream !== 'function') return 'fallback';
     const ctx = await openTtsStreamContext();
     if (!ctx || !ttsAnalyser) return 'fallback';
@@ -1306,14 +1299,18 @@ export function createTelemetryVox({
     }
     if (!resp || !resp.body) return 'fallback';
 
+    const sharedClock = pipeline?.clock || null;
+    const waitForDrain = pipeline?.waitForDrain !== false;
+    const getCaptionText = () => (typeof fullText === 'function' ? fullText() : fullText);
     const sampleRate = Math.max(8000, Number(resp.headers.get('X-MOSS-Sample-Rate')) || 24000);
     const baseProg = segIdx / segTotal;
     const spanProg = 1 / segTotal;
-    const segSources = new Set();
+    const segSources = sharedClock ? sharedClock.sources : new Set();
     let carryByte = null;
-    let nextPlayAt = 0;
-    let startedClock = 0;
-    let started = false;
+    let nextPlayAt = sharedClock ? sharedClock.nextPlayAt : 0;
+    let startedClock = sharedClock ? sharedClock.startedClock : 0;
+    let started = sharedClock ? sharedClock.started : false;
+    let segScheduled = false;
     let streamDone = false;
     let finished = false;
     let resolvePlay;
@@ -1337,6 +1334,10 @@ export function createTelemetryVox({
       }
     };
     const maybeFinish = () => {
+      if (sharedClock) {
+        if (sharedClock.sources.size === 0) sharedClock.onEmpty?.();
+        return;
+      }
       if (streamDone && segSources.size === 0 && !finished) {
         finished = true;
         stopViz();
@@ -1348,7 +1349,8 @@ export function createTelemetryVox({
     const freq = new Uint8Array(ttsAnalyser.frequencyBinCount);
     let lastProgAt = 0;
     const pump = (now) => {
-      if (finished || !speaking || voxAbort !== myAbort || !ttsAnalyser || destroyed) {
+      const keepGoing = sharedClock ? (turnPipe && turnPipe.clock === sharedClock) : !finished;
+      if (!keepGoing || !speaking || voxAbort !== myAbort || !ttsAnalyser || destroyed) {
         ttsVizRaf = 0;
         return;
       }
@@ -1356,13 +1358,18 @@ export function createTelemetryVox({
         ttsAnalyser.getByteFrequencyData(freq);
         pushAudioFrame({ freq }, 'vox');
       }
-      if (started && now - lastProgAt >= 120) {
+      const curStarted = sharedClock ? sharedClock.started : started;
+      if (curStarted && now - lastProgAt >= 120) {
         lastProgAt = now;
-        const elapsed = Math.max(0, ctx.currentTime - startedClock);
-        const total = Math.max(0.25, nextPlayAt - startedClock);
+        const sClock = sharedClock ? sharedClock.startedClock : startedClock;
+        const nPlay = sharedClock ? sharedClock.nextPlayAt : nextPlayAt;
+        const elapsed = Math.max(0, ctx.currentTime - sClock);
+        const total = Math.max(0.25, nPlay - sClock);
         const localP = Math.min(0.99, elapsed / total);
         currentVoxProgress = Math.min(1, baseProg + localP * spanProg);
-        onCaption?.({ text: fullText, progress: currentVoxProgress, category });
+        const cap = getCaptionText();
+        if (cap) currentVoxText = cap;
+        onCaption?.({ text: cap, progress: currentVoxProgress, category });
         renderSlot();
       }
       ttsVizRaf = requestAnimationFrame(pump);
@@ -1377,8 +1384,9 @@ export function createTelemetryVox({
 
     const flushPending = async (force = false) => {
       if (!pendingBytes) return true;
-      if (!started && !force && pendingBytes < preRollBytes) return true;
-      if (started && !force && pendingBytes < minChunkBytes) return true;
+      const clockStarted = sharedClock ? sharedClock.started : started;
+      if (!clockStarted && !force && pendingBytes < preRollBytes) return true;
+      if (clockStarted && !force && pendingBytes < minChunkBytes) return true;
       const merged = new Uint8Array(pendingBytes);
       let off = 0;
       for (const piece of pendingChunks) {
@@ -1403,13 +1411,20 @@ export function createTelemetryVox({
         ch[i] = view.getInt16(i * 2, true) / 32768;
       }
       let underrun = false;
-      if (!started) {
+      if (!clockStarted) {
         started = true;
         startedClock = ctx.currentTime + 0.05;
         nextPlayAt = startedClock;
-        pump(performance.now());
-      } else if (ctx.currentTime + 0.006 > nextPlayAt) {
-        underrun = true;
+        if (sharedClock) {
+          sharedClock.started = true;
+          sharedClock.startedClock = startedClock;
+          sharedClock.nextPlayAt = nextPlayAt;
+        }
+        if (!ttsVizRaf) pump(performance.now());
+      } else {
+        nextPlayAt = sharedClock ? sharedClock.nextPlayAt : nextPlayAt;
+        if (ctx.currentTime + 0.006 > nextPlayAt) underrun = true;
+        if (!ttsVizRaf) pump(performance.now());
       }
       if (underrun) {
         const ramp = Math.min(Math.round(sampleRate * 0.004), sampleCount >> 2);
@@ -1421,6 +1436,7 @@ export function createTelemetryVox({
       const startAt = Math.max(ctx.currentTime + 0.018, nextPlayAt);
       segSources.add(src);
       activeStreamSources.add(src);
+      segScheduled = true;
       src.onended = () => {
         try { src.disconnect(); } catch { /* ignore */ }
         segSources.delete(src);
@@ -1429,6 +1445,7 @@ export function createTelemetryVox({
       };
       src.start(startAt);
       nextPlayAt = startAt + audioBuf.duration;
+      if (sharedClock) sharedClock.nextPlayAt = nextPlayAt;
       return true;
     };
 
@@ -1460,6 +1477,7 @@ export function createTelemetryVox({
       }
       if (!(await flushPending(true))) return 'fallback';
       streamDone = true;
+      if (!waitForDrain) return segScheduled ? 'streamed' : 'fallback';
       maybeFinish();
       return await playDone;
     } catch (err) {
@@ -1650,6 +1668,97 @@ export function createTelemetryVox({
     return speakSegments(list, opts);
   }
 
+  async function drainTurnPipe(pipe) {
+    const myAbort = pipe.abort;
+    const waitDrain = () => (pipe.clock.sources.size > 0 ? new Promise((r) => { pipe.clock.onEmpty = r; }) : Promise.resolve());
+    try {
+      while (turnPipe === pipe && !myAbort.signal.aborted && voxAbort === myAbort) {
+        if (!pipe.queue.length) {
+          if (pipe.finalized) break;
+          await new Promise((r) => { pipe.wake = r; });
+          pipe.wake = null;
+          continue;
+        }
+        const seg = pipe.queue.shift();
+        const capFn = () => pipe.displayText || pipe.streamedText;
+        if (pipe.useStream) {
+          let sr = 'fallback';
+          try { sr = await playStreamedSegment(seg, capFn, pipe.opts, myAbort, 0, 1, { clock: pipe.clock, waitForDrain: false }); } catch (err) {
+            if (myAbort.signal.aborted || turnPipe !== pipe) return;
+            logEvent(`VOX pipe fallback: ${err?.message || 'error'}`, 'warn', 'VOX');
+          }
+          if (sr === 'stopped' || turnPipe !== pipe) return;
+          if (sr === 'streamed') continue;
+          pipe.useStream = false;
+        }
+        await waitDrain();
+        if (turnPipe !== pipe || myAbort.signal.aborted || typeof api?.speakText !== 'function') return;
+        for (const piece of splitLongPiece(seg, 180)) {
+          const blob = await api.speakText(piece, { ...pipe.opts, signal: myAbort.signal });
+          if (turnPipe !== pipe || myAbort.signal.aborted || !(blob instanceof Blob) || !blob.size) return;
+          const r = await playWavBlob(blob, capFn(), pipe.opts.category, myAbort, 0, 1);
+          if (voxObjectUrl) { try { URL.revokeObjectURL(voxObjectUrl); } catch { /* ignore */ } voxObjectUrl = ''; }
+          if (r !== 'ended' || turnPipe !== pipe) return;
+        }
+      }
+      await waitDrain();
+      if (turnPipe === pipe && !myAbort.signal.aborted && voxAbort === myAbort) {
+        currentVoxProgress = 1;
+        onCaption?.({ text: pipe.displayText || pipe.streamedText, progress: 1, category: pipe.opts.category });
+        stopSpeak({ restoreMedia: true });
+      }
+    } catch (err) {
+      if (!myAbort.signal.aborted && turnPipe === pipe) {
+        logEvent(`VOX pipe error: ${err?.message || 'error'}`, 'warn', 'VOX');
+        stopSpeak({ restoreMedia: true });
+      }
+    }
+  }
+
+  function enqueueTurnSpeech(turnId, segText, opts = {}) {
+    const tid = String(turnId || '').trim();
+    const seg = stripEmoTags(segText).trim();
+    if (!tid || !seg || destroyed) return 'empty';
+    if (meetingMuted) return 'muted';
+    if (opts.optional !== false && !autoSpeak) return 'disabled';
+    if (!turnPipe || turnPipe.turnId !== tid) {
+      stopSpeak({ restoreMedia: false });
+      voxArbiter.announceSpeakingStart('vox');
+      if (mediaEl && !mediaEl.paused) { mediaPausedByVox = true; mediaEl.pause(); }
+      const category = opts.category || 'reply';
+      const speed = opts.speed !== undefined ? clampSpeechSpeed(opts.speed) : readSpeechSpeed();
+      const roomAmount = opts.room_amount !== undefined ? clampSpeechRoom(opts.room_amount) : readSpeechRoom();
+      speaking = true; currentVoxText = seg; currentVoxProgress = 0;
+      voxAbort = new AbortController();
+      turnPipe = {
+        turnId: tid, abort: voxAbort, opts: { ...opts, category, speed, room_amount: roomAmount },
+        queue: [], finalized: false, displayText: '', streamedText: '', wake: null,
+        clock: { started: false, startedClock: 0, nextPlayAt: 0, sources: new Set(), onEmpty: null },
+        useStream: api?.getMode?.() === 'live' && typeof api?.speakStream === 'function',
+      };
+      emitPhase('speaking');
+      onCaption?.({ text: seg, progress: 0, category });
+      renderSlot();
+      void drainTurnPipe(turnPipe);
+    }
+    if (opts.emotion && !turnPipe.opts.emotion) turnPipe.opts.emotion = opts.emotion;
+    turnPipe.queue.push(seg);
+    turnPipe.streamedText = turnPipe.streamedText ? `${turnPipe.streamedText}${seg}` : seg;
+    if (!turnPipe.displayText) currentVoxText = turnPipe.streamedText;
+    turnPipe.wake?.();
+    return 'queued';
+  }
+
+  function finalizeTurnSpeech(turnId, fullDisplayText = '') {
+    const tid = String(turnId || '').trim();
+    if (!turnPipe || turnPipe.turnId !== tid) return false;
+    const clean = stripEmoTags(fullDisplayText).trim();
+    if (clean) { turnPipe.displayText = clean; currentVoxText = clean; }
+    turnPipe.finalized = true;
+    turnPipe.wake?.();
+    return true;
+  }
+
   /* ── 4. 16 kHz Mono PCM WAV Mic Capture (100% release guarantee) ── */
   function releaseMicHardware() {
     cancelAnimationFrame(micRaf);
@@ -1700,7 +1809,6 @@ export function createTelemetryVox({
     releaseMicHardware();
     if (wasActive) emitPhase('standby');
     renderSlot();
-  startIdleCarrier();
 
     if (transcribe && chunks.length && typeof api?.transcribeWav === 'function') {
       const wavBlob = encodePcmWav(chunks, sampleRate);
@@ -1713,8 +1821,10 @@ export function createTelemetryVox({
         }
         const text = stripEmoTags(res?.text || '');
         if (text) {
-          logEvent(`Transcript: ${text.slice(0, 40)}`, 'ok', 'ASR');
-          onTranscript?.(text);
+          const acoustics = res?.acoustics && typeof res.acoustics === 'object' ? res.acoustics : null;
+          const cue = acoustics?.summary ? ` [${acoustics.summary}]` : '';
+          logEvent(`Transcript: ${text.slice(0, 40)}${cue}`, 'ok', 'ASR');
+          onTranscript?.(text, { source: 'mic', final: true, acoustics });
         } else {
           logEvent('ASR returned empty text', 'warn', 'ASR');
         }
@@ -1774,7 +1884,6 @@ export function createTelemetryVox({
     micOpening = true;
     micAbortPending = false;
     renderSlot();
-  startIdleCarrier();
 
     try {
       const preferredId = voiceDuplex?.getSelectedMicId?.() || '';
@@ -1783,7 +1892,6 @@ export function createTelemetryVox({
         stream.getTracks().forEach((tr) => tr.stop());
         micOpening = false;
         renderSlot();
-  startIdleCarrier();
         return;
       }
 
@@ -1802,7 +1910,6 @@ export function createTelemetryVox({
         releaseMicHardware();
         micOpening = false;
         renderSlot();
-  startIdleCarrier();
         return;
       }
 
@@ -1829,7 +1936,6 @@ export function createTelemetryVox({
             releaseMicHardware();
             micOpening = false;
             renderSlot();
-  startIdleCarrier();
             return;
           }
           const worklet = new AudioWorkletNode(micCtx, 'moss-voice-capture');
@@ -1861,7 +1967,6 @@ export function createTelemetryVox({
       micActive = true;
       emitPhase('listening');
       renderSlot();
-  startIdleCarrier();
       micRaf = requestAnimationFrame(pumpMicMeter);
     } catch (err) {
       micOpening = false;
@@ -1869,21 +1974,14 @@ export function createTelemetryVox({
       releaseMicHardware();
       emitPhase('standby');
       renderSlot();
-  startIdleCarrier();
       logEvent(`Mic open failed: ${err?.message || 'denied'}`, 'warn', 'ASR');
     }
   }
 
   /* ── 5. Media Inline Controls + LRC + Spectrum + Sleep Timer + Bilibili Multi-P ── */
   function clearSleepTimer() {
-    if (sleepTimerTick) {
-      clearInterval(sleepTimerTick);
-      sleepTimerTick = 0;
-    }
-    if (sleepFadeTimer) {
-      clearInterval(sleepFadeTimer);
-      sleepFadeTimer = 0;
-    }
+    if (sleepTimerTick) { clearInterval(sleepTimerTick); sleepTimerTick = 0; }
+    if (sleepFadeTimer) { clearInterval(sleepFadeTimer); sleepFadeTimer = 0; }
     sleepTimerEnd = 0;
   }
 
@@ -1892,17 +1990,14 @@ export function createTelemetryVox({
     const mins = Math.max(0, Math.min(240, Number(minutes) || 0));
     if (mins <= 0) {
       renderSlot();
-  startIdleCarrier();
       return;
     }
     sleepTimerEnd = Date.now() + mins * 60000;
     renderSlot();
-  startIdleCarrier();
     sleepTimerTick = setInterval(() => {
       if (destroyed) { clearSleepTimer(); return; }
       if (sleepTimerEnd - Date.now() > 0) {
         renderSlot();
-  startIdleCarrier();
         return;
       }
       clearInterval(sleepTimerTick);
@@ -1926,26 +2021,17 @@ export function createTelemetryVox({
           el.pause();
           el.volume = origVol;
           renderSlot();
-  startIdleCarrier();
         }
       }, 200);
     }, 5000);
   }
 
   function releaseMediaAudioGraph() {
-    cancelAnimationFrame(mediaVizRaf);
-    mediaVizRaf = 0;
-    if (mediaEl?._we2Source) {
-      try { mediaEl._we2Source.disconnect(); } catch { /* ignore */ }
-      mediaEl._we2Source = null;
-    }
-    if (mediaAnalyser) {
-      try { mediaAnalyser.disconnect(); } catch { /* ignore */ }
-      mediaAnalyser = null;
-    }
+    cancelAnimationFrame(mediaVizRaf); mediaVizRaf = 0;
+    if (mediaEl?._we2Source) { try { mediaEl._we2Source.disconnect(); } catch { /* ignore */ } mediaEl._we2Source = null; }
+    if (mediaAnalyser) { try { mediaAnalyser.disconnect(); } catch { /* ignore */ } mediaAnalyser = null; }
     if (mediaAudioCtx) {
-      const ctx = mediaAudioCtx;
-      mediaAudioCtx = null;
+      const ctx = mediaAudioCtx; mediaAudioCtx = null;
       if (ctx.state !== 'closed') ctx.close().catch(() => {});
     }
   }
@@ -1985,14 +2071,12 @@ export function createTelemetryVox({
     mediaPausedByVox = false;
     mediaEmbedOpen = false;
     renderSlot();
-  startIdleCarrier();
   }
 
   function pauseMedia() {
     if (mediaEl && !mediaEl.paused) {
       mediaEl.pause();
       renderSlot();
-  startIdleCarrier();
       return true;
     }
     return false;
@@ -2102,19 +2186,16 @@ export function createTelemetryVox({
           if (!destroyed && activeMedia?.bvid === bvid && Array.isArray(res?.pages) && res.pages.length > 1) {
             activeMedia.biliPages = res.pages;
             renderSlot();
-  startIdleCarrier();
           }
         }).catch(() => {});
       }
       renderSlot();
-  startIdleCarrier();
       return;
     }
 
     const src = resolveMediaUrl(sel);
     if (!src) {
       renderSlot();
-  startIdleCarrier();
       return;
     }
 
@@ -2131,13 +2212,11 @@ export function createTelemetryVox({
       if (mediaEl !== audio) return;
       syncLrcDisplay(audio.currentTime);
       renderSlot();
-  startIdleCarrier();
     });
     audio.addEventListener('play', () => {
       if (mediaEl !== audio) return;
       attachMediaSpectrum(audio, src);
       renderSlot();
-  startIdleCarrier();
     });
     audio.addEventListener('playing', (ev) => {
       if (mediaEl !== audio || audio.paused) return;
@@ -2147,14 +2226,12 @@ export function createTelemetryVox({
         reportMediaEvent('started', { started_at_us: startedAtUs });
       }
       renderSlot();
-  startIdleCarrier();
     });
     audio.addEventListener('pause', () => {
       if (mediaEl !== audio) return;
       cancelAnimationFrame(mediaVizRaf);
       mediaVizRaf = 0;
       renderSlot();
-  startIdleCarrier();
     });
     audio.addEventListener('ended', () => {
       if (mediaEl !== audio) return;
@@ -2163,7 +2240,6 @@ export function createTelemetryVox({
         stepMedia(1);
       } else {
         renderSlot();
-  startIdleCarrier();
       }
     });
     audio.addEventListener('error', () => {
@@ -2173,7 +2249,6 @@ export function createTelemetryVox({
         logEvent(`Media playback failed: ${sel?.title || src}`, 'warn', 'MEDIA');
       }
       renderSlot();
-  startIdleCarrier();
     });
 
     if (sel?.media_id && typeof api?.getMediaLyrics === 'function') {
@@ -2188,7 +2263,6 @@ export function createTelemetryVox({
         if (mediaLrcLines.length) {
           syncLrcDisplay(audio.currentTime || 0);
           renderSlot();
-  startIdleCarrier();
         }
       }).catch(() => {});
     }
@@ -2198,7 +2272,6 @@ export function createTelemetryVox({
       audio.play().catch(() => {});
     }
     renderSlot();
-  startIdleCarrier();
   }
 
   function toggleMediaPlay() {
@@ -2211,7 +2284,6 @@ export function createTelemetryVox({
     if (mediaEl.paused) mediaEl.play().catch(() => {});
     else mediaEl.pause();
     renderSlot();
-  startIdleCarrier();
   }
 
   function stepMedia(delta) {
@@ -2331,7 +2403,6 @@ export function createTelemetryVox({
   function setAutoSpeak(on) {
     autoSpeak = writeAutoSpeak(Boolean(on));
     renderSlot();
-    startIdleCarrier();
   }
 
   function setMeetingMute(on) {
@@ -2344,7 +2415,6 @@ export function createTelemetryVox({
       pauseMedia();
     }
     renderSlot();
-  startIdleCarrier();
     return meetingMuted;
   }
 
@@ -2407,7 +2477,6 @@ export function createTelemetryVox({
         pauseMedia();
       }
       renderSlot();
-  startIdleCarrier();
     }
   };
   const onPageHide = () => {
@@ -2434,7 +2503,6 @@ export function createTelemetryVox({
   window.addEventListener('pointerdown', onUserGestureUnlock, { passive: true });
   window.addEventListener('keydown', onUserGestureUnlock, { passive: true });
   renderSlot();
-  startIdleCarrier();
 
   return {
     updateDevice,
@@ -2448,6 +2516,9 @@ export function createTelemetryVox({
     canAutoSpeakTurn: (turnId) => voxArbiter.canAutoSpeakTurn(turnId, { doc }),
     speak,
     speakBatch,
+    enqueueTurnSpeech,
+    finalizeTurnSpeech,
+    isTurnStreaming: (turnId = '') => Boolean(turnPipe && (!turnId || turnPipe.turnId === String(turnId))),
     stopSpeak: () => stopSpeak({ restoreMedia: true }),
     stopSpeech: () => stopSpeak({ restoreMedia: true }),
     isSpeaking: () => speaking,

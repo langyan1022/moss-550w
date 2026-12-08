@@ -232,6 +232,7 @@ def install_chat_action_routes(
                         reply_context_goal=body.get("reply_context_goal"),
                         reply_context_request_id=body.get("reply_context_request_id"),
                         window_context=body.get("window_context"),
+                        voice_acoustics=body.get("voice_acoustics"),
                         browser_location=position,
                         configured_location=configured,
                         owner_code=owner,
@@ -240,7 +241,8 @@ def install_chat_action_routes(
                     )
                 elif verb == "message":
                     await moss.message(
-                        arg, browser_location=position, configured_location=configured, owner_code=owner,
+                        arg, voice_acoustics=body.get("voice_acoustics"),
+                        browser_location=position, configured_location=configured, owner_code=owner,
                         trusted_loopback=is_trusted_loopback(request),
                     )
                 elif verb in {"approve", "cancel"}:

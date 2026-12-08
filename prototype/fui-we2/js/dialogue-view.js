@@ -244,6 +244,7 @@ export function createDialogueView(rootEl, {
   let sending = false;
   let activeEmoFamily = 'all';
   let pendingAttachment = null; // { name, mime, size, data_b64, dataUrl }
+  let pendingVoiceAcoustics = null; // { data, ts }
   let pendingScrollBottom = false;
   let lastTurnKey = '';
   let lastChatId = '';
@@ -2162,7 +2163,16 @@ export function createDialogueView(rootEl, {
         pendingAttachment = null;
         syncAttachmentBar();
       } else {
-        await api?.postAction?.('message', { text, chat_id: latestState?.chat_id });
+        const directAcoustics = opts?.voiceAcoustics && typeof opts.voiceAcoustics === 'object' ? opts.voiceAcoustics : null;
+        const freshPending = !directAcoustics && pendingVoiceAcoustics && (Date.now() - pendingVoiceAcoustics.ts < 90_000)
+          ? pendingVoiceAcoustics.data : null;
+        const voiceAcoustics = directAcoustics || freshPending || null;
+        pendingVoiceAcoustics = null;
+        await api?.postAction?.('message', {
+          text,
+          chat_id: latestState?.chat_id,
+          ...(voiceAcoustics ? { voice_acoustics: voiceAcoustics } : {}),
+        });
       }
       if (inputEl && rawText == null) {
         inputEl.value = '';
@@ -2326,10 +2336,13 @@ export function createDialogueView(rootEl, {
     focusInput() {
       inputEl?.focus();
     },
-    appendPrompt(text) {
+    appendPrompt(text, meta = null) {
       if (!inputEl) return;
       const cur = inputEl.value.trim();
       inputEl.value = cur ? `${cur} ${text}` : String(text || '');
+      if (meta?.acoustics && typeof meta.acoustics === 'object') {
+        pendingVoiceAcoustics = { data: meta.acoustics, ts: Date.now() };
+      }
       autoResizeInput();
       inputEl.focus();
     },

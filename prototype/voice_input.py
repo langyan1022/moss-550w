@@ -25,6 +25,7 @@ class LocalVoice:
         self.used = False
         self.closing = False
         self.expiry = None
+        self.last_acoustics: dict | None = None
         self.root = Path(__file__).resolve().parent
         self.python = Path(os.environ.get("VOICESTUDIO_ROOT", r"E:\VoiceStudio")) / "project/.venv/Scripts/python.exe"
 
@@ -102,6 +103,22 @@ class LocalVoice:
                 self.expiry = None
                 await self._stop()
 
+    def pop_last_acoustics(self) -> dict | None:
+        val, self.last_acoustics = self.last_acoustics, None
+        return val
+
+    @staticmethod
+    def _unpack_asr_reply(raw) -> tuple[str, dict | None]:
+        if isinstance(raw, dict):
+            text = raw.get("text")
+            if not isinstance(text, str):
+                raise ValueError("本机语音模型返回了无效结果")
+            acoustics = raw.get("acoustics") if isinstance(raw.get("acoustics"), dict) else None
+            return text, acoustics
+        if isinstance(raw, str):
+            return raw, None
+        raise ValueError("本机语音模型返回了无效结果")
+
     async def transcribe(self, binary, *, preview=False):
         try:
             with wave.open(io.BytesIO(binary), "rb") as wav:
@@ -125,16 +142,19 @@ class LocalVoice:
             else:
                 self.used = True
                 self._cancel_expiry()
-            proc.stdin.write(base64.b64encode(pcm) + b"\n")
+            req = {"op": "transcribe", "b64": base64.b64encode(pcm).decode("ascii"), "with_meta": not preview}
+            proc.stdin.write(json.dumps(req, ensure_ascii=False).encode("utf-8") + b"\n")
             await proc.stdin.drain()
             line = await proc.stdout.readline()
             if not line:
                 raise ValueError("本机语音进程意外退出")
-            value = json.loads(line)
-            if not isinstance(value, str):
-                raise ValueError("本机语音模型返回了无效结果")
+            value, acoustics = self._unpack_asr_reply(json.loads(line))
             if not any(char.isalnum() for char in value):
+                if not preview:
+                    self.last_acoustics = None
                 return ""
+            if not preview:
+                self.last_acoustics = acoustics
             return value if preview else correct_asr_transcript(value)
 
     async def stream_chunk(self, session_id: str, pcm_bytes: bytes) -> dict:
@@ -164,15 +184,19 @@ class LocalVoice:
             if not preview:
                 self.used = True
                 self._cancel_expiry()
-            payload = {"op": "stream_commit", "session": session_id[:64], "preview": bool(preview)}
+            payload = {"op": "stream_commit", "session": session_id[:64], "preview": bool(preview), "with_meta": not preview}
             proc.stdin.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
             await proc.stdin.drain()
             line = await proc.stdout.readline()
             if not line:
                 raise ValueError("本机语音进程意外退出")
-            value = json.loads(line)
-            if not isinstance(value, str) or not any(char.isalnum() for char in value):
+            value, acoustics = self._unpack_asr_reply(json.loads(line))
+            if not any(char.isalnum() for char in value):
+                if not preview:
+                    self.last_acoustics = None
                 return ""
+            if not preview:
+                self.last_acoustics = acoustics
             return value if preview else correct_asr_transcript(value)
 
     async def stream_reset(self, session_id: str) -> None:

@@ -589,6 +589,11 @@ async def answer(
         elif browser_location and not ignore_memory and weather_turn:
             lat, lon = (round(browser_location[axis], 1) or 0.0 for axis in ("latitude", "longitude"))
             prompt += f"\n当前环境位置：浏览器定位可用，约纬度{lat:.1f}°、经度{lon:.1f}°。"
+        if turn.get("voice_acoustics"):
+            from voice.asr_acoustics import format_voice_acoustics_prompt
+            ac_line = format_voice_acoustics_prompt(turn.get("voice_acoustics"))
+            if ac_line:
+                prompt += f"\n{ac_line}"
         return prompt + ("\n" + working_state.block_text if working_state.block_text else "")
 
     system = _assemble_prompt_for(moss.model_id, tools)

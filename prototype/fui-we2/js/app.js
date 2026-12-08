@@ -14,6 +14,7 @@
  */
 import { blink, frozen, logos, setFrozen } from '../vendor/we2/we2.js';
 import { resolveTurnSpeakOpts } from '../../fui-core/speech-utils.js';
+import { createIncrementalTurnSpeechTracker } from '../../fui-core/streaming-vox-queue.js';
 import * as themeStore from './theme-store.js';
 import * as i18n from './i18n-we2.js';
 import { createWe2Api } from './api.js';
@@ -189,6 +190,8 @@ let phaseHint = '';
 let activeCaption = '';
 let lastPlateState = 'ok';
 let lastSpokenTurnId = '';
+let lastSpeechChatId = '';
+const turnSpeechTracker = createIncrementalTurnSpeechTracker();
 let lastSpeechSyncPhase = '';
 const seenAutoTurnKeys = new Set();
 let activePulseAlert = null;
@@ -630,19 +633,71 @@ api = createWe2Api({
       }
     }
 
-    if (meta?.initial && last && last.status === 'replied' && last.id) {
-      lastSpokenTurnId = last.id;
-    } else if (!meta?.initial && last && last.status === 'replied' && last.reply && last.id !== lastSpokenTurnId) {
+    if (state?.chat_id && lastSpeechChatId && state.chat_id !== lastSpeechChatId) {
+      turnSpeechTracker.reset();
+      if (telemetryVox?.isTurnStreaming?.()) telemetryVox.stopSpeak?.();
+    }
+    if (state?.chat_id) lastSpeechChatId = state.chat_id;
+
+    if (meta?.initial) {
+      turnSpeechTracker.reset();
+      if (last && last.status === 'replied' && last.id) lastSpokenTurnId = last.id;
+    } else if (last?.id) {
       const delegatedKind = last.delegated_job?.kind;
       const shouldSuppressForDelegated = Boolean(delegatedKind && delegatedKind !== 'weather');
-      lastSpokenTurnId = last.id;
-      if (!shouldSuppressForDelegated && telemetryVox?.getAutoSpeak?.() && telemetryVox?.canAutoSpeakTurn?.(last.id) !== false) {
-        if (voiceDuplex?.isMeetingMuted?.()) {
-          modals?.showToast?.('当前处于静音状态，MOSS 已跳过自动播报 — 点击顶部「静音」或按 Ctrl+Shift+M 恢复。', 'signal');
-        } else if (typeof telemetryVox?.speakBatch === 'function') {
-          void telemetryVox.speakBatch(last.reply, resolveTurnSpeakOpts(last));
-        } else {
-          void telemetryVox.speak(last.reply, resolveTurnSpeakOpts(last));
+      const liveVoxEligible = !shouldSuppressForDelegated
+        && Boolean(telemetryVox?.getAutoSpeak?.())
+        && !voiceDuplex?.isLiveActive?.()
+        && telemetryVox?.canAutoSpeakTurn?.(last.id) !== false;
+
+      if (last.status === 'thinking') {
+        if (liveVoxEligible && !voiceDuplex?.isMeetingMuted?.() && last.partial_reply && last.id !== lastSpokenTurnId) {
+          const activeToolsCount = Array.isArray(state?.live_ops?.active_tools) ? state.live_ops.active_tools.length : 0;
+          const step = turnSpeechTracker.onPartial(last.id, last.partial_reply, {
+            activeToolsCount,
+            delegatedSuppressed: shouldSuppressForDelegated,
+            fallbackEmotion: last.partial_emotion || '',
+          });
+          for (const clause of step.clauses) {
+            void telemetryVox?.enqueueTurnSpeech?.(last.id, clause, {
+              emotion: step.emotion || '',
+              category: 'reply',
+              optional: true,
+            });
+          }
+        }
+      } else if (last.status === 'cancelled' || last.status === 'error') {
+        if (turnSpeechTracker.hasStreamed(last.id) || telemetryVox?.isTurnStreaming?.(last.id)) {
+          turnSpeechTracker.reset(last.id);
+          telemetryVox?.stopSpeak?.();
+        }
+      } else if (last.status === 'replied' && last.reply && last.id !== lastSpokenTurnId) {
+        lastSpokenTurnId = last.id;
+        const speakOpts = resolveTurnSpeakOpts(last);
+        const plan = turnSpeechTracker.onFinal(last.id, last.reply, { emotion: speakOpts.emotion });
+        if (liveVoxEligible) {
+          if (voiceDuplex?.isMeetingMuted?.()) {
+            modals?.showToast?.('当前处于静音状态，MOSS 已跳过自动播报 — 点击顶部「静音」或按 Ctrl+Shift+M 恢复。', 'signal');
+          } else if (plan.mode === 'append') {
+            if (telemetryVox?.isTurnStreaming?.(last.id)) {
+              if (plan.tail) {
+                void telemetryVox.enqueueTurnSpeech(last.id, plan.tail, {
+                  ...speakOpts,
+                  emotion: plan.emotion || speakOpts.emotion,
+                  optional: true,
+                });
+              }
+              telemetryVox.finalizeTurnSpeech(last.id, plan.fullText || last.reply);
+            }
+          } else if (plan.mode === 'full' || plan.mode === 'replace') {
+            if (typeof telemetryVox?.speakBatch === 'function') {
+              void telemetryVox.speakBatch(last.reply, speakOpts);
+            } else {
+              void telemetryVox.speak(last.reply, speakOpts);
+            }
+          }
+        } else if (telemetryVox?.isTurnStreaming?.(last.id)) {
+          telemetryVox.stopSpeak?.();
         }
       }
     }
@@ -763,8 +818,8 @@ voiceDuplex = createVoiceDuplex({
   },
   onTranscript(text, meta) {
     if (!text) return;
-    if (meta?.final) void dialogue?.submitText?.(text);
-    else dialogue?.appendPrompt?.(text);
+    if (meta?.final) void dialogue?.submitText?.(text, { voiceAcoustics: meta?.acoustics || null });
+    else dialogue?.appendPrompt?.(text, meta);
   },
   onAudioChunk(chunk) {
     pulseTxRx('tx');
@@ -826,10 +881,11 @@ telemetryVox = createTelemetryVox({
     activeCaption = cap && typeof cap === 'object' ? String(cap.text || '') : String(cap || '');
     updatePlate();
   },
-  onTranscript(text) {
+  onTranscript(text, meta) {
     if (text && dialogue) {
-      dialogue.appendPrompt(text);
-      modals?.showToast?.('语音转写完成，已填入指令框。', 'ok');
+      dialogue.appendPrompt(text, meta);
+      const cue = meta?.acoustics?.summary ? `（${meta.acoustics.summary}）` : '';
+      modals?.showToast?.(`语音转写完成${cue}，已填入指令框。`, 'ok');
     }
   },
   onPhaseChange(hint) {
