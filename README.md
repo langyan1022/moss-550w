@@ -14,6 +14,8 @@ MOSS 550W 是一个以**本地运行与隐私安全**为核心的个人 AI 伴�
 ### 1. 桌面端 3D 战术主控台（Desktop Tactical Console）
 *Three.js WebGL 550W 实时机身渲染、双声道环形动效、全链路遥测状态条与动态视差*
 ![MOSS 550W Desktop Tactical Console](./docs/images/moss_console_fullscreen.png)
+<img width="2552" height="1308" alt="image" src="https://github.com/user-attachments/assets/173c8b64-2773-47aa-b319-98dd2f6b8973" />
+
 
 ### 2. 神经中枢与自我演进面板（Brain Hub & RSI Evolution Deck）
 *Soul / SAG / RSI 三层记忆自检、认知指标监控、情景索引与经验蒸馏控制台*
