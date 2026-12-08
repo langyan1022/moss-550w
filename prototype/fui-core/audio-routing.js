@@ -128,3 +128,97 @@ export async function applySinkIdToTarget(target, sinkId = '') {
     };
   }
 }
+
+export function resolveSystemDefaultDevice(devices = [], kind = 'audiooutput') {
+  const defaultSuffix = extractDefaultSuffix(devices, kind);
+  if (!defaultSuffix) return null;
+  for (const d of devices) {
+    if (!d || d.kind !== kind) continue;
+    const id = String(d.deviceId || '');
+    if (!id || id === 'default' || id === 'communications') continue;
+    const label = String(d.label || '').trim();
+    if (label && label.toLowerCase() === defaultSuffix) {
+      return { id, deviceId: id, label, virtual: VIRTUAL_MIC_RE.test(label) };
+    }
+  }
+  return null;
+}
+
+export function resolveEffectiveSpeakerSink({ pinnedId = '', devices = [] } = {}) {
+  const pinned = String(pinnedId || '').trim();
+  const ranked = rankSpeakerDevices(devices);
+  const sysDefault = resolveSystemDefaultDevice(devices, 'audiooutput');
+  const sysNonVirtual = sysDefault && !sysDefault.virtual ? sysDefault : null;
+  if (pinned) {
+    const matched = ranked.find((d) => d.id === pinned);
+    if (matched) {
+      return { sinkId: pinned, mode: 'pinned', label: matched.label, missingPinned: false, systemDefault: sysNonVirtual };
+    }
+    if (ranked.length > 0) {
+      return {
+        sinkId: sysNonVirtual?.id || '',
+        mode: 'system-fallback',
+        label: sysNonVirtual?.label || '',
+        missingPinned: true,
+        systemDefault: sysNonVirtual,
+      };
+    }
+    return { sinkId: pinned, mode: 'pinned', label: '', missingPinned: false, systemDefault: sysNonVirtual };
+  }
+  return {
+    sinkId: sysNonVirtual?.id || '',
+    mode: 'system',
+    label: sysNonVirtual?.label || '',
+    missingPinned: false,
+    systemDefault: sysNonVirtual,
+  };
+}
+
+export function buildSystemFirstMicCandidates({ preferredId = '', devices = [], baseAudio = {}, skipIds = [] } = {}) {
+  const skip = new Set(skipIds || []);
+  const ranked = rankMicDevices(devices);
+  const candidates = [];
+  const addedIds = new Set();
+  const push = (id, label, constraints, extra = {}) => {
+    if (id) addedIds.add(id);
+    candidates.push({ id, deviceId: id, label, constraints, ...extra });
+  };
+  if (preferredId && !skip.has(preferredId)) {
+    const known = ranked.find((d) => d.id === preferredId);
+    push(preferredId, known?.label || '', { ...baseAudio, deviceId: { exact: preferredId } }, { preferred: true });
+  }
+  const sysDef = resolveSystemDefaultDevice(devices, 'audioinput');
+  if (sysDef && !sysDef.virtual && !skip.has(sysDef.id) && !addedIds.has(sysDef.id)) {
+    push(sysDef.id, sysDef.label, { ...baseAudio, deviceId: { exact: sysDef.id } }, { isSystemDefault: true });
+  } else if (!preferredId && !sysDef) {
+    push('', '', { ...baseAudio, deviceId: { ideal: 'default' } }, { isSystemDefault: true });
+  }
+  const hasReal = ranked.some((d) => !d.virtual && !skip.has(d.id));
+  for (const d of ranked) {
+    if (addedIds.has(d.id) || skip.has(d.id) || (d.virtual && hasReal)) continue;
+    push(d.id, d.label, { ...baseAudio, deviceId: { exact: d.id } });
+  }
+  push('', '', { ...baseAudio });
+  return candidates;
+}
+
+export function watchAudioDeviceChanges(onChange, { debounceMs = 160, mediaDevices = globalThis.navigator?.mediaDevices } = {}) {
+  if (typeof onChange !== 'function' || typeof mediaDevices?.addEventListener !== 'function') return () => {};
+  let timer = 0;
+  let disposed = false;
+  const handler = () => {
+    if (disposed) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = 0;
+      if (!disposed) onChange();
+    }, debounceMs);
+  };
+  mediaDevices.addEventListener('devicechange', handler);
+  return () => {
+    disposed = true;
+    clearTimeout(timer);
+    timer = 0;
+    try { mediaDevices.removeEventListener('devicechange', handler); } catch { /* ignore */ }
+  };
+}

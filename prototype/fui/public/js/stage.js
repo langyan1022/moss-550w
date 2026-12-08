@@ -14,6 +14,7 @@ import { createStageDigitalTwin } from './stage-digital-twin.js';
 import { createStageAudioViz } from './stage-audio-viz.js';
 import { createBootWireLifecycle } from './stage-boot-wire.js';
 import { EMO_FAM } from '../../../fui-core/cognition-catalog.js';
+import { createMossOledLogBridge } from '../../../fui-core/oled-log-bridge.js';
 
 export const CAMERAS = [
   { id: 'interview',   code: '01 · MAIN',   short: 'MAIN',   key: 'cam.interview' },
@@ -79,6 +80,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let frozen = qs.get('paused') === '1';
   let sceneEnabled = qs.get('scene') !== 'off';
+  const oledBridge = createMossOledLogBridge({ maxBuffer: 16 });
   const digitalTwin = createStageDigitalTwin({
     getCanvas: () => sceneEnabled && canvas?.dataset.ready === 'true' ? canvas : null,
     isReduced: () => reduced.matches,
@@ -310,9 +312,10 @@ export function createStageController({ onPose, onStatusChange } = {}) {
         if (myEpoch !== loadEpoch || !sceneEnabled || !canvas) return;
         unmountScene?.();
         unmountScene = null;
+        oledBridge.detach();
         resetCanvasCloneIfTransferred();
         canvasTransferred = true;
-        unmountScene = mountMossView(canvas);
+        unmountScene = oledBridge.mountWithBridge(mountMossView, canvas);
       })
       .catch(() => {
         if (myEpoch !== loadEpoch) return;
@@ -678,6 +681,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
     attachMediaElement: audioViz.attachMediaElement,
     stopMediaTap: audioViz.stopMediaTap,
     setMediaSink: audioViz.setMediaSink,
+    pushOledLog: (entry) => oledBridge.pushLog(entry),
     setCaption,
     setMusicLyric,
     setMediaCardVisible,
@@ -691,6 +695,7 @@ export function createStageController({ onPose, onStatusChange } = {}) {
       bootWire.stop();
       digitalTwin.destroy();
       loadEpoch += 1; unmountScene?.(); unmountScene = null; clearLoadWatch();
+      oledBridge.destroy();
       audioViz.destroy();
       bindStageCanvas(null);
       if (stageRootEl) delete stageRootEl.dataset.modelReveal;

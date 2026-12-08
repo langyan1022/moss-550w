@@ -10,6 +10,8 @@ export const SPEECH_SPACE_KEY = SPEECH_ROOM_KEY;
 export const LEGACY_SPATIAL_KEY = 'moss-fui.voice-spatial';
 export const SPEECH_SPEED_KEY = 'moss.speech.speed';
 export const SPEAKER_KEY = 'moss-fui.speaker';
+export const AUTOSPEAK_KEY = 'moss-fui.tts';
+export const LEGACY_AUTOSPEAK_KEYS = Object.freeze(['moss.we2.autospeak', 'moss.voice.enabled']);
 export const DEFAULT_SPEECH_SPEED = 1.0;
 export const DEFAULT_SPEECH_ROOM = 100;
 
@@ -85,6 +87,27 @@ export function readSpeechRoom() {
 
 export function readSpeakerId() {
   try { return String(localStorage.getItem(SPEAKER_KEY) || '').trim(); } catch { return ''; }
+}
+
+export function readAutoSpeak(defaultOn = true) {
+  try {
+    const primary = localStorage.getItem(AUTOSPEAK_KEY);
+    if (primary === 'on' || primary === 'off') return primary === 'on';
+    for (const k of LEGACY_AUTOSPEAK_KEYS) {
+      const val = localStorage.getItem(k);
+      if (val === 'on' || val === 'off') return val === 'on';
+    }
+  } catch { /* ignore */ }
+  return Boolean(defaultOn);
+}
+
+export function writeAutoSpeak(on) {
+  const val = on ? 'on' : 'off';
+  try {
+    localStorage.setItem(AUTOSPEAK_KEY, val);
+    for (const k of LEGACY_AUTOSPEAK_KEYS) localStorage.setItem(k, val);
+  } catch { /* ignore */ }
+  return Boolean(on);
 }
 
 /** Resolve unified TTS `{ emotion, category }` from a completed turn snapshot. */

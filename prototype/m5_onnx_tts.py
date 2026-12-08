@@ -295,7 +295,8 @@ class M5ZeroPrefixRuntime:
                 yield np.zeros(pause_n, dtype=np.float32)
             prev_kind = boundary_kind
             seg_seed = None if seed is None else int(seed) + index
-            proc = M5ClauseStreamProcessor(speed=speed, sample_rate=self.sample_rate, gain_db=gain_db, tilt=tilt)
+            seg_speed = 1.0 if (_estimate_spoken_units(seg) <= 4 and 0.85 <= speed <= 1.05) else speed
+            proc = M5ClauseStreamProcessor(speed=seg_speed, sample_rate=self.sample_rate, gain_db=gain_db, tilt=tilt)
             for chunk in self.synthesize_stream(seg, seed=seg_seed, cancel_event=cancel_event, caption=cap):
                 out_pcm = proc.push(chunk)
                 if out_pcm.size:

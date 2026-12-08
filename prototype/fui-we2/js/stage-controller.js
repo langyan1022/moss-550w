@@ -18,6 +18,7 @@
  */
 import { digits } from '../vendor/we2/we2.js';
 import { EMO_FAM as EMO_FAMILY_MAP } from '../../fui-core/cognition-catalog.js';
+import { createMossOledLogBridge } from '../../fui-core/oled-log-bridge.js';
 import { Wire } from '../vendor/we2/we2-wire.js';
 import { catalogue, models } from '../vendor/we2/we2-wire-models.js';
 import { createBootHologramWire } from './boot-hologram-wire.js';
@@ -256,11 +257,7 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
   let lastOptics = { yaw: 0, pitch: 0, x: 0.445, y: 0.497, grip: null };
   let neuralPrewarmCancel = null;
   let openingLockOwned = false;
-  const OLED_LOG_BUFFER_MAX = 16;
-  const oledLogBuffer = [];
-  let oledLogSink = null;
-  let lastOledLogKey = '';
-  let lastOledLogTs = 0;
+  const oledBridge = createMossOledLogBridge({ maxBuffer: 16 });
 
   function setOpeningStartupLock(locked) {
     const mainEl = entityCanvas?.closest?.('main') || doc.querySelector('main');
@@ -859,120 +856,12 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
     }
   }
 
-  function normalizeOledLogEntry(entry) {
-    if (!entry || typeof entry !== 'object') return null;
-    const text = String(entry.text || '').replace(/\s+/g, ' ').trim();
-    if (!text) return null;
-    const rawTime = Number(entry.time);
-    const time = Number.isFinite(rawTime) && rawTime > 0 ? rawTime : Date.now();
-    const level = typeof entry.level === 'string' ? entry.level.toLowerCase() : 'info';
-    const error = Boolean(entry.error || level === 'crit' || level === 'error');
-    return {
-      time,
-      source: typeof entry.source === 'string' ? entry.source.slice(0, 16) : 'CORE',
-      level,
-      text: text.slice(0, 160),
-      error,
-    };
-  }
-
   function pushOledLog(entry) {
-    if (destroyed) return;
-    const payload = normalizeOledLogEntry(entry);
-    if (!payload) return;
-    const now = Date.now();
-    const key = `${payload.source}|${payload.text}`;
-    if (key === lastOledLogKey && now - lastOledLogTs < 1200) return;
-    lastOledLogKey = key;
-    lastOledLogTs = now;
-    oledLogBuffer.push(payload);
-    if (oledLogBuffer.length > OLED_LOG_BUFFER_MAX) oledLogBuffer.shift();
-    if (oledLogSink && !oledLogSink.closed) {
-      oledLogSink.dispatch(payload);
-    }
-  }
-
-  function createOledEventSourceBridge(url, NativeEventSource) {
-    let onMessageHandler = null;
-    let hydrated = false;
-    const listeners = new Set();
-    const bridge = {
-      url: String(url || '/api/runtime-log/stream'),
-      readyState: NativeEventSource?.OPEN ?? 1,
-      closed: false,
-      onerror: null,
-      onopen: null,
-      dispatch(payload) {
-        if (bridge.closed || (!onMessageHandler && !listeners.size)) return false;
-        const ev = { data: JSON.stringify(payload) };
-        if (onMessageHandler) {
-          try { onMessageHandler(ev); } catch { /* ignore */ }
-        }
-        for (const fn of listeners) {
-          try { fn(ev); } catch { /* ignore */ }
-        }
-        return true;
-      },
-      get onmessage() {
-        return onMessageHandler;
-      },
-      set onmessage(fn) {
-        onMessageHandler = typeof fn === 'function' ? fn : null;
-        if (onMessageHandler && !bridge.closed && !hydrated) {
-          hydrated = true;
-          for (const item of oledLogBuffer) bridge.dispatch(item);
-        }
-      },
-      addEventListener(type, fn) {
-        if (type === 'message' && typeof fn === 'function') {
-          listeners.add(fn);
-          if (!bridge.closed && !hydrated) {
-            hydrated = true;
-            for (const item of oledLogBuffer) bridge.dispatch(item);
-          }
-        }
-      },
-      removeEventListener(type, fn) {
-        if (type === 'message') listeners.delete(fn);
-      },
-      close() {
-        bridge.closed = true;
-        bridge.readyState = NativeEventSource?.CLOSED ?? 2;
-        onMessageHandler = null;
-        listeners.clear();
-        if (oledLogSink === bridge) oledLogSink = null;
-      },
-    };
-    if (oledLogSink && oledLogSink !== bridge) {
-      try { oledLogSink.close(); } catch { /* ignore */ }
-    }
-    oledLogSink = bridge;
-    return bridge;
+    if (!destroyed) oledBridge.pushLog(entry);
   }
 
   function mountMossViewWithRoleGuard(mountFn, canvasEl) {
-    const NativeEventSource = globalThis.EventSource;
-    if (typeof NativeEventSource !== 'function') {
-      return mountFn(canvasEl);
-    }
-    // Bridge locked moss-view.js /api/runtime-log/stream to our auth-aware console log feed:
-    // avoids pre-auth 401 & C-role 403, eliminates duplicate SSE sockets, and feeds live logs
-    // into the 550W H50 OLED screen seamlessly once auth resolves or in C/SIM modes.
-    function BridgedEventSource(url, init) {
-      if (String(url || '').includes('/api/runtime-log/stream')) {
-        return createOledEventSourceBridge(url, NativeEventSource);
-      }
-      return new NativeEventSource(url, init);
-    }
-    BridgedEventSource.CONNECTING = NativeEventSource.CONNECTING;
-    BridgedEventSource.OPEN = NativeEventSource.OPEN;
-    BridgedEventSource.CLOSED = NativeEventSource.CLOSED;
-    globalThis.EventSource = BridgedEventSource;
-    try {
-      return mountFn(canvasEl);
-    } finally {
-      globalThis.EventSource = NativeEventSource;
-    }
+    return oledBridge.mountWithBridge(mountFn, canvasEl);
   }
 
   function mountEntityOnce() {
@@ -1073,10 +962,7 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
       try { entityUnmount(); } catch { /* ignore */ }
       entityUnmount = null;
     }
-    if (oledLogSink) {
-      try { oledLogSink.close(); } catch { /* ignore */ }
-      oledLogSink = null;
-    }
+    oledBridge.detach();
     entityMounted = false;
   }
 
@@ -1975,7 +1861,7 @@ export function createStageController(rootEl, { api, onModeChange, onLog, onToas
       stopNeuralLoop();
       destroyCadWire();
       destroyEntityOnTeardown();
-      oledLogBuffer.length = 0;
+      oledBridge.destroy();
       disposeGpuRenderer('we2-neural-stage');
       try { stageChannel?.close?.(); } catch { /* ignore */ }
       stageChannel = null;

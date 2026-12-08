@@ -372,7 +372,10 @@ const api = createMossApi({
       if (document.body.dataset.authRole === 'CS') void telemetry.refreshLogSource?.();
     }
   },
-  onLog(entry) { telemetry.addLog(entry); },
+  onLog(entry) {
+    telemetry.addLog(entry);
+    stage.pushOledLog?.(entry);
+  },
   onBeat() {
     statusDeck.resetBannerAck();
     statusDeck.updateBannerAndStage();

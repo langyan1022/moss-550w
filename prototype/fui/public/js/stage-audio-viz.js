@@ -206,7 +206,10 @@ export function createStageAudioViz({
     [doc, 'visibilitychange'], [doc, 'fullscreenchange'], [win, 'focus'],
     [win, 'pageshow'], [win, 'moss-window-restored'], [reduced, 'change'],
   ];
-  const onSpeakerChanged = (ev) => { void setMediaSink(String(ev?.detail?.deviceId ?? readSpeakerId() ?? '').trim()); };
+  const onSpeakerChanged = (ev) => {
+    const next = ev?.detail?.effectiveSinkId ?? ev?.detail?.deviceId ?? readSpeakerId() ?? '';
+    void setMediaSink(String(next).trim());
+  };
   for (const [target, event] of listeners) target.addEventListener(event, sync);
   win.addEventListener('moss-speaker-changed', onSpeakerChanged);
   drawFrame();

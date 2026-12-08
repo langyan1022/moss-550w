@@ -636,7 +636,7 @@ api = createWe2Api({
       const delegatedKind = last.delegated_job?.kind;
       const shouldSuppressForDelegated = Boolean(delegatedKind && delegatedKind !== 'weather');
       lastSpokenTurnId = last.id;
-      if (!shouldSuppressForDelegated && telemetryVox?.getAutoSpeak?.()) {
+      if (!shouldSuppressForDelegated && telemetryVox?.getAutoSpeak?.() && telemetryVox?.canAutoSpeakTurn?.(last.id) !== false) {
         if (voiceDuplex?.isMeetingMuted?.()) {
           modals?.showToast?.('当前处于静音状态，MOSS 已跳过自动播报 — 点击顶部「静音」或按 Ctrl+Shift+M 恢复。', 'signal');
         } else if (typeof telemetryVox?.speakBatch === 'function') {
@@ -1548,8 +1548,8 @@ window.addEventListener('moss-auth-required', () => {
 });
 
 window.addEventListener('moss-speaker-changed', (ev) => {
-  const sinkId = String(ev?.detail?.deviceId ?? voiceDuplex?.getSelectedSpeakerId?.() ?? '');
-  telemetryVox?.setMediaSink?.(sinkId);
+  const sinkId = ev?.detail?.effectiveSinkId ?? ev?.detail?.deviceId;
+  telemetryVox?.setMediaSink?.(sinkId !== undefined ? String(sinkId || '') : undefined);
 });
 
 // 14. Global Freeze & Resize Listeners

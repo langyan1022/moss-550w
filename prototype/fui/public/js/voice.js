@@ -8,6 +8,12 @@ import {
   rankSpeakerDevices,
   watchBestMicChange,
 } from './mic-selector.js';
+import {
+  resolveEffectiveSpeakerSink,
+  watchAudioDeviceChanges,
+} from '../../../fui-core/audio-routing.js';
+import { readAutoSpeak, writeAutoSpeak } from '../../../fui-core/speech-utils.js';
+import { createVoxArbiter } from '../../../fui-core/vox-arbiter.js';
 import { createOutputEpoch, isStatementSpeech } from './duplex-policy.js';
 import {
   SPEECH_ROOM_KEY,
@@ -55,7 +61,7 @@ export function createVoiceEngine({
   let voiceResident = true;
   let roomAmount = 100;
   try {
-    ttsEnabled = (localStorage.getItem('moss-fui.tts') ?? localStorage.getItem('moss.voice.enabled')) !== 'off';
+    ttsEnabled = readAutoSpeak(true);
     voiceResident = localStorage.getItem('moss-fui.voice-resident') !== 'off';
     const saved = localStorage.getItem(SPEECH_ROOM_KEY);
     if (saved !== null && /^\d{1,3}$/.test(saved) && validRoomAmount(Number(saved))) roomAmount = Number(saved);
@@ -130,8 +136,17 @@ export function createVoiceEngine({
     }
   }
 
-  function applySpeakerSink(target) {
-    return applySinkIdToTarget(target, speakerDeviceId);
+  async function resolveSpeakerSink() {
+    if (navigator.mediaDevices?.enumerateDevices) {
+      const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+      return resolveEffectiveSpeakerSink({ pinnedId: speakerDeviceId, devices }).sinkId;
+    }
+    return speakerDeviceId;
+  }
+
+  async function applySpeakerSink(target) {
+    const effective = await resolveSpeakerSink();
+    return applySinkIdToTarget(target, effective);
   }
 
   function stopMicCapture({ transcribe = false } = {}) {
@@ -582,6 +597,11 @@ export function createVoiceEngine({
     onCaptionMeta,
     onStatus,
   });
+  const voxArbiter = createVoxArbiter({
+    onPreempt() {
+      if (tts.active) interruptSpeech();
+    },
+  });
   const localMatcha = createLocalMatchaPlayback(speakText);
 
   function userAction(action, payload = {}, state = null, { deferOutput = false, keepSpeech = false } = {}) {
@@ -725,7 +745,8 @@ export function createVoiceEngine({
       observed.delete(oldest);
     }
     const allowEdgeTrim = !latest.media && !latest.transport && !['media', 'transport'].includes(latest.source);
-    if (ttsEnabled && getMode?.() === 'live') {
+    if (ttsEnabled && getMode?.() === 'live' && voxArbiter.canAutoSpeakTurn(latest.id, { doc: document })) {
+      voxArbiter.announceSpeakingStart('vox');
       void speakText(words, {
         category, turnId: latest.id, expression, narration, emotion, emotionMeta: latest.emotion || null, allowEdgeTrim,
       });
@@ -746,7 +767,28 @@ export function createVoiceEngine({
       }
     },
   });
-  window.addEventListener('pagehide', () => { localMatcha.cancel(); stopSimMicWatch(); });
+  const stopSpeakerDeviceWatch = watchAudioDeviceChanges(() => {
+    void resolveSpeakerSink().then((effectiveSinkId) => {
+      if (!speakerDeviceId && !tts.active && tts.ctx && tts.ctx.state !== 'closed') {
+        const oldCtx = tts.ctx;
+        tts.ctx = null;
+        tts.analyser = null;
+        oldCtx.close().catch(() => {});
+      } else if (tts.ctx && tts.ctx.state !== 'closed') {
+        void applySinkIdToTarget(tts.ctx, effectiveSinkId);
+      }
+      for (const node of activeMediaNodes()) void applySinkIdToTarget(node, effectiveSinkId);
+      window.dispatchEvent(new CustomEvent('moss-speaker-changed', {
+        detail: { deviceId: speakerDeviceId, effectiveSinkId },
+      }));
+    });
+  }, { debounceMs: 160 });
+  window.addEventListener('pagehide', () => {
+    localMatcha.cancel();
+    stopSimMicWatch();
+    stopSpeakerDeviceWatch();
+    voxArbiter.destroy();
+  });
 
   return {
     toggleMic: startMic,
@@ -795,12 +837,7 @@ export function createVoiceEngine({
     getRemainingMs,
     setTtsEnabled(on, { persist = true } = {}) {
       ttsEnabled = Boolean(on);
-      if (persist) {
-        try {
-          localStorage.setItem('moss-fui.tts', ttsEnabled ? 'on' : 'off');
-          localStorage.setItem('moss.voice.enabled', ttsEnabled ? 'on' : 'off');
-        } catch { /* ignore */ }
-      }
+      if (persist) writeAutoSpeak(ttsEnabled);
       clearDraftPreparation();
       draftPrepared = false;
       if (!ttsEnabled) interruptSpeech();

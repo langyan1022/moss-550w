@@ -24,12 +24,18 @@ import {
   clampSpeechRoom,
   readSpeechRoom,
   readSpeakerId,
+  readAutoSpeak,
+  writeAutoSpeak,
   formatMmSs as fmtMmSs,
   parseLrc,
   findLrcLine,
   encodePcmWav,
 } from '../../fui-core/speech-utils.js';
-import { stripDevicePrefix as stripMicPrefix } from '../../fui-core/audio-routing.js';
+import {
+  resolveEffectiveSpeakerSink,
+  stripDevicePrefix as stripMicPrefix,
+} from '../../fui-core/audio-routing.js';
+import { createVoxArbiter } from '../../fui-core/vox-arbiter.js';
 import {
   BVID_RE,
   resolveBvid,
@@ -49,7 +55,6 @@ export { parseLrc, findLrcLine, encodePcmWav };
 const GIB = 1024 ** 3;
 const SEG_COUNT = 20;
 const MIC_SEG_COUNT = 16;
-const AUTOSPEAK_KEY = 'moss.we2.autospeak';
 const SPEEDS = [1, 1.25, 1.5, 2, 0.75];
 const SLEEP_STEPS = [0, 15, 30, 60];
 
@@ -86,11 +91,14 @@ export function createTelemetryVox({
 
   let destroyed = false;
   let isFrozen = qs.get('paused') === '1' || doc.documentElement.dataset.frozen === 'true';
-  let autoSpeak = true;
+  let autoSpeak = readAutoSpeak(true);
   let meetingMuted = Boolean(voiceDuplex?.isMeetingMuted?.());
-  try {
-    autoSpeak = localStorage.getItem(AUTOSPEAK_KEY) !== 'off';
-  } catch { /* ignore */ }
+  let ttsAppliedSinkId = null;
+  const voxArbiter = createVoxArbiter({
+    onPreempt() {
+      if (speaking) stopSpeak({ restoreMedia: false });
+    },
+  });
 
   let lastValidDevice = null;
   let lastSampleAt = '';
@@ -1130,8 +1138,22 @@ export function createTelemetryVox({
     if (ttsAudioCtx) {
       const ctx = ttsAudioCtx;
       ttsAudioCtx = null;
+      ttsAppliedSinkId = null;
       if (ctx.state !== 'closed') ctx.close().catch(() => {});
     }
+  }
+
+  async function resolveCurrentSpeakerSink() {
+    if (typeof voiceDuplex?.resolveEffectiveSink === 'function') {
+      const r = await voiceDuplex.resolveEffectiveSink().catch(() => null);
+      if (r && typeof r.sinkId === 'string') return r.sinkId;
+    }
+    const pinned = voiceDuplex?.getSelectedSpeakerId?.() ?? readSpeakerId();
+    if (navigator.mediaDevices?.enumerateDevices) {
+      const devs = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+      return resolveEffectiveSpeakerSink({ pinnedId: pinned, devices: devs }).sinkId;
+    }
+    return String(pinned || '').trim();
   }
 
   function cleanupVoxResources() {
@@ -1194,8 +1216,14 @@ export function createTelemetryVox({
         ttsAnalyser = ttsAudioCtx.createAnalyser();
         ttsAnalyser.fftSize = 256;
         ttsAnalyser.connect(ttsAudioCtx.destination);
-        const sinkId = voiceDuplex?.getSelectedSpeakerId?.() ?? readSpeakerId();
-        if (sinkId) void applySinkIdToTarget(ttsAudioCtx, sinkId);
+        ttsAppliedSinkId = null;
+        void resolveCurrentSpeakerSink().then((sinkId) => {
+          if (!ttsAudioCtx || ttsAudioCtx.state === 'closed') return;
+          if (sinkId || ttsAppliedSinkId) {
+            ttsAppliedSinkId = sinkId;
+            void applySinkIdToTarget(ttsAudioCtx, sinkId);
+          }
+        });
       }
       if (ttsAudioCtx.state === 'suspended') {
         void ttsAudioCtx.resume().catch(() => {});
@@ -1207,13 +1235,17 @@ export function createTelemetryVox({
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return null;
+      const desiredSink = await resolveCurrentSpeakerSink();
       if (!ttsAudioCtx || ttsAudioCtx.state === 'closed') {
         ttsAudioCtx = new Ctx();
         ttsAnalyser = ttsAudioCtx.createAnalyser();
         ttsAnalyser.fftSize = 256;
         ttsAnalyser.connect(ttsAudioCtx.destination);
-        const sinkId = voiceDuplex?.getSelectedSpeakerId?.() ?? readSpeakerId();
-        if (sinkId) void applySinkIdToTarget(ttsAudioCtx, sinkId);
+        ttsAppliedSinkId = null;
+      }
+      if (desiredSink !== ttsAppliedSinkId) {
+        const res = await applySinkIdToTarget(ttsAudioCtx, desiredSink);
+        ttsAppliedSinkId = res.applied ? res.sinkId : desiredSink;
       }
       if (ttsAudioCtx.state === 'suspended') {
         await Promise.race([
@@ -1337,8 +1369,9 @@ export function createTelemetryVox({
     };
 
     const reader = resp.body.getReader();
-    const minChunkBytes = Math.round(sampleRate * 0.08) * 2;
-    const preRollBytes = Math.round(sampleRate * 0.18) * 2;
+    const isShortPhrase = String(segText || '').trim().length <= 16;
+    const minChunkBytes = Math.round(sampleRate * (isShortPhrase ? 0.16 : 0.12)) * 2;
+    const preRollBytes = Math.round(sampleRate * (isShortPhrase ? 0.45 : 0.24)) * 2;
     let pendingChunks = [];
     let pendingBytes = 0;
 
@@ -1369,16 +1402,23 @@ export function createTelemetryVox({
       for (let i = 0; i < sampleCount; i += 1) {
         ch[i] = view.getInt16(i * 2, true) / 32768;
       }
+      let underrun = false;
       if (!started) {
         started = true;
-        startedClock = ctx.currentTime + 0.06;
+        startedClock = ctx.currentTime + 0.05;
         nextPlayAt = startedClock;
         pump(performance.now());
+      } else if (ctx.currentTime + 0.006 > nextPlayAt) {
+        underrun = true;
+      }
+      if (underrun) {
+        const ramp = Math.min(Math.round(sampleRate * 0.004), sampleCount >> 2);
+        for (let i = 0; i < ramp; i += 1) ch[i] *= i / ramp;
       }
       const src = ctx.createBufferSource();
       src.buffer = audioBuf;
       src.connect(ttsAnalyser);
-      const startAt = Math.max(ctx.currentTime + 0.02, nextPlayAt);
+      const startAt = Math.max(ctx.currentTime + 0.018, nextPlayAt);
       segSources.add(src);
       activeStreamSources.add(src);
       src.onended = () => {
@@ -1435,8 +1475,9 @@ export function createTelemetryVox({
   async function playWavBlob(blob, cleanText, category, myAbort, segIdx = 0, segTotal = 1) {
     voxObjectUrl = URL.createObjectURL(blob);
     voxAudio = new Audio(voxObjectUrl);
-    const sinkId = voiceDuplex?.getSelectedSpeakerId?.() ?? readSpeakerId();
-    if (sinkId) void applySinkIdToTarget(voxAudio, sinkId);
+    const sinkId = await resolveCurrentSpeakerSink();
+    if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
+    if (sinkId) await applySinkIdToTarget(voxAudio, sinkId);
     const hasWebAudioViz = await attachVoxSpectrum(voxAudio);
     if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
 
@@ -1493,6 +1534,7 @@ export function createTelemetryVox({
     if (opts.optional && !autoSpeak) return 'disabled';
 
     stopSpeak({ restoreMedia: false });
+    voxArbiter.announceSpeakingStart('vox');
 
     if (mediaEl && !mediaEl.paused) {
       mediaPausedByVox = true;
@@ -2287,10 +2329,9 @@ export function createTelemetryVox({
   }
 
   function setAutoSpeak(on) {
-    autoSpeak = Boolean(on);
-    try { localStorage.setItem(AUTOSPEAK_KEY, autoSpeak ? 'on' : 'off'); } catch { /* ignore */ }
+    autoSpeak = writeAutoSpeak(Boolean(on));
     renderSlot();
-  startIdleCarrier();
+    startIdleCarrier();
   }
 
   function setMeetingMute(on) {
@@ -2322,13 +2363,20 @@ export function createTelemetryVox({
     }
   }
 
-  async function setMediaSink(sinkId = readSpeakerId()) {
-    const id = String(sinkId || '').trim();
+  async function setMediaSink(sinkId = undefined) {
+    const id = sinkId !== undefined && String(sinkId || '').trim()
+      ? String(sinkId).trim()
+      : await resolveCurrentSpeakerSink();
     if (mediaAudioCtx && mediaAudioCtx.state !== 'closed') {
       await applySinkIdToTarget(mediaAudioCtx, id);
     }
     if (ttsAudioCtx && ttsAudioCtx.state !== 'closed') {
-      await applySinkIdToTarget(ttsAudioCtx, id);
+      if (!speaking && activeStreamSources.size === 0 && !voxAudio) {
+        releaseTtsAudioGraph();
+      } else {
+        const res = await applySinkIdToTarget(ttsAudioCtx, id);
+        ttsAppliedSinkId = res.applied ? res.sinkId : id;
+      }
     }
     if (mediaEl) {
       await applySinkIdToTarget(mediaEl, id);
@@ -2340,7 +2388,15 @@ export function createTelemetryVox({
 
   const onFreezeEvent = (ev) => setFrozen(Boolean(ev.detail));
   const onSpeakerChanged = (ev) => {
-    void setMediaSink(String(ev?.detail?.deviceId ?? readSpeakerId() ?? '').trim());
+    const effective = ev?.detail?.effectiveSinkId ?? ev?.detail?.deviceId;
+    void setMediaSink(effective !== undefined ? String(effective || '').trim() : undefined);
+  };
+  const onAudioDevicesChanged = (ev) => {
+    const effective = String(ev?.detail?.speakerSinkId ?? '').trim();
+    if (!speaking && activeStreamSources.size === 0 && !voxAudio && ttsAudioCtx && ttsAudioCtx.state !== 'closed') {
+      releaseTtsAudioGraph();
+    }
+    void setMediaSink(effective);
   };
   const onMeetingMuteEvent = (ev) => {
     const next = Boolean(ev?.detail?.muted);
@@ -2372,6 +2428,7 @@ export function createTelemetryVox({
   };
   doc.documentElement.addEventListener('we2:freeze', onFreezeEvent);
   window.addEventListener('moss-speaker-changed', onSpeakerChanged);
+  window.addEventListener('moss-audio-devices-changed', onAudioDevicesChanged);
   window.addEventListener('moss-meeting-mute-changed', onMeetingMuteEvent);
   window.addEventListener('pagehide', onPageHide);
   window.addEventListener('pointerdown', onUserGestureUnlock, { passive: true });
@@ -2388,6 +2445,7 @@ export function createTelemetryVox({
       renderSlot();
     },
     prepareOutput,
+    canAutoSpeakTurn: (turnId) => voxArbiter.canAutoSpeakTurn(turnId, { doc }),
     speak,
     speakBatch,
     stopSpeak: () => stopSpeak({ restoreMedia: true }),
@@ -2436,8 +2494,10 @@ export function createTelemetryVox({
     destroy() {
       destroyed = true;
       onPageHide();
+      voxArbiter.destroy();
       doc.documentElement.removeEventListener('we2:freeze', onFreezeEvent);
       window.removeEventListener('moss-speaker-changed', onSpeakerChanged);
+      window.removeEventListener('moss-audio-devices-changed', onAudioDevicesChanged);
       window.removeEventListener('moss-meeting-mute-changed', onMeetingMuteEvent);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pointerdown', onUserGestureUnlock);

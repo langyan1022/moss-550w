@@ -19,6 +19,10 @@ import {
   scoreSpeakerDevice,
   rankSpeakerDevices,
   applySinkIdToTarget,
+  resolveSystemDefaultDevice,
+  resolveEffectiveSpeakerSink,
+  buildSystemFirstMicCandidates,
+  watchAudioDeviceChanges,
 } from '../../fui-core/audio-routing.js';
 
 export {
@@ -29,6 +33,9 @@ export {
   scoreSpeakerDevice,
   rankSpeakerDevices,
   applySinkIdToTarget,
+  resolveSystemDefaultDevice,
+  resolveEffectiveSpeakerSink,
+  watchAudioDeviceChanges,
 };
 
 const MIC_STORAGE_KEY = 'moss-fui.mic';
@@ -68,18 +75,7 @@ export async function openBestMicStream({ preferredId = '', baseAudio = {}, sign
   } catch {
     devices = [];
   }
-  const ranked = rankMicDevices(devices);
-  const candidates = [];
-  if (preferredId) {
-    const known = ranked.find((d) => d.id === preferredId);
-    candidates.push({ id: preferredId, label: known?.label || '', constraints: { ...audioBase, deviceId: { exact: preferredId } } });
-  }
-  for (const d of ranked) {
-    if (d.id === preferredId) continue;
-    if (d.virtual && ranked.some((other) => !other.virtual)) continue;
-    candidates.push({ id: d.id, label: d.label, constraints: { ...audioBase, deviceId: { exact: d.id } } });
-  }
-  candidates.push({ id: '', label: '', constraints: { ...audioBase } });
+  const candidates = buildSystemFirstMicCandidates({ preferredId, devices, baseAudio: audioBase });
 
   let lastErr = null;
   for (const cand of candidates) {
@@ -214,6 +210,10 @@ export function createVoiceDuplex({
   let micSilentGain = null;
   let micRaf = 0;
   let activeMicLabel = '';
+  let activeMicDeviceId = '';
+  let activeMicPipelineOpts = null;
+  let micHotSwapping = false;
+  let systemDefaults = { micId: '', micLabel: '', speakerId: '', speakerLabel: '' };
 
   // Shared Downlink 24kHz PCM playback pipeline (Cloud LIVE)
   let playCtx = null;
@@ -281,6 +281,8 @@ export function createVoiceDuplex({
       if (ctx.state !== 'closed') ctx.close().catch(() => {});
     }
     activeMicLabel = '';
+    activeMicDeviceId = '';
+    activeMicPipelineOpts = null;
     onAudioChunk?.(null);
   }
 
@@ -324,7 +326,8 @@ export function createVoiceDuplex({
       playAnalyser.fftSize = 512;
       playAnalyser.smoothingTimeConstant = 0.72;
       playAnalyser.connect(playCtx.destination);
-      if (selectedSpeakerId) void applySinkIdToTarget(playCtx, selectedSpeakerId);
+      const desiredSink = selectedSpeakerId || systemDefaults.speakerId || '';
+      if (desiredSink) void applySinkIdToTarget(playCtx, desiredSink);
     }
     if (playCtx.state === 'suspended') {
       void playCtx.resume().catch(() => {});
@@ -409,7 +412,15 @@ export function createVoiceDuplex({
     });
     micStream = stream;
     activeMicLabel = meta.label || 'Hardware Input';
-    track?.addEventListener('ended', () => onEnded?.(), { once: true });
+    activeMicDeviceId = meta.deviceId || '';
+    activeMicPipelineOpts = { signal, onSamples, onEnded };
+    track?.addEventListener('ended', () => {
+      if (!selectedMicId && !micHotSwapping && (liveActive || duplexActive) && !signal?.aborted) {
+        void hotSwapActiveMic('unplugged');
+        return;
+      }
+      onEnded?.();
+    }, { once: true });
 
     const Ctx = window.AudioContext || window.webkitAudioContext;
     micCtx = new Ctx();
@@ -940,16 +951,56 @@ export function createVoiceDuplex({
     return meetingMuted;
   }
 
+  async function enumerateSafeDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    return navigator.mediaDevices.enumerateDevices().catch(() => []);
+  }
+
+  async function resolveEffectiveSink(devicesArg = null) {
+    const devices = Array.isArray(devicesArg) ? devicesArg : await enumerateSafeDevices();
+    const res = resolveEffectiveSpeakerSink({ pinnedId: selectedSpeakerId, devices });
+    const sysMic = resolveSystemDefaultDevice(devices, 'audioinput');
+    const sysSpk = res.systemDefault;
+    systemDefaults = {
+      micId: sysMic && !sysMic.virtual ? sysMic.id : '',
+      micLabel: sysMic && !sysMic.virtual ? sysMic.label : '',
+      speakerId: sysSpk?.id || '',
+      speakerLabel: sysSpk?.label || '',
+    };
+    return res;
+  }
+
+  async function hotSwapActiveMic(reason = 'system-switch') {
+    if (destroyed || micHotSwapping || (!liveActive && !duplexActive) || !activeMicPipelineOpts) return false;
+    const saved = activeMicPipelineOpts;
+    if (saved.signal?.aborted) return false;
+    micHotSwapping = true;
+    try {
+      releaseMicPipeline();
+      await openMicPipeline(saved);
+      log(`麦克风已随系统热切 (${reason}) → ${activeMicLabel || '默认输入'}`, 'info', 'VOICE');
+      notifyState();
+      return true;
+    } catch {
+      saved.onEnded?.();
+      return false;
+    } finally {
+      micHotSwapping = false;
+    }
+  }
+
   /* ── 4. Audio Device Management & Dual-Path setSinkId ── */
   async function listAudioDevices() {
     if (!navigator.mediaDevices?.enumerateDevices) {
-      return { mics: [], speakers: [], speakerSinkSupported: isSpeakerSinkSupported() };
+      return { mics: [], speakers: [], speakerSinkSupported: isSpeakerSinkSupported(), systemDefaults: { ...systemDefaults } };
     }
-    const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    const devices = await enumerateSafeDevices();
+    await resolveEffectiveSink(devices);
     return {
       mics: rankMicDevices(devices),
       speakers: rankSpeakerDevices(devices),
       speakerSinkSupported: isSpeakerSinkSupported(),
+      systemDefaults: { ...systemDefaults },
     };
   }
 
@@ -959,49 +1010,76 @@ export function createVoiceDuplex({
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('moss-mic-changed', { detail: { deviceId: selectedMicId } }));
     }
+    if ((liveActive || duplexActive) && activeMicPipelineOpts) {
+      void hotSwapActiveMic('user-select');
+    }
     notifyState();
     return selectedMicId;
   }
 
-  async function applySinkId(target, sinkId = selectedSpeakerId) {
+  async function applySinkId(target, sinkId = undefined) {
     if (!target) return { ok: false, supported: false, applied: false, sinkId: '' };
     registeredTargets.add(target);
-    return applySinkIdToTarget(target, sinkId);
+    const effective = sinkId !== undefined ? String(sinkId || '').trim() : (await resolveEffectiveSink()).sinkId;
+    return applySinkIdToTarget(target, effective);
+  }
+
+  function applySinkToRegistered(sinkId) {
+    for (const tgt of [...registeredTargets]) {
+      if (tgt?.state === 'closed' || (typeof Element !== 'undefined' && tgt instanceof Element && !tgt.isConnected)) {
+        registeredTargets.delete(tgt);
+      } else {
+        void applySinkIdToTarget(tgt, sinkId);
+      }
+    }
   }
 
   async function setSelectedSpeakerId(id) {
     selectedSpeakerId = String(id || '').trim();
     writeStorage(SPEAKER_STORAGE_KEY, selectedSpeakerId);
-    if (playCtx && playCtx.state !== 'closed') {
-      await applySinkIdToTarget(playCtx, selectedSpeakerId);
-    }
-    for (const tgt of [...registeredTargets]) {
-      if (tgt?.state === 'closed' || (tgt instanceof Element && !tgt.isConnected)) {
-        registeredTargets.delete(tgt);
-        continue;
-      }
-      void applySinkIdToTarget(tgt, selectedSpeakerId);
-    }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('moss-speaker-changed', { detail: { deviceId: selectedSpeakerId } }));
-    }
+    const resolved = await resolveEffectiveSink();
+    if (playCtx && playCtx.state !== 'closed') await applySinkIdToTarget(playCtx, resolved.sinkId);
+    applySinkToRegistered(resolved.sinkId);
+    globalThis.window?.dispatchEvent?.(new CustomEvent('moss-speaker-changed', {
+      detail: { deviceId: selectedSpeakerId, effectiveSinkId: resolved.sinkId, mode: resolved.mode },
+    }));
     notifyState();
     return selectedSpeakerId;
   }
 
-  const onSpeakerChangedEvent = (ev) => {
-    const nextSink = String(ev?.detail?.deviceId ?? readStorage(SPEAKER_STORAGE_KEY) ?? '').trim();
-    selectedSpeakerId = nextSink;
+  async function syncSystemDevicesOnChange() {
+    if (destroyed) return;
+    const devices = await enumerateSafeDevices();
+    const resolved = await resolveEffectiveSink(devices);
     if (playCtx && playCtx.state !== 'closed') {
-      void applySinkIdToTarget(playCtx, nextSink);
+      if (!selectedSpeakerId && activeSources.size === 0) releasePlayContext();
+      else await applySinkIdToTarget(playCtx, resolved.sinkId);
     }
-    for (const tgt of [...registeredTargets]) {
-      if (tgt?.state === 'closed') {
-        registeredTargets.delete(tgt);
-        continue;
-      }
-      void applySinkIdToTarget(tgt, nextSink);
+    applySinkToRegistered(resolved.sinkId);
+    if ((liveActive || duplexActive) && !selectedMicId && !micHotSwapping) {
+      const liveTrack = micStream?.getAudioTracks?.()[0];
+      const trackDead = !liveTrack || liveTrack.readyState !== 'live';
+      const defaultChanged = Boolean(systemDefaults.micId && activeMicDeviceId && systemDefaults.micId !== activeMicDeviceId);
+      if (trackDead || defaultChanged) void hotSwapActiveMic(trackDead ? 'unplugged' : 'os-default-changed');
     }
+    globalThis.window?.dispatchEvent?.(new CustomEvent('moss-audio-devices-changed', {
+      detail: {
+        speakerSinkId: resolved.sinkId, speakerMode: resolved.mode, speakerLabel: resolved.label,
+        pinnedSpeakerId: selectedSpeakerId, missingPinned: resolved.missingPinned,
+        systemDefaults: { ...systemDefaults },
+      },
+    }));
+    notifyState();
+  }
+
+  const stopDeviceWatch = watchAudioDeviceChanges(() => { void syncSystemDevicesOnChange(); }, { debounceMs: 160 });
+
+  const onSpeakerChangedEvent = (ev) => {
+    selectedSpeakerId = String(ev?.detail?.deviceId ?? readStorage(SPEAKER_STORAGE_KEY) ?? '').trim();
+    void resolveEffectiveSink().then((resolved) => {
+      if (playCtx && playCtx.state !== 'closed') void applySinkIdToTarget(playCtx, resolved.sinkId);
+      applySinkToRegistered(resolved.sinkId);
+    });
   };
 
   const onPageHide = () => {
@@ -1035,10 +1113,13 @@ export function createVoiceDuplex({
     getSelectedSpeakerId: () => selectedSpeakerId,
     setSelectedSpeakerId,
     applySinkId,
+    resolveEffectiveSink,
+    getSystemDefaults: () => ({ ...systemDefaults }),
     getState,
     stripEmoTags,
     destroy() {
       destroyed = true;
+      stopDeviceWatch();
       onPageHide();
       registeredTargets.clear();
       if (typeof window !== 'undefined') {

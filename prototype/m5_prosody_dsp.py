@@ -340,7 +340,7 @@ class M5ClauseStreamProcessor:
         self.trim_tail = max(0, int(trim_codec_tail))
         self._frame_n = int(round(self.sr * 0.01))  # 10 ms frame = 240 samples
         self._max_sil_frames = max(8, int(round(max_internal_pause_ms / 10)))
-        self._keep_lead_frames = 2  # 20 ms attack lead
+        self._keep_lead_frames = 5  # 50 ms soft-consonant attack lead
         self._wsola = StreamingWsola(speed, sample_rate=self.sr)
         self._gain = float(10.0 ** ((_M5_MASTER_GAIN_DB + max(-8.0, min(3.0, float(gain_db)))) / 20.0))
         self._tilt = max(-0.35, min(0.28, float(tilt)))
@@ -364,7 +364,7 @@ class M5ClauseStreamProcessor:
             for idx in range(n_full):
                 fr = body[idx * self._frame_n : (idx + 1) * self._frame_n]
                 rms = float(np.sqrt(np.mean(fr * fr)))
-                voiced = rms >= 0.0085
+                voiced = rms >= (0.0050 if not self._seen_voice else 0.0085)
                 if not self._seen_voice:
                     if voiced:
                         self._seen_voice = True
@@ -391,14 +391,9 @@ class M5ClauseStreamProcessor:
             if self._frame_rem.size:
                 out_frames.append(self._frame_rem)
                 self._frame_rem = np.empty(0, dtype=np.float32)
-            # Trim dead trailing silence beyond 40 ms natural decay (only when real voice was detected)
             if self._seen_voice:
-                while len(out_frames) > 4:
-                    tail_rms = float(np.sqrt(np.mean(out_frames[-1] * out_frames[-1])))
-                    if tail_rms < 0.006:
-                        out_frames.pop()
-                    else:
-                        break
+                while len(out_frames) > 4 and float(np.sqrt(np.mean(out_frames[-1] * out_frames[-1]))) < 0.006:
+                    out_frames.pop()
         return np.concatenate(out_frames) if out_frames else np.empty(0, dtype=np.float32)
 
     def _apply_fade(self, pcm: np.ndarray, *, final: bool = False) -> np.ndarray:
@@ -440,8 +435,13 @@ class M5ClauseStreamProcessor:
         return self._apply_fade(stretched, final=False)
 
     def finish(self) -> np.ndarray:
-        # Match official infer_onnx.py: drop final 2400-sample codec lookahead tail when utterance > 200 ms.
-        rem = self._hold if self._total_in <= self.trim_tail * 2 else np.empty(0, dtype=np.float32)
+        # Trim only silent codec lookahead; preserve voiced vowel decay on short clauses.
+        rem = self._hold
+        if self._total_in > self.trim_tail * 2 and rem.size >= self._frame_n * 2:
+            n_f = rem.size // self._frame_n
+            rms_f = np.sqrt(np.mean(rem[: n_f * self._frame_n].reshape(n_f, self._frame_n) ** 2, axis=1))
+            voiced = np.flatnonzero(rms_f >= 0.012)
+            rem = rem[: min(n_f, int(voiced[-1]) + 4) * self._frame_n] if voiced.size else np.empty(0, dtype=np.float32)
         self._hold = np.empty(0, dtype=np.float32)
         cleaned = self._filter_silence(rem, final=True)
         stretched = self._wsola.process(cleaned, final=True)

@@ -243,6 +243,7 @@ export function createSettingsTabsController({
             speakers: list.speakers || [],
             selectedMic: voiceDuplex?.getSelectedMicId?.() || '',
             selectedSpeaker: voiceDuplex?.getSelectedSpeakerId?.() || '',
+            systemDefaults: list.systemDefaults || voiceDuplex?.getSystemDefaults?.() || {},
           };
         }
       } catch { /* ignore */ }
@@ -515,14 +516,18 @@ export function createSettingsTabsController({
             <label class="we2-field-group">
               <span>${localized('麦克风输入 · MICROPHONE', 'MICROPHONE INPUT')}</span>
               <select class="we2-select" id="we2-v-mic-select">
-                <option value="">${localized('自动优先真实硬件麦', 'AUTO · BEST HARDWARE MIC')}</option>
+                <option value="">${escapeHtml(audioDevices.systemDefaults?.micLabel
+                  ? localized(`跟随系统默认输入（当前：${audioDevices.systemDefaults.micLabel}）`, `FOLLOW SYSTEM DEFAULT (${audioDevices.systemDefaults.micLabel})`)
+                  : localized('跟随系统默认输入（实时热切）', 'FOLLOW SYSTEM DEFAULT INPUT'))}</option>
                 ${audioDevices.mics.map((m) => `<option value="${escapeHtml(m.deviceId)}"${m.deviceId === audioDevices.selectedMic ? ' selected' : ''}>${escapeHtml(m.label || m.deviceId)}</option>`).join('')}
               </select>
             </label>
             <label class="we2-field-group">
               <span>${localized('扬声器输出 · SPEAKER (setSinkId)', 'SPEAKER OUTPUT (setSinkId)')}</span>
               <select class="we2-select" id="we2-v-spk-select">
-                <option value="">${localized('系统默认输出设备', 'SYSTEM DEFAULT OUTPUT')}</option>
+                <option value="">${escapeHtml(audioDevices.systemDefaults?.speakerLabel
+                  ? localized(`跟随系统默认输出（当前：${audioDevices.systemDefaults.speakerLabel}）`, `FOLLOW SYSTEM DEFAULT (${audioDevices.systemDefaults.speakerLabel})`)
+                  : localized('跟随系统默认输出（实时热切）', 'FOLLOW SYSTEM DEFAULT OUTPUT'))}</option>
                 ${audioDevices.speakers.map((s) => `<option value="${escapeHtml(s.deviceId)}"${s.deviceId === audioDevices.selectedSpeaker ? ' selected' : ''}>${escapeHtml(s.label || s.deviceId)}</option>`).join('')}
               </select>
             </label>
@@ -1339,7 +1344,9 @@ export function createSettingsTabsController({
         if (blob instanceof Blob && blob.size > 0) {
           auditionUrl = URL.createObjectURL(blob);
           auditionAudio = new Audio(auditionUrl);
-          if (audioDevices.selectedSpeaker && typeof auditionAudio.setSinkId === 'function') {
+          if (typeof voiceDuplex?.applySinkId === 'function') {
+            await voiceDuplex.applySinkId(auditionAudio).catch(() => {});
+          } else if (audioDevices.selectedSpeaker && typeof auditionAudio.setSinkId === 'function') {
             await auditionAudio.setSinkId(audioDevices.selectedSpeaker).catch(() => {});
           }
           await auditionAudio.play().catch(() => {});
@@ -1975,6 +1982,11 @@ export function createSettingsTabsController({
     if (isOpen) void loadTabData(activeTab);
   }
 
+  const onAudioDevicesHotChanged = () => {
+    if (isOpen && activeTab === 'voice') void loadTabData('voice');
+  };
+  window.addEventListener('moss-audio-devices-changed', onAudioDevicesHotChanged);
+
   tabBtns.forEach((btn) => {
     btn.addEventListener('click', () => setActiveTab(btn.dataset.settingsTab));
   });
@@ -2011,6 +2023,7 @@ export function createSettingsTabsController({
       if (isOpen) void loadTabData(activeTab);
     },
     destroy() {
+      window.removeEventListener('moss-audio-devices-changed', onAudioDevicesHotChanged);
       stopAudition();
       destroyGeoMap();
     },
