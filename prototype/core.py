@@ -170,7 +170,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.db.execute("PRAGMA foreign_keys=ON")
         with self._db_lock:
             try:
-                self.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except sqlite3.Error:
                 pass
         self.chat_id = install_schema(self.db)

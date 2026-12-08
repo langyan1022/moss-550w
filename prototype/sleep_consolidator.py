@@ -288,7 +288,7 @@ class SleepConsolidator:
             f"发现潜在时间/结论冲突 {len(conflicts)} 处。"
         )
         now = _now_iso()
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute(
                 """INSERT INTO world_model_snapshots
                    (trigger, synced_notes, synced_memories, synced_lessons, conflicts_found, model_json, summary, created_at, owner_code)

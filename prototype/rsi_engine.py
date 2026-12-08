@@ -239,7 +239,7 @@ class RSIEngine:
         existing = find_mergeable_lesson(active_rows, candidate, scope)
         if existing is not None:
             merged_rule, merged_conf, new_util, notes = merge_lesson_delta(existing, candidate)
-            with self.db:
+            with self._db_lock, self.db:
                 self.db.execute(
                     "UPDATE rsi_lessons SET rule=?, confidence=?, utility_score=?, delta_notes=?, updated_at=?, source_turn_id=? WHERE id=?",
                     (merged_rule, merged_conf, new_util, json.dumps(notes, ensure_ascii=False), now, source_turn_id or existing["source_turn_id"], existing["id"]),
@@ -268,7 +268,7 @@ class RSIEngine:
             )
             self.retire_lesson(victim["id"], reason="budget_eviction")
 
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute(
                 """INSERT INTO rsi_lessons
                    (scope, trigger, mistake, rule, confidence, status, source, source_turn_id, owner_code, created_at, updated_at)
@@ -315,7 +315,7 @@ class RSIEngine:
         stamp = _now_iso()
         owner_clause = " AND COALESCE(owner_code, 'MOSS')=?" if owner_code is not None else ""
         owner_args = (self._norm_owner(owner_code),) if owner_code is not None else ()
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute(
                 f"UPDATE rsi_lessons SET status='retired', retired_reason=?, updated_at=? WHERE id=? AND status!='retired'{owner_clause}",
                 (reason[:80], stamp, lesson_id, *owner_args),
@@ -390,7 +390,7 @@ class RSIEngine:
             target_ids = scoped if (scoped or feedback_scope != "fact") else list(target_ids)
         elif not corrected and prev_user_text is not None:
             # Never inflate helped_count on unrelated background rules (whether neutral follow-up or explicit praise).
-            with self.db:
+            with self._db_lock, self.db:
                 for lid in target_ids:
                     self.db.execute("UPDATE rsi_lessons SET exposure_count=COALESCE(exposure_count, 0)+1 WHERE id=?", (lid,))
             target_ids = [
@@ -428,7 +428,7 @@ class RSIEngine:
         if not lesson_ids:
             return
         norm_own = self._norm_owner(owner_code) if owner_code is not None else None
-        with self.db:
+        with self._db_lock, self.db:
             for lid in lesson_ids:
                 if norm_own is not None:
                     self.db.execute(
@@ -460,7 +460,7 @@ class RSIEngine:
     ) -> int:
         owner = self._norm_owner(owner_code)
         now = _now_iso()
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute(
                 """INSERT INTO rsi_episodes
                    (chat_id, failed_turn_id, correction_turn_id, user_prompt, rejected_reply,
@@ -692,7 +692,7 @@ class RSIEngine:
             f"当前生效经验 {len(active)} 条（一致性 {'通过' if coherence_ok else '异常'}，历史样本回放召回 {pass_rate * 100:.0f}%）。"
         )
         now = _now_iso()
-        with self.db:
+        with self._db_lock, self.db:
             cur = self.db.execute(
                 """INSERT INTO rsi_cycles
                    (trigger, episodes_scanned, lessons_added, lessons_merged, lessons_retired, eval_pass_rate, summary, owner_code, created_at)

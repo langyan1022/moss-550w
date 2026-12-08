@@ -12,7 +12,7 @@ export function createLocalMatchaPlayback(speakText) {
   }
 
   function observe(turn, history, { allowed, hasOutput, space, onlineStream = false, canSpeak = () => true }) {
-    if (active && active.id !== turn.id) {
+    if (active && (active.id !== turn.id || active.queue.signal.aborted)) {
       cancel();
       active = undefined;
     }
@@ -21,9 +21,12 @@ export function createLocalMatchaPlayback(speakText) {
     const ready = allowed && turn.source === 'holo' && !turn.transport && !turn.narration && !turn.media &&
       scheduleOk && !explicitRecitation(turn.user) && (final || turn.status === 'thinking');
     if (!ready) {
+      const hadActive = Boolean(active);
       cancel();
-      return Boolean(active);
+      if (onlineStream || !final) active = undefined;
+      return !onlineStream && hadActive;
     }
+    if (onlineStream && final && !active) return false;
     const emotionMeta = final ? turn.emotion : (turn.local_matcha_schedule || (turn.partial_emotion ? { id: turn.partial_emotion } : null));
     const delivery = conversationSpeech(final ? turn : {
       ...turn, status: 'replied', reply: turn.partial_reply, emotion: emotionMeta,
@@ -34,6 +37,7 @@ export function createLocalMatchaPlayback(speakText) {
     if (active) {
       if (!supported || active.category !== category || active.expression !== expression || active.emotion !== emotion) {
         cancel();
+        if (onlineStream) { active = undefined; return !final; }
       } else {
         active.queue.update(text, final);
       }
@@ -47,7 +51,7 @@ export function createLocalMatchaPlayback(speakText) {
     const queue = createLocalSpeechTurn(async (unit, signal, decode) => {
       const clips = [];
       for (const { caption, spoken } of speechSegments(unit.text, category)) {
-        const response = await requestVoice(spoken, category, undefined, signal, space, emotion, turn.id);
+        const response = await requestVoice(spoken, category, undefined, signal, space, emotion, onlineStream ? undefined : turn.id);
         const badHeader = !onlineStream && response.headers.get('X-MOSS-Voice') !== 'CPU-ONNX';
         if (response.status !== 200 || badHeader ||
             !response.headers.get('Content-Type')?.startsWith('audio/wav')) {

@@ -1482,7 +1482,7 @@ export function createTelemetryVox({
       maybeFinish();
       return await playDone;
     } catch (err) {
-      abortSeg();
+      if (!sharedClock || myAbort.signal.aborted || voxAbort !== myAbort) abortSeg();
       if (myAbort.signal.aborted || voxAbort !== myAbort) return 'stopped';
       throw err;
     } finally {
