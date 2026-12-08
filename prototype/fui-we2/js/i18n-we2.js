@@ -6,7 +6,7 @@
  */
 
 const LOCALE_KEY = 'moss.we2.locale';
-const FALLBACK_LOCALE_KEY = 'moss-fui.locale';
+const FALLBACK_LOCALE_KEY = 'moss-fui-locale';
 const SUPPORTED = new Set(['zh-CN', 'en']);
 
 export const DICT = {

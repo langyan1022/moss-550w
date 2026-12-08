@@ -149,6 +149,7 @@ export function resolveEffectiveSpeakerSink({ pinnedId = '', devices = [] } = {}
   const ranked = rankSpeakerDevices(devices);
   const sysDefault = resolveSystemDefaultDevice(devices, 'audiooutput');
   const sysNonVirtual = sysDefault && !sysDefault.virtual ? sysDefault : null;
+  const virtualFallback = sysDefault?.virtual ? (ranked.find((d) => !d.virtual) || null) : null;
   if (pinned) {
     const matched = ranked.find((d) => d.id === pinned);
     if (matched) {
@@ -156,17 +157,26 @@ export function resolveEffectiveSpeakerSink({ pinnedId = '', devices = [] } = {}
     }
     if (ranked.length > 0) {
       return {
-        sinkId: sysNonVirtual?.id || '',
+        sinkId: virtualFallback?.id || '',
         mode: 'system-fallback',
-        label: sysNonVirtual?.label || '',
+        label: virtualFallback?.label || sysNonVirtual?.label || '',
         missingPinned: true,
         systemDefault: sysNonVirtual,
       };
     }
     return { sinkId: pinned, mode: 'pinned', label: '', missingPinned: false, systemDefault: sysNonVirtual };
   }
+  if (virtualFallback) {
+    return {
+      sinkId: virtualFallback.id,
+      mode: 'system-avoid-virtual',
+      label: virtualFallback.label,
+      missingPinned: false,
+      systemDefault: null,
+    };
+  }
   return {
-    sinkId: sysNonVirtual?.id || '',
+    sinkId: '',
     mode: 'system',
     label: sysNonVirtual?.label || '',
     missingPinned: false,

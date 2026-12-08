@@ -16,6 +16,7 @@ const SOFT_PUNCT_RE = /[，,：:]/u;
 const TRAIL_CLOSERS_RE = /^[”’"'」』》）】\)\]]+/u;
 const SPOKEN_CHAR_RE = /[\u4e00-\u9fffA-Za-z0-9]/gu;
 const STRUCTURED_START_RE = /^(?:```|~~~|\{|\[|\|\s*[^|\n]+\|)/;
+const POEM_START_RE = /^《[^《》\n]{1,40}》\s*\n/;
 const CODE_FENCE_RE = /(?:```|~~~)/;
 const MD_TABLE_LINE_RE = /(?:^|\n)\s*\|[^\n]*\|/;
 const INLINE_URL_RE = /https?:\/\/\S+$/i;
@@ -54,6 +55,7 @@ export function shouldDeferStreamingSpeech(cleanText, opts = {}) {
   const trimmed = String(cleanText || '').trimStart();
   if (!trimmed) return { defer: true, reason: 'empty' };
   if (STRUCTURED_START_RE.test(trimmed)) return { defer: true, reason: 'structured_start' };
+  if (POEM_START_RE.test(trimmed)) return { defer: true, reason: 'poetry_recitation' };
   return { defer: false, reason: '' };
 }
 

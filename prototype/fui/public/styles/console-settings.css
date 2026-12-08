@@ -499,15 +499,15 @@ body[data-frozen="true"] .moss-id-photo__img--reveal { clip-path: inset(0 0 0 0)
 }
 .moss-cmdk__item[data-active="true"],
 .moss-cmdk__item:hover {
-  border-color: var(--fui-info);
+  border-color: var(--fui-data);
   background: var(--fui-surface-2);
 }
 
 .moss-role-banner {
   margin: 0 0 var(--fui-space-3);
   padding: 8px 10px;
-  border: 1px solid var(--fui-info);
-  border-left: 3px solid var(--fui-info);
+  border: 1px solid var(--fui-data);
+  border-left: 3px solid var(--fui-data);
   background: var(--fui-surface-1);
   font-size: 0.78rem;
   color: var(--fui-text-hi);

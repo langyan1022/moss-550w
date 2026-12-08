@@ -1801,7 +1801,7 @@ body[data-frozen="true"] .moss-audio-channels .fui-voice__wave--none::after {
   display: grid;
   place-items: center;
   padding: var(--fui-space-3);
-  background: var(--fui-bg);
+  background: var(--fui-void);
 }
 .moss-status-auth[hidden] { display: none; }
 .moss-status-auth__card {
@@ -2379,7 +2379,7 @@ body[data-frozen="true"] .moss-log-row--fresh {
   transition: border-color 140ms var(--fui-ease), background 140ms var(--fui-ease), opacity 160ms var(--fui-ease);
 }
 .moss-comms-tab:hover {
-  border-color: var(--fui-info);
+  border-color: var(--fui-data);
   background: var(--fui-surface-3);
 }
 .moss-comms-tab[data-drawer-open="true"] {
@@ -2410,8 +2410,8 @@ body[data-frozen="true"] .moss-log-row--fresh {
   bottom: 32px;
   width: min(412px, calc(100vw - 16px));
   transition: transform 200ms var(--fui-ease);
-  border-left: 2px solid var(--fui-info);
-  background: var(--fui-bg);
+  border-left: 2px solid var(--fui-data);
+  background: var(--fui-void);
 }
 .moss-comms-drawer[data-mode="drawer"][data-open="false"] {
   transform: translateX(calc(100% + 16px));
@@ -2422,8 +2422,8 @@ body[data-frozen="true"] .moss-log-row--fresh {
 }
 .moss-comms-drawer[data-mode="float"] {
   z-index: 36;
-  border: 1px solid var(--fui-info);
-  background: var(--fui-bg);
+  border: 1px solid var(--fui-data);
+  background: var(--fui-void);
 }
 .moss-comms-drawer[data-mode="float"][data-open="false"] {
   display: none;
@@ -2442,7 +2442,7 @@ body[data-frozen="true"] .moss-log-row--fresh {
   position: relative;
 }
 .moss-comms-drawer .moss-comms-panel[data-file-drag="true"] {
-  outline: 2px dashed var(--fui-info);
+  outline: 2px dashed var(--fui-data);
   outline-offset: -4px;
 }
 .moss-comms-head__actions {
@@ -2459,8 +2459,8 @@ body[data-frozen="true"] .moss-log-row--fresh {
   width: 14px;
   height: 14px;
   cursor: nwse-resize;
-  border-right: 2px solid var(--fui-info);
-  border-bottom: 2px solid var(--fui-info);
+  border-right: 2px solid var(--fui-data);
+  border-bottom: 2px solid var(--fui-data);
 }
 .moss-comms-drawer[data-mode="float"] .moss-comms-resize {
   display: block;
@@ -2520,7 +2520,7 @@ body[data-frozen="true"] .moss-log-row--fresh {
 body[data-rail-dragging="true"] .moss-rail-dropzone,
 .moss-rail-dropzone[data-drop-active="true"],
 #left-rail[data-drop-active="true"] {
-  border-color: var(--fui-info);
+  border-color: var(--fui-data);
   background: var(--fui-surface-1);
 }
 .moss-rail-swap-btn {
@@ -2535,7 +2535,7 @@ body[data-rail-dragging="true"] .moss-rail-dropzone,
   cursor: pointer;
 }
 .moss-rail-swap-btn:hover {
-  border-color: var(--fui-info);
+  border-color: var(--fui-data);
   color: var(--fui-text-hi);
 }
 
@@ -2543,14 +2543,14 @@ body[data-rail-dragging="true"] .moss-rail-dropzone,
 .moss-tool-trace {
   margin: 0 0 6px;
   border: 1px solid var(--fui-line-1);
-  border-left: 2px solid var(--fui-info);
+  border-left: 2px solid var(--fui-data);
   background: var(--fui-surface-1);
   padding: 3px 7px;
 }
 .moss-tool-trace__sum {
   cursor: pointer;
   font-size: 0.72rem;
-  color: var(--fui-info);
+  color: var(--fui-data);
   letter-spacing: 0.04em;
 }
 .moss-tool-trace__list {
@@ -2589,16 +2589,16 @@ body[data-rail-dragging="true"] .moss-rail-dropzone,
   padding: 1px 4px;
   border: 1px solid var(--fui-line-1);
   background: var(--fui-surface-2);
-  color: var(--fui-info);
+  color: var(--fui-data);
 }
 .moss-md-link {
-  color: var(--fui-info);
+  color: var(--fui-data);
   text-decoration: underline;
   word-break: break-all;
 }
 .moss-md-code {
   border: 1px solid var(--fui-line-2);
-  background: var(--fui-bg);
+  background: var(--fui-void);
   overflow: hidden;
 }
 .moss-md-code__head {
@@ -2665,7 +2665,7 @@ body[data-rail-dragging="true"] .moss-rail-dropzone,
   cursor: pointer;
 }
 .moss-turn-tool-btn:hover {
-  border-color: var(--fui-info);
+  border-color: var(--fui-data);
   color: var(--fui-text-hi);
 }
 
@@ -2682,7 +2682,7 @@ body[data-rail-dragging="true"] .moss-rail-dropzone,
   gap: 6px;
   padding: 4px 8px;
   margin-bottom: 6px;
-  border: 1px solid var(--fui-info);
+  border: 1px solid var(--fui-data);
   background: var(--fui-surface-2);
   font-size: 0.76rem;
 }
@@ -2708,7 +2708,7 @@ body[data-rail-dragging="true"] .moss-rail-dropzone,
   gap: 2px;
   margin-bottom: 6px;
   padding: 4px;
-  border: 1px solid var(--fui-info);
+  border: 1px solid var(--fui-data);
   background: var(--fui-surface-1);
   max-height: 180px;
   overflow-y: auto;
@@ -2728,7 +2728,7 @@ body[data-rail-dragging="true"] .moss-rail-dropzone,
   font-size: 0.78rem;
 }
 .moss-slash-item:hover {
-  border-color: var(--fui-info);
+  border-color: var(--fui-data);
   background: var(--fui-surface-2);
 }
 .moss-slash-item__cmd { color: var(--fui-act); min-width: 72px; }
@@ -2742,8 +2742,8 @@ body[data-rail-dragging="true"] .moss-rail-dropzone,
   color: var(--fui-act);
 }
 .moss-strip__auth-chip[data-state="data"] {
-  border-color: var(--fui-info);
-  color: var(--fui-info);
+  border-color: var(--fui-data);
+  color: var(--fui-data);
 }
 
 /* ── v5.5 4-Char CS/C Auth Guard ── */

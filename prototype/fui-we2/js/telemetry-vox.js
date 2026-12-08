@@ -529,6 +529,7 @@ export function createTelemetryVox({
   let currentVoxProgress = 0;
   let ttsAudioCtx = null;
   let ttsAnalyser = null;
+  let ttsRmsBuf = null;
   let ttsSource = null;
   let ttsVizRaf = 0;
   const activeStreamSources = new Set();
@@ -1712,6 +1713,10 @@ export function createTelemetryVox({
         logEvent(`VOX pipe error: ${err?.message || 'error'}`, 'warn', 'VOX');
         stopSpeak({ restoreMedia: true });
       }
+    } finally {
+      pipe.clock.onEmpty = null;
+      pipe.wake = null;
+      if (turnPipe === pipe) stopSpeak({ restoreMedia: true });
     }
   }
 
@@ -2433,27 +2438,27 @@ export function createTelemetryVox({
     }
   }
 
+  function getSpeakerRms() {
+    if (!speaking || !ttsAnalyser) return 0;
+    if (!ttsRmsBuf || ttsRmsBuf.length !== ttsAnalyser.fftSize) ttsRmsBuf = new Uint8Array(ttsAnalyser.fftSize);
+    ttsAnalyser.getByteTimeDomainData(ttsRmsBuf);
+    let sum = 0;
+    for (let i = 0; i < ttsRmsBuf.length; i += 1) { const v = (ttsRmsBuf[i] - 128) / 128; sum += v * v; }
+    return Math.sqrt(sum / ttsRmsBuf.length);
+  }
+
   async function setMediaSink(sinkId = undefined) {
-    const id = sinkId !== undefined && String(sinkId || '').trim()
-      ? String(sinkId).trim()
-      : await resolveCurrentSpeakerSink();
-    if (mediaAudioCtx && mediaAudioCtx.state !== 'closed') {
-      await applySinkIdToTarget(mediaAudioCtx, id);
-    }
+    const id = sinkId !== undefined ? String(sinkId || '').trim() : await resolveCurrentSpeakerSink();
+    if (mediaAudioCtx && mediaAudioCtx.state !== 'closed') await applySinkIdToTarget(mediaAudioCtx, id);
     if (ttsAudioCtx && ttsAudioCtx.state !== 'closed') {
-      if (!speaking && activeStreamSources.size === 0 && !voxAudio) {
-        releaseTtsAudioGraph();
-      } else {
+      if (!speaking && activeStreamSources.size === 0 && !voxAudio) releaseTtsAudioGraph();
+      else {
         const res = await applySinkIdToTarget(ttsAudioCtx, id);
         ttsAppliedSinkId = res.applied ? res.sinkId : id;
       }
     }
-    if (mediaEl) {
-      await applySinkIdToTarget(mediaEl, id);
-    }
-    if (voxAudio) {
-      await applySinkIdToTarget(voxAudio, id);
-    }
+    if (mediaEl) await applySinkIdToTarget(mediaEl, id);
+    if (voxAudio) await applySinkIdToTarget(voxAudio, id);
   }
 
   const onFreezeEvent = (ev) => setFrozen(Boolean(ev.detail));
@@ -2522,6 +2527,7 @@ export function createTelemetryVox({
     stopSpeak: () => stopSpeak({ restoreMedia: true }),
     stopSpeech: () => stopSpeak({ restoreMedia: true }),
     isSpeaking: () => speaking,
+    getSpeakerRms,
     isMicActive: () => micActive || micOpening,
     showMedia,
     clearMedia,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import os
 import re
 from time import monotonic as _mono, perf_counter
@@ -89,7 +90,8 @@ def install_runtime_loops(
                         elif slot == 2:
                             phase = "THINKING" if moss._has_active_turn() else "STANDBY"
                             try:
-                                row_c = moss.db.execute("SELECT COUNT(*) FROM turns WHERE chat_id=?", (moss.chat_id,)).fetchone()
+                                with getattr(moss, "_db_lock", nullcontext()):
+                                    row_c = moss.db.execute("SELECT COUNT(*) FROM turns WHERE chat_id=?", (moss.chat_id,)).fetchone()
                                 turns_n = int(row_c[0]) if row_c else 0
                             except Exception:
                                 turns_n = 0
@@ -133,6 +135,7 @@ def install_runtime_loops(
 
     async def proactive_heartbeat_loop():
         headless_tick = 0
+        wal_tick = 0
         last_err_disk: dict[str, float] = {}
         last_dream_activity: list[float | None] = [None]
 
@@ -158,6 +161,13 @@ def install_runtime_loops(
                     busy = has_pending_only() if callable(has_pending_only) else moss.any_active_turn()
                     if not busy:
                         headless_tick = (headless_tick + 1) % 2
+                        wal_tick = (wal_tick + 1) % 120
+                        if wal_tick == 0:
+                            try:
+                                with getattr(moss, "_db_lock", nullcontext()):
+                                    moss.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                            except Exception:
+                                pass
                         has_subs = any(subscribers_by_owner.values()) or bool(backend_log.subscribers)
                         should_probe_hw = has_subs or headless_tick == 0
                         try:
@@ -340,6 +350,11 @@ def install_runtime_loops(
                             if dream_ran:
                                 last_auto_dream[0] = now_t
                                 last_dream_activity[0] = cur_activity
+                                try:
+                                    with getattr(moss, "_db_lock", nullcontext()):
+                                        moss.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                                except Exception:
+                                    pass
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:

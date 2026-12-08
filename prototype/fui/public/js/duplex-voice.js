@@ -179,7 +179,7 @@ export function createDuplexVoice(output, {
     onActualSpeech: prepareForSpokenInput,
     onAcceptedWake: prepareImports,
     onInterrupt: interruptSpeech,
-    send: (text, calendarTurn, replyTurn) => {
+    send: (text, calendarTurn, replyTurn, voiceAcoustics = null) => {
       clearBackchannelResume();
       voiceGate.reset();
       const now = performance.now();
@@ -206,11 +206,11 @@ export function createDuplexVoice(output, {
         }
         if (verdict.action === 'interrupt' && verdict.shouldSubmit) {
           interruptSpeech();
-          return onTranscript(text, {spoken: true, calendarTurn, replyTurn});
+          return onTranscript(text, {spoken: true, calendarTurn, replyTurn, voiceAcoustics});
         }
       }
       return STOP_SPEECH.test(normalizeSpoken(text)) && interruptSpeech() ? true :
-        onTranscript(text, {spoken: true, calendarTurn, replyTurn});
+        onTranscript(text, {spoken: true, calendarTurn, replyTurn, voiceAcoustics});
     },
     submitOverlappingDecision({original, filtered, turnId, calendarTurn, heardInPlayback}) {
       if (!turnId || heardInPlayback || !/^(?:确认|取消|算了|保留|不)/u.test(normalizeSpoken(original))) return null;

@@ -86,7 +86,7 @@ export function createAppMessageFlow({
     } };
   }
 
-  async function sendDialogueMessage(text, { playback = false } = {}) {
+  async function sendDialogueMessage(text, { playback = false, voiceAcoustics = null } = {}) {
     const state = api.getState();
     const chatId = state.chat_id;
     const ticket = weatherSubmissions.ticket(state, text);
@@ -104,6 +104,7 @@ export function createAppMessageFlow({
     try {
       const next = await weatherSubmissions.send(ticket, api, (signal) => api.postAction('message', {
         text, chat_id: chatId || undefined, ...location,
+        ...(voiceAcoustics && typeof voiceAcoustics === 'object' ? { voice_acoustics: voiceAcoustics } : {}),
         ...(chatId ? {
           background_delegate: true, delegate_request_id: delegateRequestId,
           background_weather: true, weather_request_id: delegateRequestId,

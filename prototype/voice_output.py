@@ -684,17 +684,18 @@ class MossSpeech(OmniVoiceWorkerMixin):
             from voice.omni_room import StreamingRoomConvolver
             r_scale = float(resolve_m5_emotion_profile(emotion, category)["room_scale"])
             room = StreamingRoomConvolver(24000, amount=min(1.80, (room_amount / 100.0) * r_scale))
-        async for chunk in self.backends.stream_cpu_onnx(
-            cleaned, category=category, user_speed=user_speed, emotion=emotion,
-            disconnected=lambda: self.closing or disconnected(),
-        ):
-            out = room.push_pcm16(chunk) if room is not None else chunk
-            if out:
-                yield out
-        if room is not None:
-            tail = room.finish_pcm16()
-            if tail:
-                yield tail
+        async with self._gpu_route_lock:
+            async for chunk in self.backends.stream_cpu_onnx(
+                cleaned, category=category, user_speed=user_speed, emotion=emotion,
+                disconnected=lambda: self.closing or disconnected(),
+            ):
+                out = room.push_pcm16(chunk) if room is not None else chunk
+                if out:
+                    yield out
+            if room is not None:
+                tail = room.finish_pcm16()
+                if tail:
+                    yield tail
 
     async def render_batch(self, texts, disconnected, category="reply", *, room_amount=100,
                            emotion: str | None = None, speed: float | None = None):

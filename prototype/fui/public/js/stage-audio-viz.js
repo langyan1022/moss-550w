@@ -80,10 +80,7 @@ export function createStageAudioViz({
     }
   }
 
-  function cancelOrbit() {
-    cancelAnimationFrame(orbitRaf);
-    orbitRaf = 0;
-  }
+  const cancelOrbit = () => { cancelAnimationFrame(orbitRaf); orbitRaf = 0; };
 
   function sync(event) {
     if (destroyed) return;
@@ -193,12 +190,11 @@ export function createStageAudioViz({
     } catch { /* element already connected or unsupported */ }
   }
 
-  function setAudioStyle(next) {
+  const setAudioStyle = (next) => {
     style = STYLES.includes(next) ? next : 'orbit';
     try { (win.localStorage ?? globalThis.localStorage).setItem(STORAGE_KEY, style); } catch { /* storage unavailable */ }
     drawFrame();
-  }
-
+  };
   const Observer = win.ResizeObserver || globalThis.ResizeObserver;
   const observer = canvas && Observer ? new Observer(() => drawFrame()) : null;
   observer?.observe(canvas);
@@ -206,10 +202,7 @@ export function createStageAudioViz({
     [doc, 'visibilitychange'], [doc, 'fullscreenchange'], [win, 'focus'],
     [win, 'pageshow'], [win, 'moss-window-restored'], [reduced, 'change'],
   ];
-  const onSpeakerChanged = (ev) => {
-    const next = ev?.detail?.effectiveSinkId ?? ev?.detail?.deviceId ?? readSpeakerId() ?? '';
-    void setMediaSink(String(next).trim());
-  };
+  const onSpeakerChanged = (ev) => { void setMediaSink(String(ev?.detail?.effectiveSinkId ?? ev?.detail?.deviceId ?? readSpeakerId() ?? '').trim()); };
   for (const [target, event] of listeners) target.addEventListener(event, sync);
   win.addEventListener('moss-speaker-changed', onSpeakerChanged);
   drawFrame();

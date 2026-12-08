@@ -789,6 +789,23 @@ def audit_js_contracts(root: Path = ROOT, fui_public: Path = FUI_PUBLIC):
             if dom_id not in known_ids and dom_id not in optional_dom_ids:
                 line_no = src[: m.start()].count("\n") + 1
                 missing_ids.append(f"{js_file.relative_to(js_dir).as_posix()}:{line_no} references unknown DOM id #{dom_id}")
+    we2_dir = root / "fui-we2"
+    we2_js_dir = we2_dir / "js"
+    if we2_js_dir.is_dir():
+        we2_ids: set[str] = set()
+        for hf in we2_dir.glob("*.html"):
+            we2_ids.update(re.findall(r'\bid=["\']([^"\']+)["\']', hf.read_text(encoding="utf-8")))
+        for jf in sorted(we2_js_dir.rglob("*.js")):
+            jtxt = jf.read_text(encoding="utf-8")
+            we2_ids.update(re.findall(r'\bid=["\']([a-zA-Z0-9_-]+)["\']', jtxt))
+            we2_ids.update(re.findall(r'\.id\s*=\s*["\']([a-zA-Z0-9_-]+)["\']', jtxt))
+        for jf in sorted(we2_js_dir.rglob("*.js")):
+            src = jf.read_text(encoding="utf-8")
+            for m in re.finditer(r"(?:document|doc)\.getElementById\(\s*['\"]([a-zA-Z0-9_-]+)['\"]\s*\)", src):
+                dom_id = m.group(1)
+                if dom_id not in we2_ids:
+                    line_no = src[: m.start()].count("\n") + 1
+                    missing_ids.append(f"fui-we2/{jf.relative_to(we2_js_dir).as_posix()}:{line_no} references unknown DOM id #{dom_id}")
     if missing_ids:
         raise RuntimeError("Missing HTML DOM IDs:\n  " + "\n  ".join(missing_ids))
 
@@ -830,6 +847,11 @@ def audit_js_contracts(root: Path = ROOT, fui_public: Path = FUI_PUBLIC):
     base_prefixes = {"/api/console-settings"}
     missing_routes = []
     scan_sources = [(jf.relative_to(js_dir).as_posix(), jf.read_text(encoding="utf-8")) for jf in sorted(js_dir.rglob("*.js"))]
+    if we2_js_dir.is_dir():
+        scan_sources.extend(
+            (f"fui-we2/{jf.relative_to(we2_js_dir).as_posix()}", jf.read_text(encoding="utf-8"))
+            for jf in sorted(we2_js_dir.rglob("*.js"))
+        )
     if (fui_public / "sw.js").is_file():
         scan_sources.append(("sw.js", (fui_public / "sw.js").read_text(encoding="utf-8")))
     if status_html:
@@ -853,7 +875,10 @@ def audit_js_contracts(root: Path = ROOT, fui_public: Path = FUI_PUBLIC):
                 sample = re.sub(r"\$\{[^}]+\}", "AB12", raw_tpl)
             elif "/elicitations/" in raw_tpl:
                 sample = re.sub(r"\$\{[^}]+\}", "elicit-abcd1234", raw_tpl)
-            elif any(tok in raw_tpl for tok in ("/notes/", "/alerts/", "/skills/", "/watchers/", "/lessons/", "/beliefs/", "/sag/folders/")):
+            elif "/hermes-bridge/proposals/" in raw_tpl:
+                sample = re.sub(r"\$\{[^}]+\}$", "approve", raw_tpl)
+                sample = re.sub(r"\$\{[^}]+\}", "123", sample)
+            elif any(tok in raw_tpl for tok in ("/notes/", "/alerts/", "/skills/", "/watchers/", "/lessons/", "/beliefs/", "/sag/folders/", "/heartbeat/rules/", "/voiceprint/samples/")):
                 sample = re.sub(r"\$\{[^}]+\}", "123", raw_tpl)
             else:
                 sample = re.sub(r"\$\{[^}]+\}", "sample", raw_tpl)

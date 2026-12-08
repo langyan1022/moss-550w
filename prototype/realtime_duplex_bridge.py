@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import deque
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dt_time, timedelta
 import inspect
@@ -38,6 +38,7 @@ from device_status import DEFAULT_DEVICE_CACHE, GIB
 from local_calendar import calendar_list_reply, list_events as list_calendar_events
 from local_overview import local_clock_reply
 import model_catalog
+from personality import personality_prompt
 
 
 DEFAULT_REALTIME_MODEL = "qwen-audio-3.0-realtime-plus"
@@ -273,14 +274,17 @@ async def _default_execute_safe_tool(
         start_ts = int(datetime.combine(start_d, dt_time.min).astimezone().timestamp())
         end_ts = int(datetime.combine(end_d, dt_time.min).astimezone().timestamp())
         intent_cal = {"start": start_ts, "end": end_ts, "detail": detail}
-        return calendar_list_reply(intent_cal, list_calendar_events(moss.db, intent_cal))
+        with getattr(moss, "_db_lock", nullcontext()):
+            events = list_calendar_events(moss.db, intent_cal)
+        return calendar_list_reply(intent_cal, events)
 
     if name == "list_timers":
         if not is_host_owner:
             return "当前为非管理员授权身份，不能读取主机个人待办提醒。"
         if moss is None or not hasattr(moss, "timers"):
             return "当前会话未挂载本机提醒服务。"
-        return str(moss.timers.execute({"action": "list"}))
+        with getattr(moss, "_db_lock", nullcontext()):
+            return str(moss.timers.execute({"action": "list"}))
 
     return "工具未在实时语音安全白名单中，已拒绝执行。"
 
@@ -354,6 +358,7 @@ class RealtimeDuplexBridge:
         self.output_epoch: int = 1
         self._response: _LiveResponse | None = None
         self._seen_responses: set[str] = set()
+        self._seen_response_order: deque[str] = deque()
         self._epoch_lock = asyncio.Lock()
         self._tool_work_ready = asyncio.Event()
 
@@ -389,12 +394,35 @@ class RealtimeDuplexBridge:
         await self._send_browser(browser_ws, {"type": "epoch", "epoch": epoch, "reason": reason})
         return epoch
 
+    def _build_instructions(self) -> str:
+        parts = [self.instructions]
+        if self.moss is not None:
+            preset_id = getattr(self.moss, "personality_id", "")
+            if preset_id:
+                try:
+                    parts.append(personality_prompt(preset_id))
+                except Exception:
+                    pass
+            soul = getattr(self.moss, "soul", None)
+            if self.is_host_owner and soul is not None and hasattr(soul, "list_profile"):
+                try:
+                    traits = soul.list_profile(limit=5, owner_code=self.owner_code) or []
+                    brief = "；".join(
+                        f"{t.get('key')}={redact_secrets(str(t.get('value') or ''))[:40]}"
+                        for t in traits if t.get("key") and t.get("value")
+                    )[:240]
+                    if brief:
+                        parts.append(f"操作员核心画像（参考，勿机械复读）：{brief}。")
+                except Exception:
+                    pass
+        return "\n".join(p for p in parts if p)
+
     def _session_update_payload(self) -> dict[str, Any]:
         return {
             "type": "session.update",
             "session": {
                 "modalities": ["text", "audio"],
-                "instructions": self.instructions,
+                "instructions": self._build_instructions(),
                 "voice": self.voice_name,
                 "input_audio_format": "pcm",
                 "output_audio_format": "pcm",
@@ -592,7 +620,10 @@ class RealtimeDuplexBridge:
             elif ev_type == "response.created":
                 if not isinstance(response_id, str) or not response_id or response_id in self._seen_responses:
                     continue
+                if len(self._seen_response_order) >= 128:
+                    self._seen_responses.discard(self._seen_response_order.popleft())
                 self._seen_responses.add(response_id)
+                self._seen_response_order.append(response_id)
                 self._response = _LiveResponse(response_id, self.output_epoch)
                 await self._send_browser(browser_ws, {"type": "response_started", **scope})
             elif ev_type == "response.done" and response is not None:

@@ -62,6 +62,7 @@ const RAIL_HIDDEN_KEY = 'moss.we2.railHidden.v2';
 const OLED_KEY = 'moss-fui.oled-preset';
 const BADGE_KEY = 'moss-fui.badge.v1';
 const CITY_KEY = 'moss-fui.city.v1';
+const LEGACY_CITY_KEY = 'moss.weather.city';
 const SPEECH_SPEED_PRESETS = [0.85, 0.9, 1.0, 1.1, 1.2, 1.25];
 const DEFAULT_LEXICON_MODEL = 'omnivoice';
 
@@ -142,9 +143,10 @@ export function createSettingsTabsController({
   let geoInfo = null;
   let geoMapHandle = null;
   try {
-    const rawCity = localStorage.getItem(CITY_KEY);
+    const rawCity = localStorage.getItem(CITY_KEY) || localStorage.getItem(LEGACY_CITY_KEY);
     if (rawCity) {
-      manualCity = JSON.parse(rawCity);
+      const parsed = JSON.parse(rawCity);
+      manualCity = parsed && typeof parsed === 'object' ? parsed : null;
       if (manualCity?.group === 'intl') {
         geoScope = 'intl';
         geoMapView = 'global';
@@ -219,7 +221,10 @@ export function createSettingsTabsController({
     if (c.province || c.region) activeRegionKey = c.province || c.region;
     geoScope = c.group === 'intl' ? 'intl' : 'cn';
     geoMapView = c.group === 'intl' ? 'global' : 'china';
-    try { localStorage.setItem(CITY_KEY, JSON.stringify(manualCity)); } catch { /* ignore */ }
+    try {
+      localStorage.setItem(CITY_KEY, JSON.stringify(manualCity));
+      localStorage.setItem(LEGACY_CITY_KEY, JSON.stringify({ id: c.id, name: c.name, lat: c.lat, lon: c.lon }));
+    } catch { /* ignore */ }
     if (currentAuth.authorized) {
       void api?.saveUserPrefs?.({ city_id: c.id, city_manual: manualCity }).catch(() => {});
     }
@@ -1770,7 +1775,10 @@ export function createSettingsTabsController({
     });
     mountEl.querySelector('#we2-geo-auto')?.addEventListener('click', async () => {
       manualCity = null;
-      try { localStorage.removeItem(CITY_KEY); } catch { /* ignore */ }
+      try {
+        localStorage.removeItem(CITY_KEY);
+        localStorage.removeItem(LEGACY_CITY_KEY);
+      } catch { /* ignore */ }
       if (currentAuth.authorized) {
         void api?.saveUserPrefs?.({ city_id: '', city_manual: null }).catch(() => {});
       }
@@ -1849,7 +1857,7 @@ export function createSettingsTabsController({
     });
     mountEl.querySelector('#we2-auth-switch-now')?.addEventListener('click', () => {
       document.getElementById('we2-dlg-settings')?.close?.();
-      document.getElementById('we2-auth-chip')?.click?.();
+      document.getElementById('we2-auth-btn')?.click?.();
     });
     mountEl.querySelector('#we2-auth-cfg-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();

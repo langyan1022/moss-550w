@@ -207,6 +207,7 @@ function stopStreamTracks(stream) {
 
 export function createDialogueView(rootEl, {
   api,
+  onSubmitStart,
   onSpeak,
   onOpenMedia,
   onOpenViewer,
@@ -2145,6 +2146,7 @@ export function createDialogueView(rootEl, {
       }
     }
 
+    onSubmitStart?.();
     sending = true;
     syncComposerControls();
     try {

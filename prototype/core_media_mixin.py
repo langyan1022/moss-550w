@@ -778,7 +778,7 @@ class _MossMediaMixin:
         turn.update(prepare_transport(*command, snapshot, item, player, request_id, queued))
         if turn["reply"]:
             turn["replied_at"] = now()
-        with self.db:
+        with self._db_lock, self.db:
             self._insert_turn(turn)
         self._notify(self.chat_owner(target_chat))
         return turn["id"]

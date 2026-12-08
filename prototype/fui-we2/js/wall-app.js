@@ -143,10 +143,8 @@ function initWall() {
   const authTagEl = doc.getElementById('wall-auth-tag');
   const kvModelEl = doc.getElementById('wall-kv-model');
   const kvPersonaEl = doc.getElementById('wall-kv-persona');
-  const kvTacticalEl = doc.getElementById('wall-kv-tactical');
   const kvAuthEl = doc.getElementById('wall-kv-auth');
   const kvChatEl = doc.getElementById('wall-kv-chat');
-  const kvTimersEl = doc.getElementById('wall-kv-timers');
 
   const logMetaEl = doc.getElementById('wall-log-meta');
   const logListEl = doc.getElementById('wall-log-list');

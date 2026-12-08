@@ -168,6 +168,11 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.execute("PRAGMA busy_timeout=5000")
         self.db.execute("PRAGMA foreign_keys=ON")
+        with self._db_lock:
+            try:
+                self.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            except sqlite3.Error:
+                pass
         self.chat_id = install_schema(self.db)
         init_screen_companion(self.db, db_lock=self._db_lock)
         init_heartbeat_rules(self.db, db_lock=self._db_lock)
@@ -184,7 +189,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.sag_folder_watcher = KnowledgeFolderWatcher(
             self.sag, interval_s=float(os.environ.get("MOSS_SAG_WATCH_INTERVAL_S", "60")), owner_code=self.DEFAULT_OWNER,
         )
-        self.soul = SoulEngine(self.db, self.sag)
+        self.soul = SoulEngine(self.db, self.sag, db_lock=self._db_lock)
         self.pulse = ProactivePulseEngine(self.db, db_lock=self._db_lock)
         self.consolidator = SleepConsolidator(self.db, self.sag, soul=self.soul, rsi=self.rsi, db_lock=self._db_lock, data_dir=self.drafts.parent)
         self.jobs = BackgroundJobManager(self.db, self.sag, db_lock=self._db_lock, on_alert=self.pulse._emit_alert)
@@ -230,7 +235,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
         self.clients = {}
         self.provider_health = ProviderHealthTracker()
         self.start_local = start_local
-        with self.db:
+        with self._db_lock, self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS model_selection (id INTEGER PRIMARY KEY CHECK(id=1), provider TEXT NOT NULL)")
             default = next((key for key, profile in self.cloud.items() if prefer_cloud and profile.public()["available"]), "local")
             self.db.execute("INSERT OR IGNORE INTO model_selection VALUES(1,?)", (default,))
@@ -368,7 +373,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
                 raise ValueError("阿里云百炼视觉暂不可用。")
             turn.update(source="window_image", model_id=WINDOW_IMAGE_PROVIDER, model=WINDOW_IMAGE_MODEL,
                         image_context={"turn_id": source_id, "width": width, "height": height})
-            with self.db:
+            with self._db_lock, self.db:
                 self._insert_turn(turn)
             self._notify(owner)
             self._start(turn, window_image=image)
@@ -379,7 +384,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
             excerpt = window_excerpt(self, window_context, chat_id=target_chat)
             turn.update(source="window_question", kernel="holojarvis", window_context={
                 "turn_id":window_context["turn_id"], "action":"screen_text", "characters":len(excerpt)})
-            with self.db:
+            with self._db_lock, self.db:
                 self._insert_turn(turn)
             self._notify(owner)
             self._start(turn, window_excerpt=excerpt)
@@ -434,7 +439,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
                 turn.update(status="replied", reply=str(error), replied_at=now())
             else:
                 turn.update(status="pending", desktop_confirmation=contact_preview)
-            with self.db:
+            with self._db_lock, self.db:
                 self._insert_turn(turn)
             self._notify(owner)
             return turn_id
@@ -650,7 +655,7 @@ class Moss(CoreThinkingMixin, _MossStateMixin, _MossMediaMixin, _MossCognitiveMi
             summary = context_summary(text, media_context, focused)
             if summary:
                 turn["media_context_used"] = True
-        with self.db:
+        with self._db_lock, self.db:
             if command:
                 action, value = command
                 if action in {"remember", "edit", "seat_edit"}:

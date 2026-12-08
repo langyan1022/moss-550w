@@ -695,11 +695,14 @@ export function createVoiceEngine({
     if (tts.prepared && (tts.prepared.id !== latest.id || (owner && owner.chat !== state.chat_id))) {
       discardPrepared();
     }
+    const onlineStream = Boolean(currentModelId && currentModelId !== 'local' && !latest.delegated_job
+      && !(state.live_ops?.active_tools || []).some((t) => !t?.status || t.status === 'running'));
     const handledByMatcha = localMatcha.observe(latest, state.turns, {
       allowed: owner?.id === latest.id && owner.chat === state.chat_id && owner.ownerCode === state.owner_code &&
-        currentModelId === 'local' && state.voice_backend?.active === 'cpu_onnx' &&
+        ((currentModelId === 'local' && state.voice_backend?.active === 'cpu_onnx') || onlineStream) &&
         ttsEnabled && getMode?.() === 'live' && !document.hidden &&
         ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname),
+      onlineStream, canSpeak: () => voxArbiter.canAutoSpeakTurn(latest.id, { doc: document }),
       hasOutput: Boolean(tts.ctx || tts.openingOutput), space: roomAmount,
     });
     if (handledByMatcha) {

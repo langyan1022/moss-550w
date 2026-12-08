@@ -179,12 +179,12 @@ class _MossStateMixin:
             (owner,),
         ).fetchone()
         if existing and existing[0]:
-            with self.db:
+            with self._db_lock, self.db:
                 self._sync_operator_chat(owner, existing[0])
             return existing[0]
         key = uuid4().hex
         now_fn = _core_symbol("now", now)
-        with self.db:
+        with self._db_lock, self.db:
             self.db.execute("INSERT INTO chats(id,title,created_at,owner_code) VALUES(?,?,?,?)", (key, "新对话", now_fn(), owner))
             self._sync_operator_chat(owner, key)
             self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
@@ -498,7 +498,7 @@ class _MossStateMixin:
             if self.normalize_owner(row[0]) != owner:
                 raise PermissionError("无权切换到其他授权人员的对话")
             self._cancel_track_resume(owner)
-            with self.db:
+            with self._db_lock, self.db:
                 self._sync_operator_chat(owner, key)
                 self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
         self._notify(owner)

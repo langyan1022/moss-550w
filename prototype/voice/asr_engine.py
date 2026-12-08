@@ -191,8 +191,12 @@ def _spoken_text(result, clear_voice):
         return ""
     event = result.event.strip("<|> ").casefold()
     lang = result.lang.strip("<|> ").casefold()
-    if lang == "nospeech" or event in {"bgm", "sing", "applause", "laughter", "cry", "sneeze", "breath", "cough", "nospeech"}:
+    if lang == "nospeech" or event in {"bgm", "sing", "sneeze", "breath", "cough", "nospeech"}:
         return ""
+    if event in {"applause", "laughter", "cry", "crying"}:
+        plain_chars = re.sub(r"[\s，。！？!?、,.~～…]+", "", text)
+        if len(plain_chars) <= 2 or not clear_voice():
+            return ""
     # Suppress brief lone Japanese kana noise emitted by auto-language SenseVoice on room clicks/sighs.
     if len(text) <= 4 and _KANA_ONLY_NOISE_RE.match(text) and not clear_voice():
         return ""

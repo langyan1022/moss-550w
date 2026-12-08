@@ -76,7 +76,7 @@ class _MossRoutingMixin:
 
     def set_local_cloud_cascade(self, enabled: bool) -> bool:
         flag = bool(enabled)
-        with self.db:
+        with self._db_lock, self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS console_prefs(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)")
             self.db.execute("INSERT INTO console_prefs(key, value, updated_at) VALUES('_local_cloud_cascade', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at", (json.dumps(flag), datetime.now().isoformat(timespec="seconds")))
             self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")

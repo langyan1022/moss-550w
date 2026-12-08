@@ -118,7 +118,7 @@ class _MossCognitiveMixin:
 
     def _publish_index_status(self):
         if self.index.error != self._published_index_error:
-            with self.db:
+            with self._db_lock, self.db:
                 self.db.execute("UPDATE state SET revision=revision+1 WHERE id=1")
             self._notify()
 

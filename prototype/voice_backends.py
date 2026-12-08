@@ -420,14 +420,14 @@ class SpeechBackendRegistry:
         config = self._effective_cpu_config()
         if config.model_type != "m5":
             raise CpuOnnxTtsError("invalid_model_type", "仅 MOSS M5 零前缀引擎支持流式分块输出。")
-        if config.device == "cuda":
-            await self.ensure_gpu_exclusive("cpu_onnx")
         spoken = pronunciation_for_backend(text, "cpu_onnx", category=category)
         eff_speed, m5_emo = resolve_m5_speed(category, user_speed, emotion=emotion), self._m5_emotion(category, emotion)
         async with self._cpu_admission._lock:
             if disconnected is not None and disconnected():
                 raise ConnectionAbortedError()
             cfg = self._effective_cpu_config()
+            if cfg.device == "cuda":
+                await self.ensure_gpu_exclusive("cpu_onnx")
             for attempt_cfg in ((cfg, replace(cfg, device="cpu")) if cfg.device == "cuda" else (cfg,)):
                 emitted = False
                 try:

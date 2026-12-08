@@ -2078,3 +2078,64 @@ body[data-zen="true"] .we2-moss-right {
   letter-spacing: 0.08em;
 }
 
+/* ---------- Compact Laptop / 150%-DPI Responsive Guards (1280x720+) ---------- */
+@media (max-width: 1360px) and (min-width: 1025px) {
+  html:not([data-layout="cinema-stage"]) .we2-moss-grid {
+    grid-template-columns: clamp(300px, 26vw, 380px) minmax(0, 1fr) clamp(280px, var(--we2-right-a-w, 340px), 44vw);
+  }
+}
+
+@media (max-height: 820px) {
+  html:not([data-layout="cinema-stage"]) .we2-moss-stage-slot {
+    min-height: 150px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-dev {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-dev .we2-section {
+    margin-bottom: 0;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-spark-wrap {
+    height: 24px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-dev__grid {
+    gap: 5px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-chan {
+    padding: 5px 7px;
+    gap: 3px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-slot {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-spectrum {
+    height: 24px;
+  }
+}
+
+@media (max-height: 700px) {
+  html:not([data-layout="cinema-stage"]) .we2-moss-stage-slot {
+    min-height: 110px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-spark-wrap {
+    height: 18px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-dev {
+    padding: 4px 8px;
+    gap: 4px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-chan {
+    padding: 4px 6px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-slot {
+    padding: 4px 8px;
+    gap: 4px;
+  }
+  html:not([data-layout="cinema-stage"]) .we2-tvox-spectrum {
+    height: 20px;
+  }
+}
+
+

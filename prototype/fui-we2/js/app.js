@@ -191,6 +191,8 @@ let activeCaption = '';
 let lastPlateState = 'ok';
 let lastSpokenTurnId = '';
 let lastSpeechChatId = '';
+let claimedAutoTurnId = '';
+let claimedAutoTurnAllowed = true;
 const turnSpeechTracker = createIncrementalTurnSpeechTracker();
 let lastSpeechSyncPhase = '';
 const seenAutoTurnKeys = new Set();
@@ -635,38 +637,50 @@ api = createWe2Api({
 
     if (state?.chat_id && lastSpeechChatId && state.chat_id !== lastSpeechChatId) {
       turnSpeechTracker.reset();
+      claimedAutoTurnId = '';
       if (telemetryVox?.isTurnStreaming?.()) telemetryVox.stopSpeak?.();
     }
     if (state?.chat_id) lastSpeechChatId = state.chat_id;
 
     if (meta?.initial) {
       turnSpeechTracker.reset();
+      claimedAutoTurnId = '';
       if (last && last.status === 'replied' && last.id) lastSpokenTurnId = last.id;
     } else if (last?.id) {
       const delegatedKind = last.delegated_job?.kind;
       const shouldSuppressForDelegated = Boolean(delegatedKind && delegatedKind !== 'weather');
-      const liveVoxEligible = !shouldSuppressForDelegated
+      const baseVoxEligible = !shouldSuppressForDelegated
         && Boolean(telemetryVox?.getAutoSpeak?.())
-        && !voiceDuplex?.isLiveActive?.()
-        && telemetryVox?.canAutoSpeakTurn?.(last.id) !== false;
+        && !voiceDuplex?.isLiveActive?.();
+      const claimAutoSpeak = (turnId) => {
+        if (claimedAutoTurnId === turnId) return claimedAutoTurnAllowed;
+        claimedAutoTurnId = turnId;
+        claimedAutoTurnAllowed = telemetryVox?.canAutoSpeakTurn?.(turnId) !== false;
+        return claimedAutoTurnAllowed;
+      };
 
       if (last.status === 'thinking') {
-        if (liveVoxEligible && !voiceDuplex?.isMeetingMuted?.() && last.partial_reply && last.id !== lastSpokenTurnId) {
-          const activeToolsCount = Array.isArray(state?.live_ops?.active_tools) ? state.live_ops.active_tools.length : 0;
+        if (baseVoxEligible && !voiceDuplex?.isMeetingMuted?.() && last.partial_reply && last.id !== lastSpokenTurnId) {
+          const activeToolsCount = Array.isArray(state?.live_ops?.active_tools)
+            ? state.live_ops.active_tools.filter((t) => !t?.status || t.status === 'running').length
+            : 0;
           const step = turnSpeechTracker.onPartial(last.id, last.partial_reply, {
             activeToolsCount,
             delegatedSuppressed: shouldSuppressForDelegated,
             fallbackEmotion: last.partial_emotion || '',
           });
-          for (const clause of step.clauses) {
-            void telemetryVox?.enqueueTurnSpeech?.(last.id, clause, {
-              emotion: step.emotion || '',
-              category: 'reply',
-              optional: true,
-            });
+          if (step.clauses.length && claimAutoSpeak(last.id)) {
+            for (const clause of step.clauses) {
+              void telemetryVox?.enqueueTurnSpeech?.(last.id, clause, {
+                emotion: step.emotion || '',
+                category: 'reply',
+                optional: true,
+              });
+            }
           }
         }
       } else if (last.status === 'cancelled' || last.status === 'error') {
+        if (claimedAutoTurnId === last.id) claimedAutoTurnId = '';
         if (turnSpeechTracker.hasStreamed(last.id) || telemetryVox?.isTurnStreaming?.(last.id)) {
           turnSpeechTracker.reset(last.id);
           telemetryVox?.stopSpeak?.();
@@ -675,7 +689,8 @@ api = createWe2Api({
         lastSpokenTurnId = last.id;
         const speakOpts = resolveTurnSpeakOpts(last);
         const plan = turnSpeechTracker.onFinal(last.id, last.reply, { emotion: speakOpts.emotion });
-        if (liveVoxEligible) {
+        const canSpeakNow = baseVoxEligible && claimAutoSpeak(last.id);
+        if (canSpeakNow) {
           if (voiceDuplex?.isMeetingMuted?.()) {
             modals?.showToast?.('当前处于静音状态，MOSS 已跳过自动播报 — 点击顶部「静音」或按 Ctrl+Shift+M 恢复。', 'signal');
           } else if (plan.mode === 'append') {
@@ -835,6 +850,13 @@ voiceDuplex = createVoiceDuplex({
   },
   onToast(msg, tone) {
     modals?.showToast?.(msg, tone);
+  },
+  isSpeaking: () => Boolean(telemetryVox?.isSpeaking?.()),
+  getSpeakerRms: () => Number(telemetryVox?.getSpeakerRms?.() || 0),
+  onBargeIn({ kind } = {}) {
+    if (kind === 'stop' || kind === 'interrupt' || kind === 'barge_in_pause') {
+      telemetryVox?.stopSpeak?.();
+    }
   },
   onLog: appendSystemLog,
 });
@@ -1033,6 +1055,9 @@ modals = createModalsController({
 // 9. Mount Centre Wing (Core Dialogue Stream)
 dialogue = createDialogueView(dialogueRoot, {
   api,
+  onSubmitStart() {
+    if (telemetryVox?.isSpeaking?.()) telemetryVox.stopSpeak?.();
+  },
   onSpeak(text, opts) {
     if (voiceDuplex?.isMeetingMuted?.()) toggleMeetingMute(false);
     telemetryVox?.prepareOutput?.();

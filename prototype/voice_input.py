@@ -119,7 +119,7 @@ class LocalVoice:
             return raw, None
         raise ValueError("本机语音模型返回了无效结果")
 
-    async def transcribe(self, binary, *, preview=False):
+    async def transcribe_with_meta(self, binary, *, preview=False) -> tuple[str | None, dict | None]:
         try:
             with wave.open(io.BytesIO(binary), "rb") as wav:
                 if (wav.getnchannels(), wav.getframerate(), wav.getsampwidth(), wav.getcomptype()) != (1, 16000, 2, "NONE"):
@@ -133,9 +133,9 @@ class LocalVoice:
         if len(pcm) != 2 * count:
             raise ValueError("录音内容不完整")
         if not any(pcm):
-            return ""
+            return "", None
         if preview and (self.lock.locked() or not self.proc or self.proc.returncode is not None):
-            return None
+            return None, None
         async with self._worker() as proc:
             if preview:
                 self._schedule_unused_expiry(proc)
@@ -152,10 +152,14 @@ class LocalVoice:
             if not any(char.isalnum() for char in value):
                 if not preview:
                     self.last_acoustics = None
-                return ""
+                return "", None
             if not preview:
                 self.last_acoustics = acoustics
-            return value if preview else correct_asr_transcript(value)
+            return (value if preview else correct_asr_transcript(value)), (None if preview else acoustics)
+
+    async def transcribe(self, binary, *, preview=False):
+        text, _ = await self.transcribe_with_meta(binary, preview=preview)
+        return text
 
     async def stream_chunk(self, session_id: str, pcm_bytes: bytes) -> dict:
         """Append 16 kHz PCM16 frame bytes into an incremental recognizer session buffer."""
@@ -176,10 +180,10 @@ class LocalVoice:
                 raise ValueError("本机语音进程意外退出")
             return json.loads(line)
 
-    async def stream_commit(self, session_id: str, *, preview: bool = False) -> str:
-        """Decode accumulated streamed PCM16 chunks for a session and reset buffer."""
+    async def stream_commit_with_meta(self, session_id: str, *, preview: bool = False) -> tuple[str, dict | None]:
+        """Decode accumulated streamed PCM16 chunks atomically returning (text, acoustics)."""
         if preview and (self.closing or not self.proc or self.proc.returncode is not None):
-            return ""
+            return "", None
         async with self._worker() as proc:
             if not preview:
                 self.used = True
@@ -194,10 +198,15 @@ class LocalVoice:
             if not any(char.isalnum() for char in value):
                 if not preview:
                     self.last_acoustics = None
-                return ""
+                return "", None
             if not preview:
                 self.last_acoustics = acoustics
-            return value if preview else correct_asr_transcript(value)
+            return (value if preview else correct_asr_transcript(value)), (None if preview else acoustics)
+
+    async def stream_commit(self, session_id: str, *, preview: bool = False) -> str:
+        """Decode accumulated streamed PCM16 chunks for a session and reset buffer."""
+        text, _ = await self.stream_commit_with_meta(session_id, preview=preview)
+        return text
 
     async def stream_reset(self, session_id: str) -> None:
         if self.closing or not self.proc or self.proc.returncode is not None:

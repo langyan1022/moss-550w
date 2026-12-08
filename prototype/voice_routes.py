@@ -17,7 +17,7 @@ from m5_prosody_dsp import clamp_speech_speed, resolve_m5_speed
 from realtime_duplex_bridge import RealtimeDuplexBridge, public_realtime_status
 from request_security import bind_session_check, is_trusted_loopback
 from voice.pronunciation import entry_key, lexicon_stats, load_entries, save_entries
-from voice_input import MAX_STREAM_CHUNK_BYTES
+from voice_input import LocalVoice, MAX_STREAM_CHUNK_BYTES
 from voice_output import SPEECH_RATES, SpeechInputError
 
 
@@ -25,6 +25,8 @@ _STREAM_PCM_LIMIT = 960_000
 _STREAM_SESSION_LIMIT = 16
 _STREAM_SESSION_IDLE_SECONDS = 300.0
 _VOICE_HEADER = {"streaming_local": "StreamingLocal", "cloud_tts": "CloudTTS", "cpu_onnx": "CPU-ONNX"}
+_ORIG_LOCAL_TRANSCRIBE = LocalVoice.transcribe
+_ORIG_LOCAL_STREAM_COMMIT = LocalVoice.stream_commit
 
 
 @dataclass
@@ -117,13 +119,20 @@ def install_voice_routes(
             await voice.stream_reset(sid)
             for start in range(0, len(pcm), MAX_STREAM_CHUNK_BYTES):
                 await voice.stream_chunk(sid, bytes(pcm[start:start + MAX_STREAM_CHUNK_BYTES]))
-        text = await voice.stream_commit(sid, preview=preview)
-        res = {"text": text}
-        if not preview and text:
+        use_atomic = (
+            isinstance(voice, LocalVoice)
+            and type(voice).stream_commit is _ORIG_LOCAL_STREAM_COMMIT
+            and "stream_commit" not in getattr(voice, "__dict__", {})
+        )
+        if use_atomic:
+            text, acoustics = await voice.stream_commit_with_meta(sid, preview=preview)
+        else:
+            text = await voice.stream_commit(sid, preview=preview)
             pop_fn = getattr(voice, "pop_last_acoustics", None)
-            acoustics = pop_fn() if callable(pop_fn) else None
-            if isinstance(acoustics, dict):
-                res["acoustics"] = acoustics
+            acoustics = pop_fn() if (not preview and text and callable(pop_fn)) else None
+        res = {"text": text}
+        if not preview and text and isinstance(acoustics, dict):
+            res["acoustics"] = acoustics
         return res
 
     async def voice_ws(request):
@@ -248,13 +257,20 @@ def install_voice_routes(
             check = await check_voiceprint(audio_bytes, is_pcm16=False, preview=preview)
             if check is not None and not check["allowed"]:
                 return web.json_response(_voiceprint_rejection(check, include_scores=_is_cs_admin(request)))
-            text = await voice.transcribe(audio_bytes, preview=preview)
-            result = {"text": text}
-            if not preview and text:
+            use_atomic = (
+                isinstance(voice, LocalVoice)
+                and type(voice).transcribe is _ORIG_LOCAL_TRANSCRIBE
+                and "transcribe" not in getattr(voice, "__dict__", {})
+            )
+            if use_atomic:
+                text, acoustics = await voice.transcribe_with_meta(audio_bytes, preview=preview)
+            else:
+                text = await voice.transcribe(audio_bytes, preview=preview)
                 pop_fn = getattr(voice, "pop_last_acoustics", None)
-                acoustics = pop_fn() if callable(pop_fn) else None
-                if isinstance(acoustics, dict):
-                    result["acoustics"] = acoustics
+                acoustics = pop_fn() if (not preview and text and callable(pop_fn)) else None
+            result = {"text": text}
+            if not preview and text and isinstance(acoustics, dict):
+                result["acoustics"] = acoustics
             if preview and check is not None and check["gated"]:
                 result["voiceprint_checked"] = True
             return web.json_response(result)

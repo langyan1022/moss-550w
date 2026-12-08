@@ -167,7 +167,7 @@ const voiceBridge = createMobileVoiceBridge({
   micBtn,
   ttsBtn,
   audioEl,
-  onSendText: (text) => sendText(text),
+  onSendText: (text, opts) => sendText(text, opts),
   onFlashError: flashLinkError,
   onVoiceprintRejected() {
     clearTimeout(voiceStatusTimer);
@@ -560,7 +560,7 @@ function render(state) {
 
 let sendingText = false;
 let pendingNewChat = null;
-async function sendText(text) {
+async function sendText(text, opts = {}) {
   const clean = String(text || '').trim();
   if (!clean || sendingText) return false;
   const generation = ownerGen;
@@ -571,9 +571,11 @@ async function sendText(text) {
     const state = getMobileState();
     const ticket = delegatedSubmissions.ticket(state, clean);
     if (!ticket) return true;
+    const voiceAcoustics = opts?.voiceAcoustics && typeof opts.voiceAcoustics === 'object' ? opts.voiceAcoustics : null;
     const payload = {
       text: clean,
       chat_id: ticket.chat_id || undefined,
+      ...(voiceAcoustics ? { voice_acoustics: voiceAcoustics } : {}),
       ...(ticket.chat_id ? { background_delegate: true, delegate_request_id: ticket.id } : {}),
     };
     const res = await delegatedSubmissions.send(ticket, mobileApiAdapter, async (signal) => {

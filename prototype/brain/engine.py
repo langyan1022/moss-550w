@@ -625,9 +625,8 @@ async def answer(
         nonlocal failover_info, local_matcha_schedule
         failover_info = {"from": from_pid, "to": to_pid, "model": to_model, "reason": redact_secrets(str(reason or ""))[:120]}
         try:
-            if local_matcha_schedule:
-                on_text("")
-                local_matcha_schedule = False
+            on_text("")
+            local_matcha_schedule = False
             moss._update(current(), failover_provider=dict(failover_info))
         except Exception:
             pass

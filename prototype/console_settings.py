@@ -662,7 +662,10 @@ def install_console_settings(app, moss, *, lan_exposed=lambda: False):
                     finally:
                         with suppress(Exception):
                             await retired.close()
-                asyncio.create_task(_close_when_done())
+                bg_tasks = app.setdefault("_moss_bg_close_tasks", set())
+                close_task = asyncio.create_task(_close_when_done())
+                bg_tasks.add(close_task)
+                close_task.add_done_callback(bg_tasks.discard)
         return reply(provider_state())
 
     def sources():

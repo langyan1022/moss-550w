@@ -61,14 +61,15 @@ from soul_distiller import (
 class SoulEngine:
     """Unified Soul, User Profile, Graduated Beliefs & Privacy-Safe Distillation Engine."""
 
-    def __init__(self, db: sqlite3.Connection, sag: SAGKnowledgeBase, on_log=None):
+    def __init__(self, db: sqlite3.Connection, sag: SAGKnowledgeBase, on_log=None, db_lock=None):
         self.db = db
         self.sag = sag
         self.on_log = on_log
+        self._lock = db_lock or getattr(sag, "_lock", None) or nullcontext()
         self._init_schema()
 
     def _init_schema(self):
-        with self.db:
+        with self._lock, self.db:
             self.db.executescript(SOUL_SCHEMA_SQL)
             for table, col_def in (
                 ("soul_profile", "TEXT NOT NULL DEFAULT 'MOSS'"),
@@ -149,33 +150,34 @@ class SoulEngine:
         sal = max(0.2, min(2.0, float(salience)))
         now = _now_iso()
 
-        existing = self.db.execute("SELECT source, updated_at FROM soul_profile WHERE key=?", (skey,)).fetchone()
-        if existing and existing[0] == "user_edit" and source != "user_edit":
-            # Protect explicit Soul tab user edits from heuristic distill guesses or older memory snapshots
-            allow_mirror = source == "memory_mirror" and source_ref.startswith("memory:") and source_updated_at
-            if not allow_mirror:
-                return self.get_profile_trait(norm_k, owner_code=owner)
-            existing_dt = _parse_iso(existing[1] or "")
-            mirror_dt = _parse_iso(source_updated_at)
-            if not existing_dt or not mirror_dt or mirror_dt <= existing_dt:
-                return self.get_profile_trait(norm_k, owner_code=owner)
+        with self._lock:
+            existing = self.db.execute("SELECT source, updated_at FROM soul_profile WHERE key=?", (skey,)).fetchone()
+            if existing and existing[0] == "user_edit" and source != "user_edit":
+                # Protect explicit Soul tab user edits from heuristic distill guesses or older memory snapshots
+                allow_mirror = source == "memory_mirror" and source_ref.startswith("memory:") and source_updated_at
+                if not allow_mirror:
+                    return self.get_profile_trait(norm_k, owner_code=owner)
+                existing_dt = _parse_iso(existing[1] or "")
+                mirror_dt = _parse_iso(source_updated_at)
+                if not existing_dt or not mirror_dt or mirror_dt <= existing_dt:
+                    return self.get_profile_trait(norm_k, owner_code=owner)
 
-        with self.db:
-            self.db.execute(
-                """INSERT INTO soul_profile
-                   (key, value, category, confidence, salience, source, source_ref, owner_code, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(key) DO UPDATE SET
-                     value=excluded.value,
-                     category=excluded.category,
-                     confidence=MAX(soul_profile.confidence, excluded.confidence),
-                     salience=excluded.salience,
-                     source=excluded.source,
-                     source_ref=CASE WHEN excluded.source_ref != '' THEN excluded.source_ref ELSE soul_profile.source_ref END,
-                     owner_code=excluded.owner_code,
-                     updated_at=excluded.updated_at""",
-                (skey, clean_val, cat, conf, sal, source[:24], source_ref[:80], owner, now, now),
-            )
+            with (nullcontext() if self.db.in_transaction else self.db):
+                self.db.execute(
+                    """INSERT INTO soul_profile
+                       (key, value, category, confidence, salience, source, source_ref, owner_code, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(key) DO UPDATE SET
+                         value=excluded.value,
+                         category=excluded.category,
+                         confidence=MAX(soul_profile.confidence, excluded.confidence),
+                         salience=excluded.salience,
+                         source=excluded.source,
+                         source_ref=CASE WHEN excluded.source_ref != '' THEN excluded.source_ref ELSE soul_profile.source_ref END,
+                         owner_code=excluded.owner_code,
+                         updated_at=excluded.updated_at""",
+                    (skey, clean_val, cat, conf, sal, source[:24], source_ref[:80], owner, now, now),
+                )
         if sync_sag:
             try:
                 self.sag.upsert_event(
@@ -195,11 +197,12 @@ class SoulEngine:
         owner, norm_k, skey = self._storage_key(owner_code, key)
         if not skey:
             return None
-        row = self.db.execute(
-            """SELECT key, value, category, confidence, salience, source, source_ref, access_count, created_at, updated_at, last_used_at, COALESCE(owner_code, 'MOSS')
-               FROM soul_profile WHERE key=? AND COALESCE(owner_code, 'MOSS')=?""",
-            (skey, owner),
-        ).fetchone()
+        with self._lock:
+            row = self.db.execute(
+                """SELECT key, value, category, confidence, salience, source, source_ref, access_count, created_at, updated_at, last_used_at, COALESCE(owner_code, 'MOSS')
+                   FROM soul_profile WHERE key=? AND COALESCE(owner_code, 'MOSS')=?""",
+                (skey, owner),
+            ).fetchone()
         if not row:
             return None
         item = dict(zip(_PROFILE_COLS, row))
@@ -208,12 +211,13 @@ class SoulEngine:
 
     def list_profile(self, limit: int = MAX_PROFILE_TRAITS, *, owner_code: str = "MOSS") -> list[dict]:
         owner = self._norm_owner(owner_code)
-        rows = self.db.execute(
-            """SELECT key, value, category, confidence, salience, source, source_ref, access_count, created_at, updated_at, last_used_at, COALESCE(owner_code, 'MOSS')
-               FROM soul_profile WHERE COALESCE(owner_code, 'MOSS')=?
-               ORDER BY salience DESC, confidence DESC, access_count DESC, updated_at DESC LIMIT ?""",
-            (owner, limit),
-        ).fetchall()
+        with self._lock:
+            rows = self.db.execute(
+                """SELECT key, value, category, confidence, salience, source, source_ref, access_count, created_at, updated_at, last_used_at, COALESCE(owner_code, 'MOSS')
+                   FROM soul_profile WHERE COALESCE(owner_code, 'MOSS')=?
+                   ORDER BY salience DESC, confidence DESC, access_count DESC, updated_at DESC LIMIT ?""",
+                (owner, limit),
+            ).fetchall()
         out = []
         for row in rows:
             item = dict(zip(_PROFILE_COLS, row))
@@ -225,7 +229,7 @@ class SoulEngine:
         owner, norm_k, skey = self._storage_key(owner_code, key)
         if not skey:
             return False
-        with self.db:
+        with self._lock, self.db:
             cur = self.db.execute(
                 "DELETE FROM soul_profile WHERE key=? AND COALESCE(owner_code, 'MOSS')=?",
                 (skey, owner),
@@ -259,35 +263,37 @@ class SoulEngine:
         st = status if status in {"active", "retired"} else "active"
         conf = max(0.3, min(1.0, float(confidence)))
 
-        row = self.db.execute("SELECT id, pinned FROM soul_beliefs WHERE key=?", (skey,)).fetchone()
-        if row and row[1] == 1:
-            raise ValueError("内置底层宪法原则（Constitution）受保护，不能覆写或移除。")
+        with self._lock:
+            row = self.db.execute("SELECT id, pinned FROM soul_beliefs WHERE key=?", (skey,)).fetchone()
+            if row and row[1] == 1:
+                raise ValueError("内置底层宪法原则（Constitution）受保护，不能覆写或移除。")
 
-        with (nullcontext() if self.db.in_transaction else self.db):
-            if row:
-                self.db.execute(
-                    """UPDATE soul_beliefs
-                       SET scope=?, statement=?, evidence_count=MAX(evidence_count, ?), status=?, confidence=?, owner_code=?, updated_at=?
-                       WHERE id=?""",
-                    (scope[:24], clean_stmt, int(evidence_count), st, conf, owner, now, row[0]),
-                )
-                bid = row[0]
-            else:
-                cur = self.db.execute(
-                    """INSERT INTO soul_beliefs
-                       (key, scope, statement, evidence_count, status, pinned, source_lesson_id, confidence, owner_code, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)""",
-                    (skey, scope[:24], clean_stmt, int(evidence_count), st, source_lesson_id, conf, owner, now, now),
-                )
-                bid = cur.lastrowid
+            with (nullcontext() if self.db.in_transaction else self.db):
+                if row:
+                    self.db.execute(
+                        """UPDATE soul_beliefs
+                           SET scope=?, statement=?, evidence_count=MAX(evidence_count, ?), status=?, confidence=?, owner_code=?, updated_at=?
+                           WHERE id=?""",
+                        (scope[:24], clean_stmt, int(evidence_count), st, conf, owner, now, row[0]),
+                    )
+                    bid = row[0]
+                else:
+                    cur = self.db.execute(
+                        """INSERT INTO soul_beliefs
+                           (key, scope, statement, evidence_count, status, pinned, source_lesson_id, confidence, owner_code, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)""",
+                        (skey, scope[:24], clean_stmt, int(evidence_count), st, source_lesson_id, conf, owner, now, now),
+                    )
+                    bid = cur.lastrowid
         return self.get_belief(bid)
 
     def get_belief(self, belief_id: int, *, owner_code: str | None = None) -> dict | None:
-        row = self.db.execute(
-            """SELECT id, key, scope, statement, evidence_count, status, pinned, source_lesson_id, confidence, created_at, updated_at, COALESCE(owner_code, 'MOSS')
-               FROM soul_beliefs WHERE id=?""",
-            (belief_id,),
-        ).fetchone()
+        with self._lock:
+            row = self.db.execute(
+                """SELECT id, key, scope, statement, evidence_count, status, pinned, source_lesson_id, confidence, created_at, updated_at, COALESCE(owner_code, 'MOSS')
+                   FROM soul_beliefs WHERE id=?""",
+                (belief_id,),
+            ).fetchone()
         if not row:
             return None
         item = dict(zip(_BELIEF_COLS, row))
@@ -306,20 +312,21 @@ class SoulEngine:
             else "(COALESCE(owner_code, 'MOSS')=? OR (scope='constitution' AND pinned=1))"
         )
         args: tuple = () if owner == "MOSS" else (owner,)
-        if status:
-            rows = self.db.execute(
-                f"""SELECT id, key, scope, statement, evidence_count, status, pinned, source_lesson_id, confidence, created_at, updated_at, COALESCE(owner_code, 'MOSS')
-                   FROM soul_beliefs WHERE {owner_clause} AND status=?
-                   ORDER BY pinned DESC, evidence_count DESC, confidence DESC, id DESC LIMIT ?""",
-                (*args, status, limit),
-            ).fetchall()
-        else:
-            rows = self.db.execute(
-                f"""SELECT id, key, scope, statement, evidence_count, status, pinned, source_lesson_id, confidence, created_at, updated_at, COALESCE(owner_code, 'MOSS')
-                   FROM soul_beliefs WHERE {owner_clause}
-                   ORDER BY pinned DESC, CASE status WHEN 'active' THEN 0 ELSE 1 END, evidence_count DESC, id DESC LIMIT ?""",
-                (*args, limit),
-            ).fetchall()
+        with self._lock:
+            if status:
+                rows = self.db.execute(
+                    f"""SELECT id, key, scope, statement, evidence_count, status, pinned, source_lesson_id, confidence, created_at, updated_at, COALESCE(owner_code, 'MOSS')
+                       FROM soul_beliefs WHERE {owner_clause} AND status=?
+                       ORDER BY pinned DESC, evidence_count DESC, confidence DESC, id DESC LIMIT ?""",
+                    (*args, status, limit),
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    f"""SELECT id, key, scope, statement, evidence_count, status, pinned, source_lesson_id, confidence, created_at, updated_at, COALESCE(owner_code, 'MOSS')
+                       FROM soul_beliefs WHERE {owner_clause}
+                       ORDER BY pinned DESC, CASE status WHEN 'active' THEN 0 ELSE 1 END, evidence_count DESC, id DESC LIMIT ?""",
+                    (*args, limit),
+                ).fetchall()
         out = []
         for row in rows:
             item = dict(zip(_BELIEF_COLS, row))
@@ -328,26 +335,28 @@ class SoulEngine:
         return out
 
     def set_belief_status(self, belief_id: int, status: str, *, owner_code: str | None = None) -> dict | None:
-        row = self.db.execute("SELECT pinned, COALESCE(owner_code, 'MOSS') FROM soul_beliefs WHERE id=?", (belief_id,)).fetchone()
-        if not row or (owner_code is not None and row[1] != self._norm_owner(owner_code)):
-            raise ValueError("找不到该条信念规则。")
-        if row[0] == 1:
-            raise ValueError("内置底层宪法原则不可停用。")
-        clean_status = str(status or "").strip().lower()
-        if clean_status not in {"active", "retired"}:
-            raise ValueError("信念状态仅支持 active 或 retired。")
-        with self.db:
-            self.db.execute("UPDATE soul_beliefs SET status=?, updated_at=? WHERE id=?", (clean_status, _now_iso(), belief_id))
+        with self._lock:
+            row = self.db.execute("SELECT pinned, COALESCE(owner_code, 'MOSS') FROM soul_beliefs WHERE id=?", (belief_id,)).fetchone()
+            if not row or (owner_code is not None and row[1] != self._norm_owner(owner_code)):
+                raise ValueError("找不到该条信念规则。")
+            if row[0] == 1:
+                raise ValueError("内置底层宪法原则不可停用。")
+            clean_status = str(status or "").strip().lower()
+            if clean_status not in {"active", "retired"}:
+                raise ValueError("信念状态仅支持 active 或 retired。")
+            with self.db:
+                self.db.execute("UPDATE soul_beliefs SET status=?, updated_at=? WHERE id=?", (clean_status, _now_iso(), belief_id))
         return self.get_belief(belief_id)
 
     def delete_belief(self, belief_id: int, *, owner_code: str | None = None) -> bool:
-        row = self.db.execute("SELECT pinned, COALESCE(owner_code, 'MOSS') FROM soul_beliefs WHERE id=?", (belief_id,)).fetchone()
-        if not row or (owner_code is not None and row[1] != self._norm_owner(owner_code)):
-            return False
-        if row[0] == 1:
-            raise ValueError("内置底层宪法原则不可删除。")
-        with self.db:
-            cur = self.db.execute("DELETE FROM soul_beliefs WHERE id=? AND pinned=0", (belief_id,))
+        with self._lock:
+            row = self.db.execute("SELECT pinned, COALESCE(owner_code, 'MOSS') FROM soul_beliefs WHERE id=?", (belief_id,)).fetchone()
+            if not row or (owner_code is not None and row[1] != self._norm_owner(owner_code)):
+                return False
+            if row[0] == 1:
+                raise ValueError("内置底层宪法原则不可删除。")
+            with self.db:
+                cur = self.db.execute("DELETE FROM soul_beliefs WHERE id=? AND pinned=0", (belief_id,))
         return cur.rowcount > 0
 
     def graduate_beliefs_from_rsi(self, *, owner_code: str = "MOSS") -> int:
@@ -577,14 +586,14 @@ class SoulEngine:
                 )
                 episodes_indexed += 1
 
-            with self.db:
+            with self._lock, self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO soul_distilled_turns(turn_id, owner_code, distilled_at) VALUES (?, ?, ?)",
                     (tid, owner, now),
                 )
 
         if scanned or skipped_quoted or skipped_negated or skipped_question or skipped_sensitive:
-            with self.db:
+            with self._lock, self.db:
                 self.db.execute(
                     """INSERT INTO soul_distill_audit
                        (owner_code, scanned_total, traits_updated_total, episodes_indexed_total,
@@ -656,21 +665,22 @@ class SoulEngine:
         if not victims:
             return 0
         ph = ",".join("?" for _ in victims)
-        with self.db:
+        with self._lock, self.db:
             self.db.execute(
                 f"DELETE FROM soul_profile WHERE COALESCE(owner_code, 'MOSS')=? AND key IN ({ph})",
                 (owner, *victims),
             )
         prof_refs = [f"profile:{k}" for k in victims]
         ref_ph = ",".join("?" for _ in prof_refs)
-        stale_sids = [
-            int(r[0]) for r in self.db.execute(
-                f"SELECT id FROM sag_events WHERE source='profile' AND COALESCE(owner_code, 'MOSS')=? AND source_ref IN ({ref_ph})",
-                (owner, *prof_refs),
-            ).fetchall()
-        ]
-        if stale_sids:
-            delete_sag_events(self.db, stale_sids, fts_ready=self.sag._fts_ready, prune_entities=True)
+        with self._lock:
+            stale_sids = [
+                int(r[0]) for r in self.db.execute(
+                    f"SELECT id FROM sag_events WHERE source='profile' AND COALESCE(owner_code, 'MOSS')=? AND source_ref IN ({ref_ph})",
+                    (owner, *prof_refs),
+                ).fetchall()
+            ]
+            if stale_sids:
+                delete_sag_events(self.db, stale_sids, fts_ready=self.sag._fts_ready, prune_entities=True)
         return len(victims)
 
     def run_maintenance(self, recent_turns: list[dict] | None = None, *, owner_code: str = "MOSS") -> dict:
@@ -705,7 +715,7 @@ class SoulEngine:
         )
         if selected_keys:
             stamp = _now_iso()
-            with self.db:
+            with self._lock, self.db:
                 for sk in selected_keys:
                     _, _, skey = self._storage_key(owner, sk)
                     self.db.execute(

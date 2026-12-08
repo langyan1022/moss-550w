@@ -437,7 +437,7 @@ export function createDialogueController({
     updateComposerState();
   }
 
-  async function submitText(raw, { spoken = false, calendarTurn = null, overlapTurn = null, replyTurn = null } = {}) {
+  async function submitText(raw, { spoken = false, calendarTurn = null, overlapTurn = null, replyTurn = null, voiceAcoustics = null } = {}) {
     const typed = raw === undefined;
     const original = inputEl?.value ?? '';
     const revision = editRevision;
@@ -524,7 +524,7 @@ export function createDialogueController({
     updateComposerState();
     try {
       const result = decision === 'approve' ? await onApprove?.(active.id, scope) : decision === 'cancel' ?
-        await onCancel?.(active.id, scope) : await onSendMessage?.(text, { playback });
+        await onCancel?.(active.id, scope) : await onSendMessage?.(text, { playback, voiceAcoustics });
       if (result === false) return false;
       clearTypedDraft();
       return true;

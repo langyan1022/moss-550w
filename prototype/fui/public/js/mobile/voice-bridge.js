@@ -3,6 +3,7 @@
  * microphone lifecycle, and segmented TTS playback.
  */
 import { openBestMicStream } from '../mic-selector.js';
+import { encodePcmWav, readAutoSpeak, writeAutoSpeak } from '../../../../fui-core/speech-utils.js';
 
 export function resamplePcm16(floatBuf, inRate) {
   const srcRate = Number(inRate) || 48000;
@@ -20,16 +21,7 @@ export function resamplePcm16(floatBuf, inRate) {
 }
 
 export function encodeWav16k(floatBuf, inRate) {
-  const pcm = resamplePcm16(floatBuf, inRate);
-  const wav = new ArrayBuffer(44 + pcm.byteLength);
-  const view = new DataView(wav);
-  const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
-  writeStr(0, 'RIFF'); view.setUint32(4, 36 + pcm.byteLength, true); writeStr(8, 'WAVE');
-  writeStr(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-  view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  writeStr(36, 'data'); view.setUint32(40, pcm.byteLength, true);
-  new Int16Array(wav, 44).set(pcm);
-  return wav;
+  return encodePcmWav([floatBuf], inRate);
 }
 
 const VOICE_BACKEND_TAGS = {
@@ -57,7 +49,12 @@ export function createMobileVoiceBridge({
   onIdle,
   onVoiceBackendChange,
 }) {
-  let ttsOn = (() => { try { return localStorage.getItem('moss-mobile.tts') === '1'; } catch { return false; } })();
+  let ttsOn = (() => {
+    try {
+      const legacy = localStorage.getItem('moss-mobile.tts');
+      return readAutoSpeak(legacy === '1');
+    } catch { return false; }
+  })();
   if (ttsBtn) {
     ttsBtn.setAttribute('aria-pressed', String(ttsOn));
     ttsBtn.textContent = ttsOn ? '播报 开' : '播报 关';
@@ -539,7 +536,7 @@ export function createMobileVoiceBridge({
         if (res?.type !== 'final') throw new Error('ws incomplete');
         const wsText = String(res?.text || '').trim();
         if (!wsText && hadSpeech) throw new Error('ws empty speech');
-        return { status: 200, data: { text: wsText } };
+        return { status: 200, data: { text: wsText, acoustics: res?.acoustics || null } };
       } catch {
         if (generation !== micOpenGen) return null;
         closeMobileVoiceWs();
@@ -630,7 +627,7 @@ export function createMobileVoiceBridge({
   }
 
   ttsBtn?.addEventListener('click', () => {
-    ttsOn = !ttsOn;
+    ttsOn = writeAutoSpeak(!ttsOn);
     try { localStorage.setItem('moss-mobile.tts', ttsOn ? '1' : '0'); } catch { /* ignore */ }
     if (!ttsOn) stopSpeakAudio();
     ttsBtn.setAttribute('aria-pressed', String(ttsOn));
@@ -669,7 +666,7 @@ export function createMobileVoiceBridge({
           onAuthRequired?.('需要重新验证 4 位授权码');
         } else if (res.status === 200) {
           if (res.data?.voiceprint_rejected === true) onVoiceprintRejected?.();
-          else if (res.data?.text) await onSendText?.(res.data.text);
+          else if (res.data?.text) await onSendText?.(res.data.text, { voiceAcoustics: res.data?.acoustics || null });
         } else {
           onFlashError?.(`HTTP ${res.status}`);
         }

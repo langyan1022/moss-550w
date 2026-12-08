@@ -77,6 +77,15 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
   const interrupt = get("wake-interrupt");
   const wakeStatus = get("wake-status");
   let current, resumeTimer, speaking = false, captureGeneration = 0, finishedSpeech;
+  let lastAcoustics = null;
+  const captureTranscript = (body) => {
+    const t = transcriptFrom(body);
+    if (t && t !== VOICEPRINT_REJECTED) {
+      lastAcoustics = body?.acoustics && typeof body.acoustics === "object" ? body.acoustics : null;
+    }
+    return t;
+  };
+  const consumeAcoustics = () => { const a = lastAcoustics; lastAcoustics = null; return a; };
   const playbackSegments = [];
   let preparing, inputTask;
   let suppressMicWatchUntil = 0;
@@ -277,7 +286,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     const blocks = overlap ? playbackVoiceBlocks(session.blocks, session.context.sampleRate, timing) : session.blocks;
     const probe = overlap && session.stopProbe?.lastVoice === lastVoice ? session.stopProbe.result : null;
     const wsCommit = (!overlap && !session.wsChunkErrored && session.ws && session.ws.readyState === WebSocket.OPEN && session.wsStreamed)
-      ? wsRequest(session, "commit", { preview: false }, session.aborter?.signal, 15000).then(transcriptFrom).catch(() => null)
+      ? wsRequest(session, "commit", { preview: false }, session.aborter?.signal, 15000).then(captureTranscript).catch(() => null)
       : null;
     return {blocks, awake:session.awakeCapture, generation:captureGeneration, references, overlap, confirmationPrompt,
       calendarTurn:session.calendarTurn, replyTurn:overlap ? null : session.replyTurn,
@@ -345,7 +354,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     const body = await result.json();
     if (!result.ok) throw new Error(body.error || "本机识别服务暂不可用。");
     if (preview && (body.text === null || body.voiceprint_rejected === true || body.voiceprint_checked === true)) return null;
-    return transcriptFrom(body);
+    return preview ? transcriptFrom(body) : captureTranscript(body);
   }
   async function transcribeStreamed(blocks, rate, signal, preview = false) {
     try {
@@ -385,7 +394,8 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
         signal,
       });
       if (!cmResp.ok) return transcribeWav(pcmWav(blocks, rate), signal, preview);
-      return transcriptFrom(await cmResp.json());
+      const cmBody = await cmResp.json();
+      return preview ? transcriptFrom(cmBody) : captureTranscript(cmBody);
     } catch (err) {
       if (err?.name === "AbortError") throw err;
       return transcribeWav(pcmWav(blocks, rate), signal, preview);
@@ -515,7 +525,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
     }
     if (!instruction) return;
     if (speaking && !targetsPlayback?.(instruction)) onInterrupt();
-    await send(instruction, piece.calendarTurn, piece.replyTurn);
+    await send(instruction, piece.calendarTurn, piece.replyTurn, consumeAcoustics());
   }
   async function recognizeWake(session, clip, rate) {
     // 上一次本机识别时，麦克风仍保留下一条短句；最多等待一条，避免长时间排队。
@@ -566,7 +576,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
             session.awakeCapture = false;
             const instruction = command ?? words;
             showWake("已收到语音指令");
-            await send(instruction, piece.calendarTurn, piece.replyTurn);
+            await send(instruction, piece.calendarTurn, piece.replyTurn, consumeAcoustics());
             if (owns(session)) showWake("等待唤醒");
           }
         }
@@ -618,7 +628,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
         try {
           const wsRes = await wsCommitP;
           if (wsRes?.type !== "final") throw new Error("ws incomplete");
-          text = transcriptFrom(wsRes);
+          text = captureTranscript(wsRes);
           if (!text && (session.wsChunkErrored || voicedSec >= 0.15)) {
             throw new Error("ws empty voiced");
           }
@@ -634,7 +644,7 @@ export function activateVoice({send, status, draw, onInterrupt, onNextListening,
       if (text === VOICEPRINT_REJECTED) { voiceprintRejected = true; return; }
       if (!text) throw new Error("没有识别出文字。");
       status("已在本机识别：" + text);
-      await send(text, session.calendarTurn, session.replyTurn);
+      await send(text, session.calendarTurn, session.replyTurn, consumeAcoustics());
     } catch (error) {
       if (owns(session) && error.name !== "AbortError") status(error.message || "本机识别服务暂不可用。");
     } finally {
