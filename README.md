@@ -121,3 +121,11 @@ cd prototype
 cd prototype
 .\.venv\Scripts\python.exe -u release_gate.py --stages static,unit
 ```
+
+---
+
+## 项目许可
+
+MOSS 550W 的原创代码、文档和资源采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。第 2 条将 Anthropic、其关联方及条文列明的其他对象排除在授权范围之外。其他使用者可按协议修改、分发和商用原创内容。复制全部或实质性部分时须保留版权声明、许可声明和第 2 条，再分发、再许可及衍生作品仍须遵守第 2 条。
+
+第三方代码和资源沿用各自的许可，包括 [HoloJarvis](prototype/holojarvis_runtime/LICENSE)、[Jev](prototype/jev_runtime/NOTICE)、[中文词库](prototype/memory_lexicon/LICENSE)、[发音词典](prototype/voice/mandarin_dictionary.NOTICE.md)、[模型](prototype/static/conversation-assets/model-notices.txt)和[字体](prototype/static/conversation-assets/fonts/NOTICE.txt)。

@@ -32,6 +32,8 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "license": "LicenseRef-MITNC-1.0",
+    "resources": { "../../LICENSE": "LICENSE" },
     "category": "Productivity",
     "shortDescription": "MOSS 550W Native Desktop Client",
     "longDescription": "MOSS 550W local-first AI companion native desktop shell powered by Tauri v2.",
